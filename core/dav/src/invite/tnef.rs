@@ -217,7 +217,13 @@ pub fn read_tnef(buf: &[u8]) -> Result<Option<Tnef>, &'static str> {
     }
     let t = |_| "truncated TNEF";
     let mut r = Reader { b: buf, o: 6 };
-    let mut out = Tnef { message_class: String::new(), subject: String::new(), body: String::new(), props: Props::new(), recipients: Vec::new() };
+    let mut out = Tnef {
+        message_class: String::new(),
+        subject: String::new(),
+        body: String::new(),
+        props: Props::new(),
+        recipients: Vec::new(),
+    };
     while r.o + 11 <= buf.len() {
         let (level, id, len) = (r.u8().map_err(t)?, r.u32().map_err(t)?, r.u32().map_err(t)? as usize);
         let data = r.bytes(len).map_err(t)?;
@@ -351,13 +357,20 @@ pub fn recurrence(blob: &[u8], start: i64, all_day: bool) -> Option<(String, Vec
     let (freq, ty, period, mask, nth, month_day, end_type, count, deleted, start_date, end_date) = read().ok()?;
     let (y, mo, d, h, mi, s) = utc_parts(start);
     // how many days the UTC date of the first occurrence is from the local date the pattern counts in (-1, 0 or 1)
-    let shift = if all_day { 0 } else { js_round((utc_ms(y, mo, d, 0, 0, 0) - from_minutes(start_date)) as f64 / DAY_MS as f64) };
+    let shift = if all_day {
+        0
+    } else {
+        js_round((utc_ms(y, mo, d, 0, 0, 0) - from_minutes(start_date)) as f64 / DAY_MS as f64)
+    };
     // an index outside the week is undefined in JS, which a join writes as nothing
     let days = |m: u32| -> Vec<String> {
-        (0i64..7).filter(|i| m & (1u32 << *i) != 0).map(|i| {
-            let k = (i + shift + 7) % 7; // JS remainder: negative stays negative
-            if (0..7).contains(&k) { DAYS[k as usize].to_string() } else { String::new() }
-        }).collect()
+        (0i64..7)
+            .filter(|i| m & (1u32 << *i) != 0)
+            .map(|i| {
+                let k = (i + shift + 7) % 7; // JS remainder: negative stays negative
+                if (0..7).contains(&k) { DAYS[k as usize].to_string() } else { String::new() }
+            })
+            .collect()
     };
     let mut parts: Vec<String> = Vec::new();
     let yearly = freq == 0x200d;
@@ -400,7 +413,10 @@ pub fn recurrence(blob: &[u8], start: i64, all_day: bool) -> Option<(String, Vec
     if end_type == 0x2022 && count > 0 {
         parts.push(format!("COUNT={count}"));
     } else if end_type == 0x2021 && end_date < 0x5ae980df {
-        parts.push(format!("UNTIL={}", if all_day { day(from_minutes(end_date))? } else { js_iso_stamp(from_minutes(end_date) + DAY_MS - 1000)? }));
+        parts.push(format!(
+            "UNTIL={}",
+            if all_day { day(from_minutes(end_date))? } else { js_iso_stamp(from_minutes(end_date) + DAY_MS - 1000)? }
+        ));
     }
     let time_of_day = if all_day { 0 } else { h * 3_600_000 + mi * 60_000 + s * 1000 };
     let mut exdates = Vec::new();
@@ -428,7 +444,11 @@ pub fn tnef_to_ics(buf: &[u8], mail: &MailPeople) -> Result<String, &'static str
 pub(crate) fn tnef_to_ics_at(buf: &[u8], mail: &MailPeople, now: i64) -> Result<String, &'static str> {
     let Some(t) = read_tnef(buf)? else { return Ok(String::new()) };
     let p = &t.props;
-    let cls = { let c = str_of(p.get("0x001a")); if c.is_empty() { t.message_class.clone() } else { c } }.to_lowercase();
+    let cls = {
+        let c = str_of(p.get("0x001a"));
+        if c.is_empty() { t.message_class.clone() } else { c }
+    }
+    .to_lowercase();
     let method = if cls.starts_with("ipm.schedule.meeting.request") || cls == "ipm.microsoft schedule.mtgreq" {
         "REQUEST"
     } else if cls.starts_with("ipm.schedule.meeting.canceled") || cls == "ipm.microsoft schedule.mtgcncl" {
@@ -454,22 +474,34 @@ pub(crate) fn tnef_to_ics_at(buf: &[u8], mail: &MailPeople, now: i64) -> Result<
     let location = str_of(p.get(&ap(0x8208)));
     let body = first(&[str_of(p.get("0x1000")), t.body.clone()]);
     let from = mail.from.as_ref();
-    let smtp_org = if str_of(p.get("0x0064")).to_uppercase() == "SMTP" { str_of(p.get("0x0065")) } else { String::new() };
-    let org_email = first(&[str_of(p.get("0x5d02")), smtp_org, str_of(p.get("0x5d01")), from.map(|f| f.email.clone()).unwrap_or_default()]);
-    let from_name = if from.is_some_and(|f| f.email == org_email) { from.map(|f| f.name.clone()).unwrap_or_default() } else { String::new() };
+    let smtp_org =
+        if str_of(p.get("0x0064")).to_uppercase() == "SMTP" { str_of(p.get("0x0065")) } else { String::new() };
+    let org_email = first(&[
+        str_of(p.get("0x5d02")),
+        smtp_org,
+        str_of(p.get("0x5d01")),
+        from.map(|f| f.email.clone()).unwrap_or_default(),
+    ]);
+    let from_name = if from.is_some_and(|f| f.email == org_email) {
+        from.map(|f| f.name.clone()).unwrap_or_default()
+    } else {
+        String::new()
+    };
     let org_name = first(&[str_of(p.get("0x0042")), str_of(p.get("0x0c1a")), from_name]);
     let mut attendees: Vec<(Addr, bool)> = t
         .recipients
         .iter()
         .map(|r| {
-            let smtp = if str_of(r.get("0x3002")).to_uppercase() == "SMTP" { str_of(r.get("0x3003")) } else { String::new() };
+            let smtp =
+                if str_of(r.get("0x3002")).to_uppercase() == "SMTP" { str_of(r.get("0x3003")) } else { String::new() };
             let email = first(&[str_of(r.get("0x39fe")), smtp]);
             (Addr { email, name: str_of(r.get("0x3001")) }, r.get("0x0c15") == Some(&Value::Num(2.0)))
         })
         .filter(|(a, _)| a.email.contains('@'))
         .collect();
     if attendees.is_empty() {
-        attendees = mail.to.iter().map(|a| (a.clone(), false)).chain(mail.cc.iter().map(|a| (a.clone(), true))).collect();
+        attendees =
+            mail.to.iter().map(|a| (a.clone(), false)).chain(mail.cc.iter().map(|a| (a.clone(), true))).collect();
     }
     attendees.retain(|(a, _)| a.email.to_lowercase() != org_email.to_lowercase());
     let rule = match (p.get(&ap(0x8223)), p.get(&ap(0x8216))) {
@@ -477,7 +509,12 @@ pub(crate) fn tnef_to_ics_at(buf: &[u8], mail: &MailPeople, now: i64) -> Result<
         _ => None,
     };
     let bad = "invalid time value";
-    let mut ev = vec!["BEGIN:VEVENT".to_string(), format!("UID:{}", uid_from_goid(goid)), format!("SEQUENCE:{sequence}"), format!("DTSTAMP:{}", js_iso_stamp(now).ok_or(bad)?)];
+    let mut ev = vec![
+        "BEGIN:VEVENT".to_string(),
+        format!("UID:{}", uid_from_goid(goid)),
+        format!("SEQUENCE:{sequence}"),
+        format!("DTSTAMP:{}", js_iso_stamp(now).ok_or(bad)?),
+    ];
     if all_day {
         // an all-day meeting starts at local midnight: the nearest midnight in UTC is that day
         let mid = |ms: i64| js_round(ms as f64 / DAY_MS as f64) * DAY_MS;
@@ -506,13 +543,23 @@ pub(crate) fn tnef_to_ics_at(buf: &[u8], mail: &MailPeople, now: i64) -> Result<
         ev.push(format!("ORGANIZER{}:mailto:{org_email}", cn(&org_name)));
     }
     for (a, optional) in &attendees {
-        ev.push(format!("ATTENDEE{};ROLE={};PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{}", cn(&a.name), if *optional { "OPT-PARTICIPANT" } else { "REQ-PARTICIPANT" }, a.email));
+        ev.push(format!(
+            "ATTENDEE{};ROLE={};PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{}",
+            cn(&a.name),
+            if *optional { "OPT-PARTICIPANT" } else { "REQ-PARTICIPANT" },
+            a.email
+        ));
     }
     if method == "CANCEL" {
         ev.push("STATUS:CANCELLED".into());
     }
     ev.push("END:VEVENT".into());
-    let mut out = vec!["BEGIN:VCALENDAR".to_string(), "VERSION:2.0".into(), "PRODID:-//Brevduva//TNEF//EN".into(), format!("METHOD:{method}")];
+    let mut out = vec![
+        "BEGIN:VCALENDAR".to_string(),
+        "VERSION:2.0".into(),
+        "PRODID:-//Brevduva//TNEF//EN".into(),
+        format!("METHOD:{method}"),
+    ];
     out.extend(ev);
     out.push("END:VCALENDAR".into());
     out.push(String::new());
@@ -610,7 +657,9 @@ mod tests {
                     V::Long(n) => b.extend(n.to_le_bytes()),
                     V::Bool(x) => b.extend((*x as u32).to_le_bytes()),
                     V::Str8(s) => var(&mut b, format!("{s}\0").as_bytes()),
-                    V::Unicode(s) => var(&mut b, &format!("{s}\0").encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
+                    V::Unicode(s) => {
+                        var(&mut b, &format!("{s}\0").encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+                    }
                     V::Time(ms) => b.extend(ms_to_filetime(*ms).to_le_bytes()),
                     V::Binary(d) => var(&mut b, d),
                 }
@@ -642,12 +691,16 @@ mod tests {
     }
 
     fn person(name: &str, email: &str, kind: i32) -> Props {
-        Props::default().tag(0x3001, V::Unicode(name.into())).tag(0x39fe, V::Unicode(email.into())).tag(0x0c15, V::Long(kind))
+        Props::default()
+            .tag(0x3001, V::Unicode(name.into()))
+            .tag(0x39fe, V::Unicode(email.into()))
+            .tag(0x0c15, V::Long(kind))
     }
 
     /// A global object id as Outlook writes it for a meeting that came from iCalendar: its UID after "vCal-Uid".
     fn vcal_goid(uid: &str) -> Vec<u8> {
-        let mut g = vec![0x04, 0x00, 0x00, 0x00, 0x82, 0x00, 0xe0, 0x00, 0x74, 0xc5, 0xb7, 0x10, 0x1a, 0x82, 0xe0, 0x08];
+        let mut g =
+            vec![0x04, 0x00, 0x00, 0x00, 0x82, 0x00, 0xe0, 0x00, 0x74, 0xc5, 0xb7, 0x10, 0x1a, 0x82, 0xe0, 0x08];
         g.extend([0u8; 4]); // the instance date
         g.extend([0u8; 16]); // creation time, reserved
         let data = [&b"vCal-Uid\x01\x00\x00\x00"[..], uid.as_bytes(), b"\0"].concat();
@@ -696,10 +749,23 @@ mod tests {
             .named(PSETID_APPOINTMENT, 0x8201, V::Long(2))
             .named(PSETID_APPOINTMENT, 0x8215, V::Bool(false))
             .named(PSETID_APPOINTMENT, 0x8223, V::Bool(true))
-            .named(PSETID_APPOINTMENT, 0x8216, V::Binary(weekly_pattern(1, 0b0000_1010, 6, &[minutes(monday + 2 * DAY_MS)], minutes(monday))))
+            .named(
+                PSETID_APPOINTMENT,
+                0x8216,
+                V::Binary(weekly_pattern(1, 0b0000_1010, 6, &[minutes(monday + 2 * DAY_MS)], minutes(monday))),
+            )
             .named(PSETID_MEETING, 0x0003, V::Binary(vcal_goid("meeting-42@example.test")));
-        let people = recipients(&[person("Ann Berg", "ann@example.test", 1), person("Bo Ek", "bo@example.test", 1), person("Cy, intern", "cy@example.test", 2)]);
-        stream(&[(1, ATT_SUBJECT, b"Weekly sync\0".to_vec()), (1, ATT_MAPI_PROPS, props.bytes()), (1, ATT_RECIP_TABLE, people), (2, 0x0006800f, vec![1, 2, 3])])
+        let people = recipients(&[
+            person("Ann Berg", "ann@example.test", 1),
+            person("Bo Ek", "bo@example.test", 1),
+            person("Cy, intern", "cy@example.test", 2),
+        ]);
+        stream(&[
+            (1, ATT_SUBJECT, b"Weekly sync\0".to_vec()),
+            (1, ATT_MAPI_PROPS, props.bytes()),
+            (1, ATT_RECIP_TABLE, people),
+            (2, 0x0006800f, vec![1, 2, 3]),
+        ])
     }
 
     #[test]
@@ -732,7 +798,10 @@ mod tests {
             ]
         );
         let p = parse_ics(&out);
-        assert_eq!((p.method.as_str(), p.events[0].uid.as_str(), p.events[0].attendees.len()), ("REQUEST", "meeting-42@example.test", 2));
+        assert_eq!(
+            (p.method.as_str(), p.events[0].uid.as_str(), p.events[0].attendees.len()),
+            ("REQUEST", "meeting-42@example.test", 2)
+        );
         let t = read_tnef(&meeting_request()).unwrap().unwrap();
         assert_eq!((t.subject.as_str(), t.recipients.len()), ("Weekly sync", 3));
     }
@@ -747,9 +816,17 @@ mod tests {
             .named(PSETID_APPOINTMENT, 0x820e, V::Time(ms("2026-12-24T23:00:00Z")))
             .named(PSETID_APPOINTMENT, 0x8215, V::Bool(true))
             .named(PSETID_MEETING, 0x0023, V::Binary(goid));
-        let buf = stream(&[(1, ATT_MESSAGE_CLASS, b"IPM.Schedule.Meeting.Canceled\0".to_vec()), (1, ATT_SUBJECT, b"Julbord\0".to_vec()), (1, ATT_MAPI_PROPS, props.bytes())]);
+        let buf = stream(&[
+            (1, ATT_MESSAGE_CLASS, b"IPM.Schedule.Meeting.Canceled\0".to_vec()),
+            (1, ATT_SUBJECT, b"Julbord\0".to_vec()),
+            (1, ATT_MAPI_PROPS, props.bytes()),
+        ]);
         let a = |e: &str, n: &str| Addr { email: e.into(), name: n.into() };
-        let mail = MailPeople { from: Some(a("dana@example.test", "Dana Lind")), to: vec![a("me@example.test", ""), a("dana@example.test", "Dana Lind")], cc: vec![a("eva@example.test", "Eva")] };
+        let mail = MailPeople {
+            from: Some(a("dana@example.test", "Dana Lind")),
+            to: vec![a("me@example.test", ""), a("dana@example.test", "Dana Lind")],
+            cc: vec![a("eva@example.test", "Eva")],
+        };
         let out = tnef_to_ics_at(&buf, &mail, NOW).unwrap();
         let l: Vec<&str> = out.split("\r\n").collect();
         assert_eq!(l[3], "METHOD:CANCEL");
@@ -778,8 +855,15 @@ mod tests {
         assert_eq!(tnef_to_ics_at(&note, &MailPeople::default(), NOW), Ok(String::new()));
         let t = read_tnef(&note).unwrap().unwrap();
         assert_eq!((t.message_class.as_str(), t.body.as_str()), ("IPM.Note", "Hello"));
-        let no_times = Props::default().tag(0x001a, V::Str8("IPM.Microsoft Schedule.MtgReq")).named(PSETID_MEETING, 0x0003, V::Binary(vec![1; 20]));
-        assert_eq!(tnef_to_ics_at(&stream(&[(1, ATT_MAPI_PROPS, no_times.bytes())]), &MailPeople::default(), NOW), Ok(String::new()));
+        let no_times = Props::default().tag(0x001a, V::Str8("IPM.Microsoft Schedule.MtgReq")).named(
+            PSETID_MEETING,
+            0x0003,
+            V::Binary(vec![1; 20]),
+        );
+        assert_eq!(
+            tnef_to_ics_at(&stream(&[(1, ATT_MAPI_PROPS, no_times.bytes())]), &MailPeople::default(), NOW),
+            Ok(String::new())
+        );
         for not_tnef in [&b""[..], b"\x78\x9f\x3e", b"PK\x03\x04 a zip file", b"\x00\x00\x00\x00\x00\x00\x00\x00"] {
             assert_eq!(tnef_to_ics_at(not_tnef, &MailPeople::default(), NOW), Ok(String::new()));
         }
@@ -827,7 +911,10 @@ mod tests {
         past_end[11..15].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(tnef_to_ics_at(&past_end, &MailPeople::default(), NOW).is_err());
         let unknown = [&1u32.to_le_bytes()[..], &0x0abcu16.to_le_bytes(), &0x0001u16.to_le_bytes(), &[0; 8]].concat();
-        assert_eq!(tnef_to_ics_at(&stream(&[(1, ATT_MAPI_PROPS, unknown)]), &MailPeople::default(), NOW), Err("unknown TNEF property type"));
+        assert_eq!(
+            tnef_to_ics_at(&stream(&[(1, ATT_MAPI_PROPS, unknown)]), &MailPeople::default(), NOW),
+            Err("unknown TNEF property type")
+        );
         let rows = stream(&[(1, ATT_RECIP_TABLE, [&2u32.to_le_bytes()[..], &Props::default().bytes()].concat())]);
         assert_eq!(tnef_to_ics_at(&rows, &MailPeople::default(), NOW), Err("truncated TNEF"));
     }
@@ -848,19 +935,32 @@ mod tests {
             b
         };
         let never = (0x2023, 0, 0x5ae980df);
-        let rule = |freq, ty, period, specific: &[u32], (e, c, d): (u32, u32, u32)| recurrence(&pattern(freq, ty, period, specific, e, c, d), start, false).map(|r| r.0);
+        let rule = |freq, ty, period, specific: &[u32], (e, c, d): (u32, u32, u32)| {
+            recurrence(&pattern(freq, ty, period, specific, e, c, d), start, false).map(|r| r.0)
+        };
         assert_eq!(rule(0x200a, 0, 2 * 1440, &[], never).as_deref(), Some("FREQ=DAILY;INTERVAL=2"));
-        assert_eq!(rule(0x200a, 1, 0, &[0], never).as_deref(), Some("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"), "every weekday");
+        assert_eq!(
+            rule(0x200a, 1, 0, &[0], never).as_deref(),
+            Some("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"),
+            "every weekday"
+        );
         assert_eq!(rule(0x200b, 1, 2, &[0b0100_0001], never).as_deref(), Some("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,SA"));
         assert_eq!(rule(0x200c, 2, 1, &[14], never).as_deref(), Some("FREQ=MONTHLY;BYMONTHDAY=14"));
         assert_eq!(rule(0x200c, 2, 3, &[31], never).as_deref(), Some("FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=-1"));
-        assert_eq!(rule(0x200c, 3, 1, &[0b0010_0000, 5], never).as_deref(), Some("FREQ=MONTHLY;BYDAY=-1FR"), "the last Friday");
+        assert_eq!(
+            rule(0x200c, 3, 1, &[0b0010_0000, 5], never).as_deref(),
+            Some("FREQ=MONTHLY;BYDAY=-1FR"),
+            "the last Friday"
+        );
         assert_eq!(rule(0x200d, 3, 12, &[0b0000_0010, 2], never).as_deref(), Some("FREQ=YEARLY;BYMONTH=12;BYDAY=2MO"));
         assert_eq!(rule(0x200d, 2, 24, &[14], never).as_deref(), Some("FREQ=YEARLY;INTERVAL=2;BYMONTHDAY=14"));
         // ending on a date: the end of that day, in UTC
         let until = (0x2021, 0, minutes(ms("2027-01-31T00:00:00Z")));
         assert_eq!(rule(0x200a, 0, 1440, &[], until).as_deref(), Some("FREQ=DAILY;UNTIL=20270131T235959Z"));
-        assert_eq!(recurrence(&pattern(0x200a, 0, 1440, &[], until.0, until.1, until.2), start, true).map(|r| r.0).as_deref(), Some("FREQ=DAILY;UNTIL=20270131"));
+        assert_eq!(
+            recurrence(&pattern(0x200a, 0, 1440, &[], until.0, until.1, until.2), start, true).map(|r| r.0).as_deref(),
+            Some("FREQ=DAILY;UNTIL=20270131")
+        );
         // a kind of pattern not read, and patterns cut short
         assert_eq!(rule(0x2000, 0, 1, &[], never), None);
         let full = pattern(0x200b, 1, 1, &[2], 0x2022, 3, 0);

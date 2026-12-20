@@ -77,7 +77,9 @@ pub(crate) fn known_by_you_sql(a: &str) -> String {
 /// person.
 pub fn kind_sql(m: &str) -> String {
     let a = sender(m);
-    format!("(case when {a} in (select address from screener where decision = 'newsletter') then 'newsletter' else coalesce({m}.category, 'people') end)")
+    format!(
+        "(case when {a} in (select address from screener where decision = 'newsletter') then 'newsletter' else coalesce({m}.category, 'people') end)"
+    )
 }
 
 /// SQL that is true when the message `m` waits in the Screener: from a person, unknown, not decided about, not a VIP.
@@ -154,12 +156,18 @@ pub(crate) fn backfill_batch(c: &rusqlite::Connection, fid: i64) -> rusqlite::Re
 }
 
 /// Keeps the kinds fetched for messages of the folder `fid` that had none (and settles them, as new mail is).
-pub(crate) fn set_categories(c: &mut rusqlite::Connection, fid: i64, found: &[(u32, Category)]) -> rusqlite::Result<usize> {
+pub(crate) fn set_categories(
+    c: &mut rusqlite::Connection,
+    fid: i64,
+    found: &[(u32, Category)],
+) -> rusqlite::Result<usize> {
     let tx = c.transaction()?;
     let account: String = tx.query_row("select account_id from folders where id = ?1", [fid], |r| r.get(0))?;
     let mut ids = Vec::new();
     {
-        let mut q = tx.prepare("update messages set category = ?3 where folder_id = ?1 and uid = ?2 and category is null returning id")?;
+        let mut q = tx.prepare(
+            "update messages set category = ?3 where folder_id = ?1 and uid = ?2 and category is null returning id",
+        )?;
         for (uid, cat) in found {
             if let Some(id) = q.query_row(params![fid, uid, cat.as_str()], |r| r.get::<_, i64>(0)).optional()? {
                 ids.push(id);
@@ -177,7 +185,11 @@ pub(crate) fn set_categories(c: &mut rusqlite::Connection, fid: i64, found: &[(u
 /// and the message must also have been mirrored after the decision (by its id). A message moved into the Inbox, such
 /// as one taken out of Junk on a phone, gets a new id here but keeps when it was received: it stays. A sender you have
 /// come to know (or made a VIP) since is not sent to Junk either.
-pub(crate) fn new_from_refused(c: &rusqlite::Connection, fid: i64, found: &[(i64, Option<i64>)]) -> rusqlite::Result<Vec<i64>> {
+pub(crate) fn new_from_refused(
+    c: &rusqlite::Connection,
+    fid: i64,
+    found: &[(i64, Option<i64>)],
+) -> rusqlite::Result<Vec<i64>> {
     let a = sender("m");
     c.prepare(&format!(
         "select m.id from messages m join folders f on f.id = m.folder_id join screener s on s.address = lower(m.from_addr)
@@ -194,9 +206,13 @@ pub(crate) fn new_from_refused(c: &rusqlite::Connection, fid: i64, found: &[(i64
 
 /// The senders you said No to whom you have come to know since (or made a VIP): their No is to be forgotten.
 pub(crate) fn refused_but_known(c: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
-    c.prepare(&format!("select s.address from screener s where s.decision = 'no' and ({} or {})", known_by_you_sql("s.address"), crate::vips::vip_sql("s.address")))?
-        .query_map([], |r| r.get(0))?
-        .collect()
+    c.prepare(&format!(
+        "select s.address from screener s where s.decision = 'no' and ({} or {})",
+        known_by_you_sql("s.address"),
+        crate::vips::vip_sql("s.address")
+    ))?
+    .query_map([], |r| r.get(0))?
+    .collect()
 }
 
 /// What a change of the Screener's filters is for.
@@ -242,7 +258,11 @@ fn is_refusal(r: &Rule, address: &str) -> bool {
 /// is there already, or the filters are full.
 pub(crate) fn add_refusal(cfg: &mut Config, address: &str, junk: &str) -> bool {
     let id = rule_id(address);
-    if cfg.rules.iter().any(|r| is_refusal(r, address)) || cfg.rules.len() >= 50 || address.chars().count() > 200 || junk.encode_utf16().count() > 200 {
+    if cfg.rules.iter().any(|r| is_refusal(r, address))
+        || cfg.rules.len() >= 50
+        || address.chars().count() > 200
+        || junk.encode_utf16().count() > 200
+    {
         return false;
     }
     let name: String = format!("Screener: {address}").chars().take(80).collect();
@@ -255,7 +275,10 @@ pub(crate) fn add_refusal(cfg: &mut Config, address: &str, junk: &str) -> bool {
             matching: "all".into(),
             // the sender's address exactly (any case): not a header that merely contains it (jumbo@x.test)
             conditions: vec![Condition::new("from", "address-is", address)],
-            actions: vec![Action { kind: "move".into(), value: junk.into() }, Action { kind: "stop".into(), value: String::new() }],
+            actions: vec![
+                Action { kind: "move".into(), value: junk.into() },
+                Action { kind: "stop".into(), value: String::new() },
+            ],
         },
     );
     true
@@ -383,13 +406,18 @@ fn waiting(c: &rusqlite::Connection, account: Option<&str>) -> rusqlite::Result<
 
 /// Whether the split inbox is on.
 pub(crate) fn split_on(c: &rusqlite::Connection) -> rusqlite::Result<bool> {
-    Ok(c.query_row("select value from settings where key = ?1", [SPLIT_INBOX], |r| r.get::<_, String>(0)).optional()?.as_deref() == Some("1"))
+    Ok(c.query_row("select value from settings where key = ?1", [SPLIT_INBOX], |r| r.get::<_, String>(0))
+        .optional()?
+        .as_deref()
+        == Some("1"))
 }
 
 /// A decision's address as kept: trimmed, lower case; None when it isn't an address.
 pub(crate) fn address_of(s: &str) -> Option<String> {
     let a = s.trim().to_lowercase();
-    let ok = a.len() <= 320 && a.split_once('@').is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@')) && !a.chars().any(char::is_whitespace);
+    let ok = a.len() <= 320
+        && a.split_once('@').is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@'))
+        && !a.chars().any(char::is_whitespace);
     ok.then_some(a)
 }
 
@@ -398,7 +426,14 @@ impl Core {
     /// Screener, for one account's Inbox or (without `accountId`) every Inbox.
     pub async fn screener(&self, account: Option<&str>) -> Result<Screener, Error> {
         let account = account.filter(|a| !a.is_empty()).map(str::to_string);
-        self.read(move |c| Ok(Screener { split_inbox: split_on(c)?, counts: counts(c, account.as_deref())?, senders: waiting(c, account.as_deref())? })).await
+        self.read(move |c| {
+            Ok(Screener {
+                split_inbox: split_on(c)?,
+                counts: counts(c, account.as_deref())?,
+                senders: waiting(c, account.as_deref())?,
+            })
+        })
+        .await
     }
 
     /// `PATCH /api/screener` `{ splitInbox }`: turns the split inbox on or off.
@@ -463,7 +498,14 @@ impl Core {
             })
             .await?;
         let Some(found) = found else { return Err(Error::Refused(Refusal::Conflict, KNOWN_SENDER.into())) };
-        let mut out = Decided { address: address.clone(), decision: decision.clone(), moved: 0, undo: Vec::new(), filter: None, failed: Vec::new() };
+        let mut out = Decided {
+            address: address.clone(),
+            decision: decision.clone(),
+            moved: 0,
+            undo: Vec::new(),
+            filter: None,
+            failed: Vec::new(),
+        };
         if decision == "no" {
             // each account on its own: one that fails keeps the others' moves, and their Undo
             for (acc, junk, ids) in &found {
@@ -472,7 +514,10 @@ impl Core {
                     continue;
                 }
                 let list: Vec<String> = ids.iter().map(|(id, _)| id.to_string()).collect();
-                match self.bulk(json!({ "action": "move", "messageIds": list, "targetFolderId": junk.to_string() })).await {
+                match self
+                    .bulk(json!({ "action": "move", "messageIds": list, "targetFolderId": junk.to_string() }))
+                    .await
+                {
                     Ok(moved) => {
                         out.moved += moved.affected;
                         if moved.queued == Some(true) {
@@ -489,7 +534,8 @@ impl Core {
                     }
                 }
             }
-            let targets: Vec<(String, String)> = found.iter().filter_map(|(acc, junk, _)| junk.as_ref().map(|j| (acc.clone(), j.1.clone()))).collect();
+            let targets: Vec<(String, String)> =
+                found.iter().filter_map(|(acc, junk, _)| junk.as_ref().map(|j| (acc.clone(), j.1.clone()))).collect();
             out.filter = Some(self.filters_follow(address.clone(), targets, true).await);
         } else {
             // a No before this: its filters go
@@ -521,12 +567,18 @@ impl Core {
         let Some(a) = address_of(address) else { return Err(Error::Refused(Refusal::NotFound, "Not found".into())) };
         let key = a.clone();
         // the accounts that have the No's rule go with the row: read in the same step, so their rules can go too
-        let removed: Option<String> = self.read(move |c| c.query_row("delete from screener where address = ?1 returning sieve_accounts", [key], |r| r.get(0)).optional()).await?;
+        let removed: Option<String> = self
+            .read(move |c| {
+                c.query_row("delete from screener where address = ?1 returning sieve_accounts", [key], |r| r.get(0))
+                    .optional()
+            })
+            .await?;
         let had: Vec<String> = removed.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
         if !had.is_empty() {
             self.filters_follow_with(a.clone(), Vec::new(), Follow::Forgotten(had), change).await;
         }
-        let accounts: Vec<String> = self.read(|c| c.prepare("select id from accounts")?.query_map([], |r| r.get(0))?.collect()).await?;
+        let accounts: Vec<String> =
+            self.read(|c| c.prepare("select id from accounts")?.query_map([], |r| r.get(0))?.collect()).await?;
         for acc in accounts {
             self.publish(Event::Sync { account_id: acc, folder_id: None });
         }
@@ -548,7 +600,13 @@ impl Core {
     /// [`Core::filters_follow`], the filters changed by `change`. One sender's filters change one at a time, and each
     /// change follows the decision as it is when its turn comes: a No still adding its rule when a Yes comes leaves
     /// the Yes to take it out again, and a change for a decision made since is left to that decision's own.
-    async fn filters_follow_with<F, Fut>(&self, address: String, targets: Vec<(String, String)>, follow: Follow, change: F) -> &'static str
+    async fn filters_follow_with<F, Fut>(
+        &self,
+        address: String,
+        targets: Vec<(String, String)>,
+        follow: Follow,
+        change: F,
+    ) -> &'static str
     where
         F: Fn(String, Edit) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<bool, Error>> + Send,
@@ -559,8 +617,10 @@ impl Core {
             let a = address.clone();
             let now: Option<(String, Vec<String>)> = me
                 .read(move |c| {
-                    c.query_row("select decision, sieve_accounts from screener where address = ?1", [a], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                        .optional()
+                    c.query_row("select decision, sieve_accounts from screener where address = ?1", [a], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .optional()
                 })
                 .await
                 .unwrap_or_default()
@@ -583,7 +643,9 @@ impl Core {
             let mut have: Vec<String> = Vec::new();
             if refuse {
                 for (acc, junk) in &targets {
-                    if before.contains(acc) || matches!(change(acc.clone(), Edit::Add(address.clone(), junk.clone())).await, Ok(true)) {
+                    if before.contains(acc)
+                        || matches!(change(acc.clone(), Edit::Add(address.clone(), junk.clone())).await, Ok(true))
+                    {
                         have.push(acc.clone());
                     }
                 }
@@ -598,7 +660,9 @@ impl Core {
                 }
             }
             let (a, h) = (address.clone(), serde_json::to_string(&have).unwrap_or_default());
-            let kept = me.read(move |c| c.execute("update screener set sieve_accounts = ?2 where address = ?1", params![a, h])).await;
+            let kept = me
+                .read(move |c| c.execute("update screener set sieve_accounts = ?2 where address = ?1", params![a, h]))
+                .await;
             if refuse && matches!(kept, Ok(0)) {
                 // forgotten (Undo) while the rules were being added: the forgetting read no rules to take out, so
                 // the ones added here go now, or the server would file the sender's mail into Junk for good
@@ -623,7 +687,11 @@ impl Core {
     pub(crate) async fn backfill_categories(&self, s: &mut Session, fid: i64) -> Result<usize, Error> {
         let uids = self
             .read(move |c| {
-                let inbox: bool = c.query_row("select coalesce(special_use, '') = '\\Inbox' from folders where id = ?1", [fid], |r| r.get(0))?;
+                let inbox: bool = c.query_row(
+                    "select coalesce(special_use, '') = '\\Inbox' from folders where id = ?1",
+                    [fid],
+                    |r| r.get(0),
+                )?;
                 if inbox { backfill_batch(c, fid) } else { Ok(Vec::new()) }
             })
             .await?;
@@ -696,11 +764,18 @@ impl Core {
     }
 
     /// (Boxed: moving syncs, and a sync may move.)
-    fn junk_later(&self, account: String, ids: Vec<i64>, junk: i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    fn junk_later(
+        &self,
+        account: String,
+        ids: Vec<i64>,
+        junk: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         let core = self.clone();
         Box::pin(async move {
             let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
-            if let Err(e) = core.bulk(json!({ "action": "move", "messageIds": ids, "targetFolderId": junk.to_string() })).await {
+            if let Err(e) =
+                core.bulk(json!({ "action": "move", "messageIds": ids, "targetFolderId": junk.to_string() })).await
+            {
                 crate::note!("could not move mail of a refused sender to Junk: {e}");
             }
             core.publish(Event::Sync { account_id: account, folder_id: None });
@@ -714,7 +789,12 @@ mod tests {
     use crate::followups::tests::{add, db};
 
     fn ids_where(c: &rusqlite::Connection, cond: &str) -> Vec<i64> {
-        c.prepare(&format!("select m.id from messages m where m.folder_id = 1 and {cond} order by m.id")).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        c.prepare(&format!("select m.id from messages m where m.folder_id = 1 and {cond} order by m.id"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     }
     fn kind(c: &rusqlite::Connection, id: i64, k: &str) {
         c.execute("update messages set category = ?2 where id = ?1", params![id, k]).unwrap();
@@ -723,8 +803,20 @@ mod tests {
     #[test]
     fn a_sender_is_known_by_what_you_did() {
         let c = db();
-        let names = ["new@y.test", "wrote-to@y.test", "book@y.test", "starred@y.test", "answered@y.test", "yes@y.test", "me@x.test"];
-        let ids: Vec<i64> = names.iter().enumerate().map(|(i, a)| add(&c, 1, i as i64 + 1, &format!("<m{i}@y.test>"), "", &[], a, 1_000)).collect();
+        let names = [
+            "new@y.test",
+            "wrote-to@y.test",
+            "book@y.test",
+            "starred@y.test",
+            "answered@y.test",
+            "yes@y.test",
+            "me@x.test",
+        ];
+        let ids: Vec<i64> = names
+            .iter()
+            .enumerate()
+            .map(|(i, a)| add(&c, 1, i as i64 + 1, &format!("<m{i}@y.test>"), "", &[], a, 1_000))
+            .collect();
         for &id in &ids {
             kind(&c, id, "people");
         }
@@ -760,7 +852,11 @@ mod tests {
     fn a_shared_book_or_folder_does_not_make_a_sender_known() {
         let c = db();
         let names = ["shared-book@y.test", "server-book@y.test", "shared-flag@y.test", "own-book@y.test"];
-        let ids: Vec<i64> = names.iter().enumerate().map(|(i, a)| add(&c, 1, i as i64 + 1, &format!("<m{i}@y.test>"), "", &[], a, 1_000)).collect();
+        let ids: Vec<i64> = names
+            .iter()
+            .enumerate()
+            .map(|(i, a)| add(&c, 1, i as i64 + 1, &format!("<m{i}@y.test>"), "", &[], a, 1_000))
+            .collect();
         for &id in &ids {
             kind(&c, id, "people");
         }
@@ -803,7 +899,8 @@ mod tests {
         assert_eq!(ids_where(&c, &tab_sql("m", Tab::Newsletters)), vec![news]);
         assert_eq!(ids_where(&c, &tab_sql("m", Tab::Notifications)), vec![note]);
         // Newsletter: their mail is a newsletter from then on
-        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", []).unwrap();
+        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", [])
+            .unwrap();
         assert_eq!(ids_where(&c, &tab_sql("m", Tab::Newsletters)), vec![person, news]);
         assert!(ids_where(&c, &tab_sql("m", Tab::Screener)).is_empty());
         // No: out of the Screener (what is still in the Inbox, moved back by hand, counts as important)
@@ -821,7 +918,10 @@ mod tests {
         c.execute("update messages set category = 'people', subject = 'Again' where uid = 5", []).unwrap();
         assert_eq!(counts(&c, None).unwrap().screener, 1);
         let w = waiting(&c, None).unwrap();
-        assert_eq!((w.len(), w[0].address.as_str(), w[0].subject.as_str(), w[0].count, w[0].unread), (1, "bo@y.test", "Again", 2, 2));
+        assert_eq!(
+            (w.len(), w[0].address.as_str(), w[0].subject.as_str(), w[0].count, w[0].unread),
+            (1, "bo@y.test", "Again", 2, 2)
+        );
     }
 
     #[test]
@@ -833,18 +933,27 @@ mod tests {
         kind(&c, person, "people");
         kind(&c, news, "newsletter");
         kind(&c, note, "notification");
-        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", []).unwrap();
+        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", [])
+            .unwrap();
         assert_eq!(ids_where(&c, &tab_sql("m", Tab::Newsletters)), vec![person, news, note]);
         c.execute("delete from screener", []).unwrap();
-        c.execute("insert into settings (key, value) values ('vips', '[{\"address\":\"bo@y.test\",\"name\":\"Bo\"}]')", []).unwrap();
+        c.execute(
+            "insert into settings (key, value) values ('vips', '[{\"address\":\"bo@y.test\",\"name\":\"Bo\"}]')",
+            [],
+        )
+        .unwrap();
         assert_eq!(ids_where(&c, &tab_sql("m", Tab::Important)), vec![person, news, note]);
         for tab in [Tab::Screener, Tab::Newsletters, Tab::Notifications] {
             assert!(ids_where(&c, &tab_sql("m", tab)).is_empty(), "{tab:?}");
         }
         // a Newsletter decision doesn't take it out either
-        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", []).unwrap();
+        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", [])
+            .unwrap();
         assert_eq!(ids_where(&c, &tab_sql("m", Tab::Important)), vec![person, news, note]);
-        assert_eq!(counts(&c, Some("a")).unwrap(), Counts { important: 3, newsletters: 0, notifications: 0, screener: 0 });
+        assert_eq!(
+            counts(&c, Some("a")).unwrap(),
+            Counts { important: 3, newsletters: 0, notifications: 0, screener: 0 }
+        );
     }
 
     #[test]
@@ -859,7 +968,10 @@ mod tests {
             kind(&c, id, "newsletter");
         }
         assert_eq!(settle(&c, "a", &[reply, other, mine]).unwrap(), 2);
-        let kinds: Vec<String> = [reply, other, mine].iter().map(|id| c.query_row("select category from messages where id = ?1", [id], |r| r.get(0)).unwrap()).collect();
+        let kinds: Vec<String> = [reply, other, mine]
+            .iter()
+            .map(|id| c.query_row("select category from messages where id = ?1", [id], |r| r.get(0)).unwrap())
+            .collect();
         assert_eq!(kinds, ["people", "newsletter", "people"]);
     }
 
@@ -879,7 +991,11 @@ mod tests {
     #[test]
     fn unconfirmed_mail_from_someone_you_know_is_marked_and_not_announced() {
         let c = db();
-        c.execute("insert into contacts (account_id, email, to_count, from_count) values ('a', 'ann@y.test', 1, 0)", []).unwrap();
+        c.execute(
+            "insert into contacts (account_id, email, to_count, from_count) values ('a', 'ann@y.test', 1, 0)",
+            [],
+        )
+        .unwrap();
         let ok = add(&c, 1, 1, "<a1@y.test>", "", &[], "ann@y.test", 1_000);
         let forged = add(&c, 1, 2, "<a2@y.test>", "", &[], "ann@y.test", 1_000);
         let list = add(&c, 1, 3, "<l1@y.test>", "", &[], "list@y.test", 1_000);
@@ -893,7 +1009,8 @@ mod tests {
         assert!(ids_where(&c, &tab_sql("m", Tab::Screener)).is_empty());
         // but it is marked as not verified (mail from a person only), and not announced as Important mail
         assert_eq!(ids_where(&c, crate::messages::UNVERIFIED_SQL), vec![forged]);
-        let announced = ids_where(&c, &format!("{} and not {}", tab_sql("m", Tab::Important), crate::messages::UNVERIFIED_SQL));
+        let announced =
+            ids_where(&c, &format!("{} and not {}", tab_sql("m", Tab::Important), crate::messages::UNVERIFIED_SQL));
         assert_eq!(announced, vec![ok]);
     }
 
@@ -932,7 +1049,13 @@ mod tests {
         let backdated = add(&c, 1, 4, "<s5@y.test>", "", &[], "spam@y.test", 500);
         // the server didn't say when it received it: told by the id alone
         let undated = add(&c, 1, 6, "<s6@y.test>", "", &[], "spam@y.test", 3_000);
-        let came = [(before, Some(1_000)), (after, Some(3_000)), (fine, Some(3_000)), (backdated, Some(3_000)), (undated, None)];
+        let came = [
+            (before, Some(1_000)),
+            (after, Some(3_000)),
+            (fine, Some(3_000)),
+            (backdated, Some(3_000)),
+            (undated, None),
+        ];
         assert_eq!(new_from_refused(&c, 1, &came).unwrap(), vec![after, backdated, undated]);
         // only the Inbox
         let sent = add(&c, 2, 1, "<s4@y.test>", "", &[], "spam@y.test", 3_000);
@@ -942,7 +1065,11 @@ mod tests {
     #[test]
     fn mail_moved_back_into_the_inbox_is_not_new() {
         let c = db();
-        c.execute("insert into screener (address, decision, decided_at, decided_id) values ('spam@y.test', 'no', 2_000, 0)", []).unwrap();
+        c.execute(
+            "insert into screener (address, decision, decided_at, decided_id) values ('spam@y.test', 'no', 2_000, 0)",
+            [],
+        )
+        .unwrap();
         // taken out of Junk on a phone: a new UID (so a new id here), but received before the No
         let rescued = add(&c, 1, 7, "<old@y.test>", "", &[], "spam@y.test", 1_000);
         let new = add(&c, 1, 8, "<new@y.test>", "", &[], "spam@y.test", 3_000);
@@ -976,8 +1103,14 @@ mod tests {
     #[test]
     fn a_refusal_is_one_filter_rule_first() {
         let mut cfg = Config::default();
-        cfg.rules.push(Rule { id: "r1".into(), name: "Lists".into(), enabled: true, matching: "all".into(), conditions: vec![Condition::new("list-id", "contains", "rust")],
-            actions: vec![Action { kind: "move".into(), value: "Lists".into() }] });
+        cfg.rules.push(Rule {
+            id: "r1".into(),
+            name: "Lists".into(),
+            enabled: true,
+            matching: "all".into(),
+            conditions: vec![Condition::new("list-id", "contains", "rust")],
+            actions: vec![Action { kind: "move".into(), value: "Lists".into() }],
+        });
         assert!(add_refusal(&mut cfg, "spam@y.test", "Junk"));
         assert!(!add_refusal(&mut cfg, "spam@y.test", "Junk"));
         assert_eq!(cfg.rules[0].conditions[0].value, "spam@y.test");
@@ -992,14 +1125,22 @@ mod tests {
         assert!(!text.contains("header :contains \"from\""), "{text}");
         assert_eq!(crate::sieve::script::read_config(Some(&text)).unwrap(), cfg);
         // read back from the script alone (the settings comment gone), the rule has an id by its place: still found
-        let bare: String = text.split("\r\n").filter(|l| !l.starts_with("# ncmail:config:")).collect::<Vec<_>>().join("\r\n");
+        let bare: String =
+            text.split("\r\n").filter(|l| !l.starts_with("# ncmail:config:")).collect::<Vec<_>>().join("\r\n");
         let mut read = crate::sieve::script::read_config(Some(&bare)).unwrap();
         assert_eq!(read.rules[0].id, "rule-1");
         assert!(!add_refusal(&mut read, "Spam@y.test", "Junk"));
         assert!(remove_refusal(&mut read, "spam@y.test"));
         assert_eq!(read.rules.len(), 1);
         // a filter of your own that tests the same address is not the Screener's
-        read.rules.push(Rule { id: "r2".into(), name: "Bo".into(), enabled: true, matching: "all".into(), conditions: vec![Condition::new("from", "address-is", "spam@y.test")], actions: vec![] });
+        read.rules.push(Rule {
+            id: "r2".into(),
+            name: "Bo".into(),
+            enabled: true,
+            matching: "all".into(),
+            conditions: vec![Condition::new("from", "address-is", "spam@y.test")],
+            actions: vec![],
+        });
         assert!(!remove_refusal(&mut read, "spam@y.test"));
         assert!(remove_refusal(&mut cfg, "spam@y.test"));
         assert!(!remove_refusal(&mut cfg, "spam@y.test"));
@@ -1014,7 +1155,10 @@ mod tests {
         assert!(core.set_split_inbox(json!({ "splitInbox": true })).await.unwrap().split_inbox);
         assert!(core.set_split_inbox(json!({})).await.is_err());
         assert!(matches!(core.decide(json!({ "address": "nobody", "decision": "yes" })).await, Err(Error::Invalid(_))));
-        assert!(matches!(core.decide(json!({ "address": "a@b.test", "decision": "maybe" })).await, Err(Error::Invalid(_))));
+        assert!(matches!(
+            core.decide(json!({ "address": "a@b.test", "decision": "maybe" })).await,
+            Err(Error::Invalid(_))
+        ));
         let d = core.decide(json!({ "address": " Ann@B.test ", "decision": "newsletter" })).await.unwrap();
         assert_eq!((d.address.as_str(), d.decision.as_str(), d.moved, d.filter), ("ann@b.test", "newsletter", 0, None));
         // a No with no mail of theirs anywhere: nothing to move, no account's filters to change
@@ -1083,7 +1227,10 @@ mod tests {
         let n: i64 = core.read(|c| c.query_row("select count(*) from screener", [], |r| r.get(0))).await.unwrap();
         assert_eq!(n, 0, "nothing decided");
         // Yes and Newsletter are harmless; and one you said Yes to can still be told No
-        assert_eq!(core.decide(json!({ "address": "book@y.test", "decision": "newsletter" })).await.unwrap().decision, "newsletter");
+        assert_eq!(
+            core.decide(json!({ "address": "book@y.test", "decision": "newsletter" })).await.unwrap().decision,
+            "newsletter"
+        );
         core.decide(json!({ "address": "new@y.test", "decision": "yes" })).await.unwrap();
         assert_eq!(core.decide(json!({ "address": "new@y.test", "decision": "no" })).await.unwrap().decision, "no");
     }
@@ -1094,11 +1241,26 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'no', 0), ('spam@y.test', 'no', 0)", [])).await.unwrap();
         core.forgive_known().await;
-        let left = |core: Core| async move { core.read(|c| c.prepare("select address from screener order by address")?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()).await.unwrap() };
+        let left = |core: Core| async move {
+            core.read(|c| {
+                c.prepare("select address from screener order by address")?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+            .unwrap()
+        };
         assert_eq!(left(core.clone()).await, ["bo@y.test", "spam@y.test"]);
         // you wrote to Bo (the sync of Sent found it): their No goes, and its filter rules with it
         account(&core, "a", "me@x.test", 1, 2).await;
-        core.read(|c| c.execute("insert into contacts (account_id, email, to_count, from_count) values ('a', 'bo@y.test', 1, 0)", [])).await.unwrap();
+        core.read(|c| {
+            c.execute(
+                "insert into contacts (account_id, email, to_count, from_count) values ('a', 'bo@y.test', 1, 0)",
+                [],
+            )
+        })
+        .await
+        .unwrap();
         core.forgive_known().await;
         assert_eq!(left(core.clone()).await, ["spam@y.test"]);
     }
@@ -1107,7 +1269,14 @@ mod tests {
     #[allow(clippy::type_complexity)]
     fn fake_filters(
         slow: std::time::Duration,
-    ) -> (std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Config>>>, impl Fn(String, Edit) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, Error>> + Send>> + Send + Sync + Clone + 'static) {
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Config>>>,
+        impl Fn(String, Edit) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, Error>> + Send>>
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    ) {
         let all = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<String, Config>::new()));
         let held = all.clone();
         let change = move |acc: String, edit: Edit| {
@@ -1123,7 +1292,11 @@ mod tests {
     }
 
     async fn sieve_accounts(core: &Core, address: &'static str) -> Option<String> {
-        core.read(move |c| c.query_row("select sieve_accounts from screener where address = ?1", [address], |r| r.get(0)).optional()).await.unwrap()
+        core.read(move |c| {
+            c.query_row("select sieve_accounts from screener where address = ?1", [address], |r| r.get(0)).optional()
+        })
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -1131,9 +1304,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         let (filters, change) = fake_filters(std::time::Duration::ZERO);
-        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        core.read(|c| {
+            c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])
+        })
+        .await
+        .unwrap();
         let targets = vec![("a".to_string(), "Junk".to_string())];
-        assert_eq!(core.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, change.clone()).await, "added");
+        assert_eq!(
+            core.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, change.clone())
+                .await,
+            "added"
+        );
         assert_eq!(filters.lock().unwrap()["a"].rules.len(), 1);
         assert_eq!(core.undecide_with("spam@y.test", change).await.unwrap()["removed"], true);
         assert!(filters.lock().unwrap()["a"].rules.is_empty());
@@ -1145,13 +1326,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         let (filters, change) = fake_filters(std::time::Duration::from_millis(300));
-        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        core.read(|c| {
+            c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])
+        })
+        .await
+        .unwrap();
         let targets = vec![("a".to_string(), "Junk".to_string())];
         let (c2, ch2) = (core.clone(), change.clone());
-        let no = tokio::spawn(async move { c2.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, ch2).await });
+        let no = tokio::spawn(async move {
+            c2.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, ch2).await
+        });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         // Yes while the No is still adding its rule
-        core.read(|c| c.execute("update screener set decision = 'yes' where address = 'spam@y.test'", [])).await.unwrap();
+        core.read(|c| c.execute("update screener set decision = 'yes' where address = 'spam@y.test'", []))
+            .await
+            .unwrap();
         core.filters_follow_with("spam@y.test".into(), Vec::new(), Follow::Decided { refuse: false }, change).await;
         no.await.unwrap();
         assert!(filters.lock().unwrap()["a"].rules.is_empty());
@@ -1163,10 +1352,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         let (filters, change) = fake_filters(std::time::Duration::from_millis(300));
-        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        core.read(|c| {
+            c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])
+        })
+        .await
+        .unwrap();
         let targets = vec![("a".to_string(), "Junk".to_string()), ("b".to_string(), "Junk".to_string())];
         let (c2, ch2) = (core.clone(), change.clone());
-        let no = tokio::spawn(async move { c2.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, ch2).await });
+        let no = tokio::spawn(async move {
+            c2.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, ch2).await
+        });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         // Undo while the No is still adding its rules: the row goes before the No could say which accounts have them
         assert_eq!(core.undecide_with("spam@y.test", change).await.unwrap()["removed"], true);
@@ -1193,7 +1388,15 @@ mod tests {
         assert_eq!((d.moved, d.undo.len(), d.failed.as_slice()), (2, 1, ["b".to_string()].as_slice()));
         let at = |id: i64| {
             let core = core.clone();
-            async move { core.read(move |c| c.query_row("select folder_id, uid from messages where id = ?1", [id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))).await.unwrap() }
+            async move {
+                core.read(move |c| {
+                    c.query_row("select folder_id, uid from messages where id = ?1", [id], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                    })
+                })
+                .await
+                .unwrap()
+            }
         };
         assert_eq!(at(m1).await, (2, -m1));
         assert_eq!(at(m3).await, (3, 13), "b's mail stays in its Inbox");
@@ -1202,7 +1405,12 @@ mod tests {
         // the Undo takes the queued move back: here, and the server never hears of it
         assert_eq!(core.undo(&d.undo[0]).await.unwrap()["restored"], 1);
         assert_eq!(at(m1).await, (1, 11));
-        let queued: i64 = core.read(move |c| c.query_row("select count(*) from pending_changes where message_id = ?1", [m1], |r| r.get(0))).await.unwrap();
+        let queued: i64 = core
+            .read(move |c| {
+                c.query_row("select count(*) from pending_changes where message_id = ?1", [m1], |r| r.get(0))
+            })
+            .await
+            .unwrap();
         assert_eq!(queued, 0);
         assert!(matches!(core.undo(&d.undo[0]).await, Err(Error::Refused(Refusal::Gone, _))));
     }

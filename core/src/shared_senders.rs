@@ -89,7 +89,9 @@ pub(crate) fn mailboxes(folders: &[Folder]) -> Vec<Mailbox> {
         let name = root.rsplit(f.delimiter.as_str()).next().unwrap_or(&root).to_string();
         out.push(Mailbox { root, inbox: f.path.clone(), name });
     }
-    for f in shared.filter(|f| f.selectable && !f.delimiter.is_empty() && f.path.matches(f.delimiter.as_str()).count() == 1) {
+    for f in
+        shared.filter(|f| f.selectable && !f.delimiter.is_empty() && f.path.matches(f.delimiter.as_str()).count() == 1)
+    {
         if out.iter().any(|m| m.root == f.path) || f.name.eq_ignore_ascii_case("INBOX") {
             continue;
         }
@@ -305,11 +307,19 @@ impl Core {
                 let mut uids = s.uid_search(crate::mail::imap::SearchKey::All).await?;
                 uids.sort_unstable();
                 let newest: Vec<u32> = uids.iter().rev().take(LOOK_AT).copied().collect();
-                let blocks = s.fetch_header_fields(&newest, &["TO", "CC", "DELIVERED-TO", "X-ORIGINAL-TO", "ENVELOPE-TO"]).await?;
+                let blocks = s
+                    .fetch_header_fields(&newest, &["TO", "CC", "DELIVERED-TO", "X-ORIGINAL-TO", "ENVELOPE-TO"])
+                    .await?;
                 s.unselect().await;
-                let msgs: Vec<(Vec<String>, Vec<String>)> = blocks.iter().map(|(_, b)| crate::mail::body::recipients_in_headers(b)).collect();
+                let msgs: Vec<(Vec<String>, Vec<String>)> =
+                    blocks.iter().map(|(_, b)| crate::mail::body::recipients_in_headers(b)).collect();
                 let Some(address) = mailbox_address(&msgs, &own) else { continue };
-                out.push(Suggestion { address, sent_folder: sent_folder_in(&m.root, &folders).filter(usable), root: m.root, name: m.name });
+                out.push(Suggestion {
+                    address,
+                    sent_folder: sent_folder_in(&m.root, &folders).filter(usable),
+                    root: m.root,
+                    name: m.name,
+                });
             }
             Ok::<_, crate::mail::imap::ImapError>(out)
         }
@@ -329,7 +339,11 @@ impl Core {
         let (a, f) = (account_id.to_string(), from.to_string());
         self.read(move |c| {
             let id: Option<String> = c
-                .query_row("select id from identities where account_id = ?1 and lower(email) = lower(?2)", [&a, &f], |r| r.get(0))
+                .query_row(
+                    "select id from identities where account_id = ?1 and lower(email) = lower(?2)",
+                    [&a, &f],
+                    |r| r.get(0),
+                )
                 .optional()?;
             Ok(id.and_then(|id| sent_folders(c).ok()?.remove(&id)))
         })
@@ -339,7 +353,12 @@ impl Core {
     /// Whether a sent copy may go into `path`: on the server, and (with ACL) your rights there include adding messages.
     /// Your rights in someone else's folder are asked again now (MYRIGHTS); when that can't be asked, the last known
     /// ones count.
-    pub(crate) async fn may_save_sent_in(&self, account_id: &str, imap: &crate::mail::Server, path: &str) -> Result<(), Fallback> {
+    pub(crate) async fn may_save_sent_in(
+        &self,
+        account_id: &str,
+        imap: &crate::mail::Server,
+        path: &str,
+    ) -> Result<(), Fallback> {
         let (a, p) = (account_id.to_string(), path.to_string());
         let known = self
             .read(move |c| {
@@ -369,14 +388,31 @@ impl Core {
 
     /// Tells the windows that a sent copy went to your own Sent (or nowhere, when you have none) instead of `folder`.
     pub(crate) fn tell_sent_copy_moved(&self, account_id: &str, folder: &str, why: Fallback, saved: bool) {
-        crate::note!("a sent copy could not be saved in the sender's own folder ({}), saved in Sent: {saved}", why.word());
-        self.publish(Event::SentCopy { account_id: account_id.into(), folder: folder.into(), reason: why.word().into(), saved, error: None, draft_kept: false });
+        crate::note!(
+            "a sent copy could not be saved in the sender's own folder ({}), saved in Sent: {saved}",
+            why.word()
+        );
+        self.publish(Event::SentCopy {
+            account_id: account_id.into(),
+            folder: folder.into(),
+            reason: why.word().into(),
+            saved,
+            error: None,
+            draft_kept: false,
+        });
     }
 
     /// Tells the user that a message went but no copy of it could be saved (`draft_kept`: its draft stays in Drafts,
     /// as the copy of what was sent).
     pub(crate) fn tell_copy_not_saved(&self, account_id: &str, u: crate::compose::Unsaved, draft_kept: bool) {
-        self.publish(Event::SentCopy { account_id: account_id.into(), folder: u.folder, reason: u.reason.into(), saved: false, error: u.error, draft_kept });
+        self.publish(Event::SentCopy {
+            account_id: account_id.into(),
+            folder: u.folder,
+            reason: u.reason.into(),
+            saved: false,
+            error: u.error,
+            draft_kept,
+        });
     }
 }
 
@@ -386,7 +422,11 @@ pub(crate) fn check_sent_folder(c: &rusqlite::Connection, account_id: &str, path
         return Ok(());
     }
     let found: bool = c
-        .query_row("select exists (select 1 from folders where account_id = ?1 and path = ?2 and selectable)", [account_id, path], |r| r.get(0))
+        .query_row(
+            "select exists (select 1 from folders where account_id = ?1 and path = ?2 and selectable)",
+            [account_id, path],
+            |r| r.get(0),
+        )
         .map_err(crate::store::StoreError::from)?;
     if found { Ok(()) } else { Err(Error::Refused(Refusal::BadInput, "That folder isn't on the mail server".into())) }
 }
@@ -425,12 +465,17 @@ mod tests {
     #[test]
     fn shared_mailboxes_are_those_with_an_inbox_or_a_sent_folder() {
         let m = mailboxes(&list());
-        let roots: Vec<(&str, &str, &str)> = m.iter().map(|m| (m.root.as_str(), m.inbox.as_str(), m.name.as_str())).collect();
+        let roots: Vec<(&str, &str, &str)> =
+            m.iter().map(|m| (m.root.as_str(), m.inbox.as_str(), m.name.as_str())).collect();
         // eva's top folder is her Inbox (as Dovecot lists it); bo's Team folder and the public news folder are only
         // shared folders
         assert_eq!(
             roots,
-            [("Public/sales", "Public/sales", "sales"), ("Shared/eva", "Shared/eva", "eva"), ("Shared/support", "Shared/support/INBOX", "support")]
+            [
+                ("Public/sales", "Public/sales", "sales"),
+                ("Shared/eva", "Shared/eva", "eva"),
+                ("Shared/support", "Shared/support/INBOX", "support")
+            ]
         );
     }
 

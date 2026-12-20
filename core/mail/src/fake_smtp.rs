@@ -57,7 +57,8 @@ impl FakeSmtp {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let port = listener.local_addr().expect("an address").port();
         let fake = FakeSmtp { port, state: Arc::default() };
-        let ehlo: Vec<String> = std::iter::once("fake.test".to_string()).chain(extensions.iter().map(|e| e.to_string())).collect();
+        let ehlo: Vec<String> =
+            std::iter::once("fake.test".to_string()).chain(extensions.iter().map(|e| e.to_string())).collect();
         let server = fake.clone();
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
@@ -74,7 +75,13 @@ impl FakeSmtp {
 
     /// The server to send through it with: no encryption, user "u", password "p".
     pub fn server(&self) -> Server {
-        Server { host: "127.0.0.1".into(), port: self.port, security: Security::None, username: "u".into(), password: "p".into() }
+        Server {
+            host: "127.0.0.1".into(),
+            port: self.port,
+            security: Security::None,
+            username: "u".into(),
+            password: "p".into(),
+        }
     }
 
     /// From now on, `reply` at the step `at`: "CONNECT" (the greeting), a command ("EHLO", "AUTH", "MAIL", "DATA",
@@ -148,7 +155,12 @@ impl FakeSmtp {
             };
             self.lock().commands.push(text.clone());
             let usual = match verb.as_str() {
-                "EHLO" => ehlo.iter().enumerate().map(|(i, e)| format!("250{}{e}", if i + 1 < ehlo.len() { "-" } else { " " })).collect::<Vec<_>>().join("\r\n"),
+                "EHLO" => ehlo
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| format!("250{}{e}", if i + 1 < ehlo.len() { "-" } else { " " }))
+                    .collect::<Vec<_>>()
+                    .join("\r\n"),
                 "AUTH" => "235 2.7.0 signed in".into(),
                 "MAIL" => "250 2.1.0 ok".into(),
                 "RCPT" => "250 2.1.5 ok".into(),

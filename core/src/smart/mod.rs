@@ -166,7 +166,8 @@ struct Chosen {
 /// A file's name in the cache's keys: a hash of its path, size and modification time.
 fn file_id(path: &std::path::Path, meta: &std::fs::Metadata) -> String {
     use sha2::{Digest, Sha256};
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let mtime =
+        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     let mut h = Sha256::new();
     h.update(path.to_string_lossy().as_bytes());
     h.update([0]);
@@ -193,11 +194,76 @@ const TOO_SLOW: &str = "This computer is too slow for this model on a conversati
 
 /// Words a plain-text search leaves out of a question.
 const STOP_WORDS: &[&str] = &[
-    "the", "a", "an", "of", "to", "in", "on", "at", "for", "from", "by", "with", "about", "and", "or", "that", "which", "who",
-    "what", "when", "where", "me", "my", "i", "you", "sent", "send", "mail", "email", "emails", "message", "messages", "find",
-    "show", "is", "was", "were", "did", "do", "den", "det", "de", "en", "ett", "och", "eller", "som", "till", "från", "av", "på",
-    "i", "med", "om", "jag", "mig", "mitt", "min", "du", "vad", "när", "var", "skickade", "skickat", "mejl", "mejlet", "mejlen",
-    "meddelande", "hitta", "visa",
+    "the",
+    "a",
+    "an",
+    "of",
+    "to",
+    "in",
+    "on",
+    "at",
+    "for",
+    "from",
+    "by",
+    "with",
+    "about",
+    "and",
+    "or",
+    "that",
+    "which",
+    "who",
+    "what",
+    "when",
+    "where",
+    "me",
+    "my",
+    "i",
+    "you",
+    "sent",
+    "send",
+    "mail",
+    "email",
+    "emails",
+    "message",
+    "messages",
+    "find",
+    "show",
+    "is",
+    "was",
+    "were",
+    "did",
+    "do",
+    "den",
+    "det",
+    "de",
+    "en",
+    "ett",
+    "och",
+    "eller",
+    "som",
+    "till",
+    "från",
+    "av",
+    "på",
+    "i",
+    "med",
+    "om",
+    "jag",
+    "mig",
+    "mitt",
+    "min",
+    "du",
+    "vad",
+    "när",
+    "var",
+    "skickade",
+    "skickat",
+    "mejl",
+    "mejlet",
+    "mejlen",
+    "meddelande",
+    "hitta",
+    "visa",
 ];
 
 /// A question as a plain-text search: its words, without the small ones, punctuation and anything an operator would
@@ -214,7 +280,14 @@ pub fn plain_words(question: &str) -> String {
 
 /// What a summary or "What do I need to do?" asks the model about `mails`: the system message, the user message and
 /// the grammar of the answer (the conversation fit to the model's tokens).
-fn mail_question(model: &Model, kind: Kind, mails: &[MailText], lang: Lang, me: &str, today: &str) -> (String, prompts::User, String) {
+fn mail_question(
+    model: &Model,
+    kind: Kind,
+    mails: &[MailText],
+    lang: Lang,
+    me: &str,
+    today: &str,
+) -> (String, prompts::User, String) {
     let l = limits(kind);
     let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
     let count = |s: &str| model.count_tokens(s);
@@ -250,7 +323,13 @@ impl Signals {
     /// What the messages themselves tell (their days, whether they say "today"), with what the headers told.
     fn of(mails: &[MailText], no_replies: bool, suspect: bool) -> Signals {
         let sent = mails.iter().map(|m| m.date.chars().take(10).collect()).collect();
-        let words: String = mails.iter().rev().take(3).map(|m| prompts::own_words(&m.text).to_lowercase()).collect::<Vec<_>>().join(" ");
+        let words: String = mails
+            .iter()
+            .rev()
+            .take(3)
+            .map(|m| prompts::own_words(&m.text).to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
         let says_today = ["today", "tonight", "i dag", "idag", "i kväll", "ikväll"].iter().any(|w| words.contains(w));
         let says_report = words.contains("report") || words.contains("rapport");
         Signals { no_replies, suspect, sent, says_today, says_report }
@@ -260,7 +339,8 @@ impl Signals {
 /// Whether an address says it takes no answers (noreply@, no-reply@, donotreply@, mailer-daemon@, …).
 fn no_reply_address(addr: &str) -> bool {
     let local = addr.split('@').next().unwrap_or("").to_lowercase().replace(['-', '_', '.'], "");
-    ["noreply", "donotreply", "mailerdaemon", "postmaster"].iter().any(|w| local.starts_with(w)) || local.ends_with("noreply")
+    ["noreply", "donotreply", "mailerdaemon", "postmaster"].iter().any(|w| local.starts_with(w))
+        || local.ends_with("noreply")
 }
 
 /// A summary fit to what the app knows: no suggested replies to mail nobody answers or that may be forged, and a
@@ -290,13 +370,18 @@ fn fit_actions(actions: &mut Vec<parse::Action>, today: &str, signals: &Signals)
     if !signals.says_report {
         actions.retain(|a| {
             let t = a.task.to_lowercase();
-            !(t.starts_with("send the report") || t.starts_with("send me the report") || t.starts_with("skicka rapporten"))
+            !(t.starts_with("send the report")
+                || t.starts_with("send me the report")
+                || t.starts_with("skicka rapporten"))
         });
     }
     let today: String = today.chars().take(10).collect();
     let newest = signals.sent.last().cloned().unwrap_or_default();
     for a in actions.iter_mut() {
-        if a.due.as_deref().is_some_and(|d| (d == today && !signals.says_today) || (!newest.is_empty() && d < newest.as_str())) {
+        if a.due
+            .as_deref()
+            .is_some_and(|d| (d == today && !signals.says_today) || (!newest.is_empty() && d < newest.as_str()))
+        {
             a.due = None;
         }
     }
@@ -305,25 +390,44 @@ fn fit_actions(actions: &mut Vec<parse::Action>, today: &str, signals: &Signals)
 /// The request for one kind of question, with its limits.
 fn request<'a>(kind: Kind, system: &'a str, user: &'a [brevduva_llm::Part<'a>], grammar: &'a str) -> Request<'a> {
     let l = limits(kind);
-    Request { system, user, grammar: Some(grammar), max_tokens: l.tokens, max_prefill: PREFILL, max_time: l.time, temperature: l.temperature }
+    Request {
+        system,
+        user,
+        grammar: Some(grammar),
+        max_tokens: l.tokens,
+        max_prefill: PREFILL,
+        max_time: l.time,
+        temperature: l.temperature,
+    }
 }
 
 /// Writing help's question, checked: what to do, with what. A reply needs its conversation; a rewrite a draft; a
 /// translation a draft or a message, and a language it knows.
 fn write_ask(action: Option<&str>, ids: &[String], draft: String, note: String, to: String) -> Result<WriteAsk, Error> {
     use prompts::WriteAction as W;
-    let action = action.and_then(W::parse).ok_or_else(|| refuse(Refusal::BadInput, "Expected reply, shorter, clearer, formal, friendly or translate."))?;
+    let action = action
+        .and_then(W::parse)
+        .ok_or_else(|| refuse(Refusal::BadInput, "Expected reply, shorter, clearer, formal, friendly or translate."))?;
     if draft.chars().count() > MAX_DRAFT {
-        return Err(refuse(Refusal::TooLarge, &format!("Writing help reads at most {MAX_DRAFT} characters. Select less of the text.")));
+        return Err(refuse(
+            Refusal::TooLarge,
+            &format!("Writing help reads at most {MAX_DRAFT} characters. Select less of the text."),
+        ));
     }
     if note.chars().count() > 300 {
         return Err(refuse(Refusal::BadInput, "Say what to answer in at most 300 characters."));
     }
     match action {
         W::Reply if ids.is_empty() => return Err(refuse(Refusal::BadInput, "Which conversation?")),
-        W::Shorter | W::Clearer | W::Formal | W::Friendly if draft.trim().is_empty() => return Err(refuse(Refusal::BadInput, "Write something first.")),
-        W::Translate if draft.trim().is_empty() && ids.is_empty() => return Err(refuse(Refusal::BadInput, "What should be translated?")),
-        W::Translate if !prompts::TRANSLATE_TO.iter().any(|(c, _, _)| *c == to) => return Err(refuse(Refusal::BadInput, "Into which language?")),
+        W::Shorter | W::Clearer | W::Formal | W::Friendly if draft.trim().is_empty() => {
+            return Err(refuse(Refusal::BadInput, "Write something first."));
+        }
+        W::Translate if draft.trim().is_empty() && ids.is_empty() => {
+            return Err(refuse(Refusal::BadInput, "What should be translated?"));
+        }
+        W::Translate if !prompts::TRANSLATE_TO.iter().any(|(c, _, _)| *c == to) => {
+            return Err(refuse(Refusal::BadInput, "Into which language?"));
+        }
         _ => {}
     }
     Ok(WriteAsk { action: Some(action), draft, note, to })
@@ -331,7 +435,11 @@ fn write_ask(action: Option<&str>, ids: &[String], draft: String, note: String, 
 
 /// What writing help asks the model: the system and user messages, the language written in, and whose mail it reads.
 #[allow(clippy::type_complexity)]
-fn write_question(model: &Model, w: &WriteAsk, read: Option<(Vec<MailText>, Lang, String, String, Signals)>) -> (String, prompts::User, Lang, String) {
+fn write_question(
+    model: &Model,
+    w: &WriteAsk,
+    read: Option<(Vec<MailText>, Lang, String, String, Signals)>,
+) -> (String, prompts::User, Lang, String) {
     use prompts::WriteAction as W;
     let action = w.action.unwrap_or(W::Clearer);
     let l = limits(Kind::Write);
@@ -382,14 +490,20 @@ impl Core {
             let path = PathBuf::from(self.setting(FILE).await?.ok_or_else(none)?);
             let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file());
             let Some(meta) = meta else {
-                return Err(refuse(Refusal::BadInput, "The model file chosen in Settings › Smart features is no longer there."));
+                return Err(refuse(
+                    Refusal::BadInput,
+                    "The model file chosen in Settings › Smart features is no longer there.",
+                ));
             };
             return Ok(Chosen { id: file_id(&path, &meta), path, thinks: false });
         }
         let m = models::find(&id).ok_or_else(none)?;
         let path = self.models_dir().join(m.file);
         if !path.is_file() {
-            return Err(refuse(Refusal::BadInput, "The model isn't downloaded yet: download it in Settings › Smart features."));
+            return Err(refuse(
+                Refusal::BadInput,
+                "The model isn't downloaded yet: download it in Settings › Smart features.",
+            ));
         }
         Ok(Chosen { id, path, thinks: m.thinks })
     }
@@ -500,14 +614,17 @@ impl Core {
         if dest.is_file() {
             return Err(refuse(Refusal::Conflict, "That model is already downloaded."));
         }
-        let busy = |d: &Option<DownloadState>| d.as_ref().is_some_and(|d| d.status == "downloading" || d.status == "verifying");
+        let busy = |d: &Option<DownloadState>| {
+            d.as_ref().is_some_and(|d| d.status == "downloading" || d.status == "verifying")
+        };
         if busy(&lock(&self.smart().download)) {
             return Err(refuse(Refusal::Conflict, "A model is already being downloaded."));
         }
         // the disk is asked without holding the lock (the page asks how the download goes meanwhile)
         let have = std::fs::metadata(models::part_of(&dest)).map_or(0, |x| x.len());
         let dir = self.models_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| refuse(Refusal::BadInput, &format!("Could not make the models folder: {e}")))?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| refuse(Refusal::BadInput, &format!("Could not make the models folder: {e}")))?;
         let need = m.size.saturating_sub(have);
         crate::blocking(move || models::room_for(&dir, need)).await?.map_err(|e| refuse(Refusal::TooLarge, &e))?;
         {
@@ -515,7 +632,13 @@ impl Core {
             if busy(&d) {
                 return Err(refuse(Refusal::Conflict, "A model is already being downloaded."));
             }
-            *d = Some(DownloadState { model: id.into(), status: "downloading", received: have, total: m.size, error: None });
+            *d = Some(DownloadState {
+                model: id.into(),
+                status: "downloading",
+                received: have,
+                total: m.size,
+                error: None,
+            });
         }
         self.smart().stop.store(GO, Ordering::SeqCst);
         crate::dav::use_ring();
@@ -534,7 +657,9 @@ impl Core {
             let r = models::fetch(m.url, &dest, m.size, m.sha256, &smart.stop, &progress).await;
             let mut d = lock(&smart.download);
             *d = match r {
-                Ok(Fetched::Done) => Some(DownloadState { model, status: "done", received: m.size, total: m.size, error: None }),
+                Ok(Fetched::Done) => {
+                    Some(DownloadState { model, status: "done", received: m.size, total: m.size, error: None })
+                }
                 Ok(Fetched::Paused) => d.take().map(|x| DownloadState { status: "paused", ..x }),
                 Ok(Fetched::Cancelled) => None,
                 Err(e) => d.take().map(|x| DownloadState { status: "failed", error: Some(e), ..x }),
@@ -572,7 +697,10 @@ impl Core {
     /// `DELETE /api/smart/models/:id`: deletes a downloaded model (and any part of one).
     pub async fn delete_model(&self, id: &str) -> Result<Value, Error> {
         let m = models::find(id).ok_or_else(|| refuse(Refusal::NotFound, "That model is not on the list."))?;
-        if lock(&self.smart().download).as_ref().is_some_and(|d| d.model == id && (d.status == "downloading" || d.status == "verifying")) {
+        if lock(&self.smart().download)
+            .as_ref()
+            .is_some_and(|d| d.model == id && (d.status == "downloading" || d.status == "verifying"))
+        {
             return Err(refuse(Refusal::Conflict, "Stop the download first."));
         }
         let path = self.models_dir().join(m.file);
@@ -581,7 +709,8 @@ impl Core {
         }
         let _ = std::fs::remove_file(models::part_of(&path));
         if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| refuse(Refusal::BadInput, &format!("Could not delete the model: {e}")))?;
+            std::fs::remove_file(&path)
+                .map_err(|e| refuse(Refusal::BadInput, &format!("Could not delete the model: {e}")))?;
         }
         {
             let mut d = lock(&self.smart().download);
@@ -624,25 +753,46 @@ impl Core {
         i.done()?;
         let Some(kind) = kind else { unreachable!("refused above") };
         if !self.smart_on().await? {
-            return Err(refuse(Refusal::Forbidden, "Smart features are off. Turn them on in Settings › Smart features."));
+            return Err(refuse(
+                Refusal::Forbidden,
+                "Smart features are off. Turn them on in Settings › Smart features.",
+            ));
         }
         match kind {
             Kind::Query if question.trim().is_empty() || question.chars().count() > 300 => {
                 return Err(refuse(Refusal::BadInput, "Ask a question of at most 300 characters."));
             }
-            Kind::Summary | Kind::Actions if ids.is_empty() => return Err(refuse(Refusal::BadInput, "Which messages?")),
-            _ if ids.iter().any(|x| !x.chars().all(|c| c.is_ascii_digit()) || x.is_empty()) => return Err(refuse(Refusal::BadInput, "Which messages?")),
+            Kind::Summary | Kind::Actions if ids.is_empty() => {
+                return Err(refuse(Refusal::BadInput, "Which messages?"));
+            }
+            _ if ids.iter().any(|x| !x.chars().all(|c| c.is_ascii_digit()) || x.is_empty()) => {
+                return Err(refuse(Refusal::BadInput, "Which messages?"));
+            }
             _ => {}
         }
-        let write = if kind == Kind::Write { write_ask(action.as_deref(), &ids, draft, note, to)? } else { WriteAsk::default() };
+        let write = if kind == Kind::Write {
+            write_ask(action.as_deref(), &ids, draft, note, to)?
+        } else {
+            WriteAsk::default()
+        };
         let chosen = self.chosen().await?;
         // the newest messages count most; the conversation's first one says what it's about
-        let ids: Vec<String> = if ids.len() > MAX_MESSAGES { [&ids[..1], &ids[ids.len() - (MAX_MESSAGES - 1)..]].concat() } else { ids };
+        let ids: Vec<String> =
+            if ids.len() > MAX_MESSAGES { [&ids[..1], &ids[ids.len() - (MAX_MESSAGES - 1)..]].concat() } else { ids };
         let key = cache_key(kind, &chosen.id, &ids);
         let id = store::new_id();
         let limits = limits(kind);
         let max_seconds = (LOAD + PREFILL + limits.time).as_secs();
-        let view = JobView { id: id.clone(), kind, status: "waiting", tokens: 0, max_tokens: limits.tokens, max_seconds, result: None, error: None };
+        let view = JobView {
+            id: id.clone(),
+            kind,
+            status: "waiting",
+            tokens: 0,
+            max_tokens: limits.tokens,
+            max_seconds,
+            result: None,
+            error: None,
+        };
         if matches!(kind, Kind::Summary | Kind::Actions)
             && !refresh
             && let Some(v) = self.cached(&key).await?
@@ -660,7 +810,15 @@ impl Core {
         }
         let core = self.clone();
         tokio::spawn(async move {
-            let ask = Ask { kind, chosen: &chosen, ids: &ids, question: &question, account: &account, key: &key, write: &write };
+            let ask = Ask {
+                kind,
+                chosen: &chosen,
+                ids: &ids,
+                question: &question,
+                account: &account,
+                key: &key,
+                write: &write,
+            };
             let r = core.run_job(&id, &ask, &cancel).await;
             let mut jobs = lock(&core.smart().jobs);
             if let Some(j) = jobs.get_mut(&id) {
@@ -690,7 +848,10 @@ impl Core {
 
     /// `GET /api/smart/jobs/:id`: how a job is going, and its answer when done.
     pub fn smart_job(&self, id: &str) -> Result<JobView, Error> {
-        lock(&self.smart().jobs).get(id).map(|j| j.view.clone()).ok_or_else(|| refuse(Refusal::NotFound, "That question is no longer known."))
+        lock(&self.smart().jobs)
+            .get(id)
+            .map(|j| j.view.clone())
+            .ok_or_else(|| refuse(Refusal::NotFound, "That question is no longer known."))
     }
 
     /// `DELETE /api/smart/jobs/:id`: stops a job (its answer so far is not used).
@@ -709,8 +870,12 @@ impl Core {
 
     async fn cached(&self, key: &str) -> Result<Option<Value>, Error> {
         let k = key.to_string();
-        let sealed: Option<Vec<u8>> = self.read(move |db| db.query_row("select sealed from smart_cache where key = ?1", [k], |r| r.get(0)).optional()).await?;
-        Ok(sealed.and_then(|s| self.secrets.open_for("smart", &s, key).ok()).and_then(|b| serde_json::from_slice(&b).ok()))
+        let sealed: Option<Vec<u8>> = self
+            .read(move |db| db.query_row("select sealed from smart_cache where key = ?1", [k], |r| r.get(0)).optional())
+            .await?;
+        Ok(sealed
+            .and_then(|s| self.secrets.open_for("smart", &s, key).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok()))
     }
 
     /// Keeps an answer, as the account's (`account`: whose mail it's about; it goes with the account).
@@ -718,8 +883,14 @@ impl Core {
         let sealed = self.secrets.seal_for("smart", &serde_json::to_vec(v).unwrap_or_default(), key)?;
         let (k, a) = (key.to_string(), account.to_string());
         self.read(move |db| {
-            db.execute("insert or replace into smart_cache (key, account_id, sealed, made_at) values (?1, ?2, ?3, ?4)", params![k, a, sealed, store::now_ms()])?;
-            db.execute("delete from smart_cache where key not in (select key from smart_cache order by made_at desc limit ?1)", [CACHE_ROWS])
+            db.execute(
+                "insert or replace into smart_cache (key, account_id, sealed, made_at) values (?1, ?2, ?3, ?4)",
+                params![k, a, sealed, store::now_ms()],
+            )?;
+            db.execute(
+                "delete from smart_cache where key not in (select key from smart_cache order by made_at desc limit ?1)",
+                [CACHE_ROWS],
+            )
         })
         .await?;
         Ok(())
@@ -728,11 +899,18 @@ impl Core {
     /// The reader, as the model is told: their name and address in the account.
     async fn reader(&self, account_id: &str) -> String {
         let a = account_id.to_string();
-        let found: Option<(String, String)> =
-            self.read(move |db| db.query_row("select name, email from identities where account_id = ?1 order by rowid limit 1", [a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
-                .await
-                .ok()
-                .flatten();
+        let found: Option<(String, String)> = self
+            .read(move |db| {
+                db.query_row(
+                    "select name, email from identities where account_id = ?1 order by rowid limit 1",
+                    [a],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .await
+            .ok()
+            .flatten();
         match found {
             Some((n, e)) if !n.is_empty() => format!("{n} <{e}>"),
             Some((_, e)) => e,
@@ -753,11 +931,23 @@ impl Core {
             suspect = m.warnings.iter().any(|w| w.level == "bad");
             let addrs = |v: &Value| -> String {
                 v.as_array()
-                    .map(|a| a.iter().filter_map(|x| x.get("address").and_then(Value::as_str)).collect::<Vec<_>>().join(", "))
+                    .map(|a| {
+                        a.iter().filter_map(|x| x.get("address").and_then(Value::as_str)).collect::<Vec<_>>().join(", ")
+                    })
                     .unwrap_or_default()
             };
-            let from = if m.item.from_name.is_empty() { m.item.from_addr.clone() } else { format!("{} <{}>", m.item.from_name, m.item.from_addr) };
-            mails.push(MailText { from, to: addrs(&m.to), date: m.item.date.get(..16).unwrap_or(&m.item.date).replace('T', " "), subject: m.item.subject.clone(), text: m.text });
+            let from = if m.item.from_name.is_empty() {
+                m.item.from_addr.clone()
+            } else {
+                format!("{} <{}>", m.item.from_name, m.item.from_addr)
+            };
+            mails.push(MailText {
+                from,
+                to: addrs(&m.to),
+                date: m.item.date.get(..16).unwrap_or(&m.item.date).replace('T', " "),
+                subject: m.item.subject.clone(),
+                text: m.text,
+            });
         }
         let lang = prompts::conversation_language(&mails);
         let me = self.reader(&account).await;
@@ -772,7 +962,9 @@ impl Core {
         }
         self.unload();
         let path = chosen.path.clone();
-        let model = crate::blocking(move || Model::load(&path)).await?.map_err(|e| refuse(Refusal::BadInput, &format!("The model could not be loaded: {e}")))?;
+        let model = crate::blocking(move || Model::load(&path))
+            .await?
+            .map_err(|e| refuse(Refusal::BadInput, &format!("The model could not be loaded: {e}")))?;
         let model = Arc::new(model);
         *lock(&self.smart().loaded) = Some(Loaded { path: chosen.path.clone(), model: model.clone() });
         Ok(model)
@@ -833,7 +1025,8 @@ impl Core {
         }
         let (smart, job) = (self.smart().clone(), id.to_string());
         let stop = cancel.clone();
-        let (thinks, question_owned, asked_on, write_owned) = (chosen.thinks, question.to_string(), today.clone(), write.clone());
+        let (thinks, question_owned, asked_on, write_owned) =
+            (chosen.thinks, question.to_string(), today.clone(), write.clone());
         // the prompt (counting the mail's tokens, a while on a long conversation) and the answer, off the async threads
         let out = crate::blocking(move || {
             let question = question_owned.as_str();
@@ -871,7 +1064,9 @@ impl Core {
         // the idle timer starts whatever happened
         self.unload_when_idle();
         let (out, lang, owner, signals) = out?.map_err(|e| match e {
-            brevduva_llm::LlmError::TooLong { .. } => refuse(Refusal::TooLarge, "The conversation is too long for the model."),
+            brevduva_llm::LlmError::TooLong { .. } => {
+                refuse(Refusal::TooLarge, "The conversation is too long for the model.")
+            }
             brevduva_llm::LlmError::TooSlow { .. } => refuse(Refusal::Unavailable, TOO_SLOW),
             brevduva_llm::LlmError::Unsupported => refuse(Refusal::Unavailable, UNSUPPORTED),
             e => refuse(Refusal::Unavailable, &format!("The model stopped: {e}")),
@@ -879,23 +1074,37 @@ impl Core {
         if out.stop == Stop::Cancelled {
             return Ok(None);
         }
-        crate::note!("smart: {:?} with {} prompt tokens, {} written in {:.1} s ({:?})", kind, out.prompt_tokens, out.tokens, out.elapsed.as_secs_f32(), out.stop);
+        crate::note!(
+            "smart: {:?} with {} prompt tokens, {} written in {:.1} s ({:?})",
+            kind,
+            out.prompt_tokens,
+            out.tokens,
+            out.elapsed.as_secs_f32(),
+            out.stop
+        );
         let cut = out.stop != Stop::End;
         let code = lang.code();
         let v = match kind {
             Kind::Summary => {
-                let mut s = parse::summary(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                let mut s = parse::summary(&out.text)
+                    .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
                 fit_summary(&mut s, lang, &signals);
                 json!({ "summary": s, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Actions => {
-                let mut a = parse::actions(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                let mut a = parse::actions(&out.text)
+                    .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
                 fit_actions(&mut a, &asked_on, &signals);
                 json!({ "actions": a, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Write => {
-                let text = parse::written(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model wrote nothing. Try again."))?;
-                let language = if write.action == Some(prompts::WriteAction::Translate) { write.to.clone() } else { code.to_string() };
+                let text = parse::written(&out.text)
+                    .ok_or_else(|| refuse(Refusal::Unavailable, "The model wrote nothing. Try again."))?;
+                let language = if write.action == Some(prompts::WriteAction::Translate) {
+                    write.to.clone()
+                } else {
+                    code.to_string()
+                };
                 json!({ "text": text, "language": language, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Query => {
@@ -923,7 +1132,8 @@ impl Core {
 
     async fn need_account(&self, account: &str) -> Result<(), Error> {
         let a = account.to_string();
-        let n: i64 = self.read(move |db| db.query_row("select count(*) from accounts where id = ?1", [a], |r| r.get(0))).await?;
+        let n: i64 =
+            self.read(move |db| db.query_row("select count(*) from accounts where id = ?1", [a], |r| r.get(0))).await?;
         if n == 0 {
             return Err(refuse(Refusal::NotFound, "That account was not found."));
         }
@@ -938,7 +1148,10 @@ mod tests {
     #[test]
     fn the_answers_kept_are_known_by_the_prompts_version() {
         let ids = ["7".to_string(), "9".to_string(), "12".to_string()];
-        assert_eq!(cache_key(Kind::Summary, "qwen2.5-1.5b", &ids), format!("v{ANSWERS_VERSION}:summary:qwen2.5-1.5b:7:12:3"));
+        assert_eq!(
+            cache_key(Kind::Summary, "qwen2.5-1.5b", &ids),
+            format!("v{ANSWERS_VERSION}:summary:qwen2.5-1.5b:7:12:3")
+        );
         assert_eq!(cache_key(Kind::Actions, "file-ab", &ids[..1]), format!("v{ANSWERS_VERSION}:actions:file-ab:7:7:1"));
         // a key from before the version was in it (1.2.0) is never asked for
         assert!(!cache_key(Kind::Summary, "qwen2.5-1.5b", &ids).starts_with("summary:"));
@@ -960,7 +1173,16 @@ mod tests {
 
     #[test]
     fn knows_no_reply_addresses() {
-        for a in ["noreply@shop.example", "no-reply@x.example", "No_Reply@x", "donotreply@bank.example", "do-not-reply@x", "MAILER-DAEMON@mx", "postmaster@x", "github-noreply@x"] {
+        for a in [
+            "noreply@shop.example",
+            "no-reply@x.example",
+            "No_Reply@x",
+            "donotreply@bank.example",
+            "do-not-reply@x",
+            "MAILER-DAEMON@mx",
+            "postmaster@x",
+            "github-noreply@x",
+        ] {
             assert!(no_reply_address(a), "{a}");
         }
         for a in ["anna@x.example", "reply@x", "nora@x", "info@x"] {
@@ -974,7 +1196,8 @@ mod tests {
 
     #[test]
     fn no_replies_to_mail_nobody_answers_and_a_warning_for_forged_mail() {
-        let summary = || parse::Summary { summary: "Pay now.".into(), replies: vec!["OK".into()], ..Default::default() };
+        let summary =
+            || parse::Summary { summary: "Pay now.".into(), replies: vec!["OK".into()], ..Default::default() };
         let mails = [mail_on("2026-12-16 03:14", "Pay")];
         let mut s = summary();
         fit_summary(&mut s, Lang::En, &Signals::of(&mails, false, false));
@@ -984,13 +1207,27 @@ mod tests {
         assert_eq!((s.summary.as_str(), s.replies.len()), ("Pay now.", 0), "bulk mail: no replies");
         let mut s = summary();
         fit_summary(&mut s, Lang::Sv, &Signals::of(&mails, false, true));
-        assert!(s.replies.is_empty() && s.summary.starts_with("Varning: avsändaren kan vara förfalskad.") && s.summary.ends_with("Pay now."), "{}", s.summary);
+        assert!(
+            s.replies.is_empty()
+                && s.summary.starts_with("Varning: avsändaren kan vara förfalskad.")
+                && s.summary.ends_with("Pay now."),
+            "{}",
+            s.summary
+        );
     }
 
     #[test]
     fn a_day_a_message_was_sent_is_no_deadline() {
         let mails = [mail_on("2026-12-01 18:20", "a"), mail_on("2026-12-04 21:10", "b")];
-        let mut s = parse::Summary { deadlines: vec!["2026-12-04".into(), "2026-12-01 18:20".into(), "2026-12-19".into(), "2026-12-04: the references".into()], ..Default::default() };
+        let mut s = parse::Summary {
+            deadlines: vec![
+                "2026-12-04".into(),
+                "2026-12-01 18:20".into(),
+                "2026-12-19".into(),
+                "2026-12-04: the references".into(),
+            ],
+            ..Default::default()
+        };
         fit_summary(&mut s, Lang::En, &Signals::of(&mails, false, false));
         assert_eq!(s.deadlines, ["2026-12-19", "2026-12-04: the references"]);
     }
@@ -1000,20 +1237,31 @@ mod tests {
         let action = |due: &str| parse::Action { task: "Do it".into(), due: Some(due.into()) };
         let dues = |text: &str| {
             let mut a = vec![action("2026-12-17"), action("2026-12-22"), action("2026-03-01")];
-            fit_actions(&mut a, "2026-12-17 (Wednesday)", &Signals::of(&[mail_on("2026-12-16 15:22", text)], false, false));
+            fit_actions(
+                &mut a,
+                "2026-12-17 (Wednesday)",
+                &Signals::of(&[mail_on("2026-12-16 15:22", text)], false, false),
+            );
             a.into_iter().map(|a| a.due).collect::<Vec<_>>()
         };
         // today, copied from the prompt: not a due day; one gone before the mail was sent: not either
         assert_eq!(dues("Send the budget by Monday 22 December."), [None, Some("2026-12-22".into()), None]);
         // the prompt's example, echoed: gone, unless the mail speaks of a report
         let tasks = |text: &str| {
-            let mut a = vec![parse::Action { task: "Skicka rapporten".into(), due: None }, parse::Action { task: "Send the report".into(), due: None }, parse::Action { task: "Pay".into(), due: None }];
+            let mut a = vec![
+                parse::Action { task: "Skicka rapporten".into(), due: None },
+                parse::Action { task: "Send the report".into(), due: None },
+                parse::Action { task: "Pay".into(), due: None },
+            ];
             fit_actions(&mut a, "2026-12-17", &Signals::of(&[mail_on("2026-12-16 15:22", text)], false, false));
             a.into_iter().map(|a| a.task).collect::<Vec<_>>()
         };
         assert_eq!(tasks("Weekly newsletter"), ["Pay"]);
         assert_eq!(tasks("Kan du skicka rapporten?"), ["Skicka rapporten", "Send the report", "Pay"]);
-        assert_eq!(dues("Kan du skicka den i dag? Senast 22 december."), [Some("2026-12-17".into()), Some("2026-12-22".into()), None]);
+        assert_eq!(
+            dues("Kan du skicka den i dag? Senast 22 december."),
+            [Some("2026-12-17".into()), Some("2026-12-22".into()), None]
+        );
     }
 
     #[test]
@@ -1040,7 +1288,9 @@ mod tests {
         let s = core.set_smart(json!({ "enabled": true, "model": "qwen2.5-1.5b" })).await.unwrap();
         assert_eq!((s["enabled"].clone(), s["model"].clone()), (json!(true), json!("qwen2.5-1.5b")));
         // on, but the model isn't downloaded
-        assert!(core.start_smart_job(json!({ "kind": "summary", "messageIds": ["1"], "cachedOnly": true })).await.is_err());
+        assert!(
+            core.start_smart_job(json!({ "kind": "summary", "messageIds": ["1"], "cachedOnly": true })).await.is_err()
+        );
         let e = core.start_smart_job(json!({ "kind": "summary", "messageIds": ["1"] })).await.unwrap_err();
         assert!(e.to_string().contains("isn't downloaded"), "{e}");
         assert!(core.set_smart(json!({ "model": "gpt-9" })).await.is_err());
@@ -1050,7 +1300,8 @@ mod tests {
         // what was kept is sealed, and turning off forgets it
         account(&core, "a").await;
         core.keep("summary:x:1:2:2", "a", &json!({ "summary": { "summary": "secret plans" } })).await.unwrap();
-        let raw: Vec<u8> = core.read(|db| db.query_row("select sealed from smart_cache", [], |r| r.get(0))).await.unwrap();
+        let raw: Vec<u8> =
+            core.read(|db| db.query_row("select sealed from smart_cache", [], |r| r.get(0))).await.unwrap();
         assert!(!String::from_utf8_lossy(&raw).contains("secret plans"));
         assert_eq!(core.cached("summary:x:1:2:2").await.unwrap().unwrap()["summary"]["summary"], json!("secret plans"));
         assert!(core.cached("summary:x:1:2:3").await.unwrap().is_none());
@@ -1061,7 +1312,9 @@ mod tests {
     #[test]
     fn writing_help_checks_what_it_is_asked() {
         let ids = ["5".to_string()];
-        let ok = |a: &str, ids: &[String], draft: &str, to: &str| write_ask(Some(a), ids, draft.into(), String::new(), to.into()).is_ok();
+        let ok = |a: &str, ids: &[String], draft: &str, to: &str| {
+            write_ask(Some(a), ids, draft.into(), String::new(), to.into()).is_ok()
+        };
         assert!(ok("reply", &ids, "", ""));
         assert!(!ok("reply", &[], "Hej", ""), "a reply needs its conversation");
         assert!(ok("shorter", &[], "A long text", ""));
@@ -1070,7 +1323,10 @@ mod tests {
         assert!(ok("translate", &ids, "", "sv"));
         assert!(!ok("translate", &[], "Hej", "xx"), "a language it knows");
         assert!(!ok("poem", &[], "Hej", ""));
-        assert!(matches!(write_ask(Some("clearer"), &[], "x".repeat(MAX_DRAFT + 1), String::new(), String::new()), Err(Error::Refused(Refusal::TooLarge, _))));
+        assert!(matches!(
+            write_ask(Some("clearer"), &[], "x".repeat(MAX_DRAFT + 1), String::new(), String::new()),
+            Err(Error::Refused(Refusal::TooLarge, _))
+        ));
     }
 
     #[tokio::test]
@@ -1080,8 +1336,13 @@ mod tests {
         let e = core.start_smart_job(json!({ "kind": "write", "action": "shorter", "text": "Hej" })).await.unwrap_err();
         assert!(matches!(e, Error::Refused(Refusal::Forbidden, _)), "{e:?}");
         core.set_smart(json!({ "enabled": true, "model": "qwen2.5-1.5b" })).await.unwrap();
-        assert!(core.start_smart_job(json!({ "kind": "write", "action": "shorter" })).await.is_err(), "nothing to shorten");
-        assert!(core.start_smart_job(json!({ "kind": "write", "action": "reply", "messageIds": ["1; x"] })).await.is_err());
+        assert!(
+            core.start_smart_job(json!({ "kind": "write", "action": "shorter" })).await.is_err(),
+            "nothing to shorten"
+        );
+        assert!(
+            core.start_smart_job(json!({ "kind": "write", "action": "reply", "messageIds": ["1; x"] })).await.is_err()
+        );
         let e = core.start_smart_job(json!({ "kind": "write", "action": "shorter", "text": "Hej" })).await.unwrap_err();
         assert!(e.to_string().contains("isn't downloaded"), "checked, then the model is needed: {e}");
         account(&core, "a").await;
@@ -1150,7 +1411,23 @@ mod tests {
         core.set_smart(json!({ "enabled": true })).await.unwrap();
         // a job in its turn (reading the mail, loading the model)
         let cancel = Arc::new(AtomicBool::new(false));
-        lock(&core.smart().jobs).insert("j".into(), Job { view: JobView { id: "j".into(), kind: Kind::Summary, status: "loading", tokens: 0, max_tokens: 1, max_seconds: 1, result: None, error: None }, cancel: cancel.clone(), ended: None });
+        lock(&core.smart().jobs).insert(
+            "j".into(),
+            Job {
+                view: JobView {
+                    id: "j".into(),
+                    kind: Kind::Summary,
+                    status: "loading",
+                    tokens: 0,
+                    max_tokens: 1,
+                    max_seconds: 1,
+                    result: None,
+                    error: None,
+                },
+                cancel: cancel.clone(),
+                ended: None,
+            },
+        );
         let turn = core.smart().turn.lock().await;
         core.keep("summary:m:1:2:2", "a", &json!({ "x": 1 })).await.unwrap();
         let off = tokio::spawn({
@@ -1233,14 +1510,21 @@ mod tests {
         assert!(!core.models_dir().join(m.file).exists());
         // a paused download that is cancelled leaves no part behind
         std::fs::write(models::part_of(&core.models_dir().join(m.file)), b"GG").unwrap();
-        *lock(&core.smart().download) = Some(DownloadState { model: m.id.into(), status: "paused", received: 2, total: m.size, error: None });
+        *lock(&core.smart().download) =
+            Some(DownloadState { model: m.id.into(), status: "paused", received: 2, total: m.size, error: None });
         let s = core.stop_download(true).await.unwrap();
         assert_eq!(s["download"], Value::Null);
         assert!(!models::part_of(&core.models_dir().join(m.file)).exists());
         // while the file is checked, neither cancel nor pause touches it (its task has it still), and no new
         // download starts
         std::fs::write(models::part_of(&core.models_dir().join(m.file)), b"GGUF").unwrap();
-        *lock(&core.smart().download) = Some(DownloadState { model: m.id.into(), status: "verifying", received: m.size, total: m.size, error: None });
+        *lock(&core.smart().download) = Some(DownloadState {
+            model: m.id.into(),
+            status: "verifying",
+            received: m.size,
+            total: m.size,
+            error: None,
+        });
         for cancel in [true, false] {
             let e = core.stop_download(cancel).await.unwrap_err();
             assert!(matches!(e, Error::Refused(Refusal::Conflict, _)), "{e:?}");
@@ -1274,9 +1558,28 @@ mod tests {
             let l = limits(kind);
             let t = Instant::now();
             let out = model
-                .generate(&Request { system: &system, user: &user, grammar: Some(&grammar), max_tokens: l.tokens, max_prefill: PREFILL, max_time: l.time, temperature: l.temperature }, &cancel, &mut |_| {})
+                .generate(
+                    &Request {
+                        system: &system,
+                        user: &user,
+                        grammar: Some(&grammar),
+                        max_tokens: l.tokens,
+                        max_prefill: PREFILL,
+                        max_time: l.time,
+                        temperature: l.temperature,
+                    },
+                    &cancel,
+                    &mut |_| {},
+                )
                 .unwrap();
-            eprintln!("--- {kind:?}: {} prompt tokens, {} written, {:.1} s, {:?}\n{}\n", out.prompt_tokens, out.tokens, t.elapsed().as_secs_f32(), out.stop, out.text);
+            eprintln!(
+                "--- {kind:?}: {} prompt tokens, {} written, {:.1} s, {:?}\n{}\n",
+                out.prompt_tokens,
+                out.tokens,
+                t.elapsed().as_secs_f32(),
+                out.stop,
+                out.text
+            );
             out.text
         };
         let lang = prompts::language(&text);
@@ -1313,7 +1616,13 @@ mod tests {
         let (s, u) = prompts::summary_prompt(Lang::En, "Me <me@example.com>", &text);
         let answer = parse::summary(&ask(Kind::Summary, s, u, prompts::summary_grammar())).expect("a summary");
         eprintln!("parsed: {answer:#?}");
-        let long: Vec<MailText> = (0..40).map(|i| MailText { from: format!("P{i}"), text: "Budget words and more words. ".repeat(200), ..Default::default() }).collect();
+        let long: Vec<MailText> = (0..40)
+            .map(|i| MailText {
+                from: format!("P{i}"),
+                text: "Budget words and more words. ".repeat(200),
+                ..Default::default()
+            })
+            .collect();
         let text = prompts::conversation(&long, BUDGET, &count);
         assert!(count(&text) <= BUDGET + 200, "{} tokens", count(&text));
     }
@@ -1325,8 +1634,13 @@ mod tests {
     #[test]
     #[ignore = "needs a model file (BREVDUVA_TEST_MODEL) and a set of mails (BREVDUVA_SMART_SET)"]
     fn answers_a_set_of_mails() {
-        let model = Model::load(std::path::Path::new(&std::env::var("BREVDUVA_TEST_MODEL").expect("BREVDUVA_TEST_MODEL"))).unwrap();
-        let set: Value = serde_json::from_str(&std::fs::read_to_string(std::env::var("BREVDUVA_SMART_SET").expect("BREVDUVA_SMART_SET")).unwrap()).unwrap();
+        let model =
+            Model::load(std::path::Path::new(&std::env::var("BREVDUVA_TEST_MODEL").expect("BREVDUVA_TEST_MODEL")))
+                .unwrap();
+        let set: Value = serde_json::from_str(
+            &std::fs::read_to_string(std::env::var("BREVDUVA_SMART_SET").expect("BREVDUVA_SMART_SET")).unwrap(),
+        )
+        .unwrap();
         let only = std::env::var("BREVDUVA_SMART_ONLY").ok().filter(|o| !o.is_empty());
         let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
         let mut report = Vec::new();
@@ -1339,15 +1653,26 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|m| MailText { from: s(m, "from"), to: s(m, "to"), date: s(m, "date"), subject: s(m, "subject"), text: s(m, "text") })
+                .map(|m| MailText {
+                    from: s(m, "from"),
+                    to: s(m, "to"),
+                    date: s(m, "date"),
+                    subject: s(m, "subject"),
+                    text: s(m, "text"),
+                })
                 .collect();
             let lang = prompts::conversation_language(&mails);
             // what the headers would tell (the set has none): "bulk", "noreply" or "suspect" in the case
             let flags = s(case, "signals");
-            let signals = Signals::of(&mails, flags.contains("bulk") || mails.last().is_some_and(|m| no_reply_address(&m.from)), flags.contains("suspect"));
+            let signals = Signals::of(
+                &mails,
+                flags.contains("bulk") || mails.last().is_some_and(|m| no_reply_address(&m.from)),
+                flags.contains("suspect"),
+            );
             let mut row = json!({ "id": id, "language": lang.code() });
             for kind in [Kind::Summary, Kind::Actions] {
-                let (system, mut user, grammar) = mail_question(&model, kind, &mails, lang, &s(case, "me"), "2026-12-17 (Wednesday)");
+                let (system, mut user, grammar) =
+                    mail_question(&model, kind, &mails, lang, &s(case, "me"), "2026-12-17 (Wednesday)");
                 if std::env::var_os("BREVDUVA_SMART_THINKS").is_some() {
                     user.push(brevduva_llm::Part::text(" /no_think"));
                 }

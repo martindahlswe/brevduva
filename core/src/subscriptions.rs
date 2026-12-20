@@ -30,7 +30,9 @@ const COLORS: &[&str] = &["#0f9d58", "#f4511e", "#8e24aa", "#039be5", "#e67c73",
 pub fn feed_url(input: &str) -> Result<String, Error> {
     let s = input.trim();
     let lower = s.to_ascii_lowercase();
-    let s = if let Some(rest) = ["webcal://", "webcals://"].iter().find_map(|p| lower.starts_with(p).then(|| &s[p.len()..])) {
+    let s = if let Some(rest) =
+        ["webcal://", "webcals://"].iter().find_map(|p| lower.starts_with(p).then(|| &s[p.len()..]))
+    {
         format!("https://{rest}")
     } else if !lower.contains("://") {
         format!("https://{s}")
@@ -43,7 +45,10 @@ pub fn feed_url(input: &str) -> Result<String, Error> {
         return Err(bad());
     }
     if !u.username().is_empty() || u.password().is_some() {
-        return Err(refuse(Refusal::BadInput, "Calendar addresses with a user name or password in them can't be used. Use the address the calendar gives for sharing."));
+        return Err(refuse(
+            Refusal::BadInput,
+            "Calendar addresses with a user name or password in them can't be used. Use the address the calendar gives for sharing.",
+        ));
     }
     u.set_fragment(None);
     Ok(u.to_string())
@@ -88,19 +93,35 @@ async fn fetch(url: &str) -> Result<String, Error> {
         .header("accept", "text/calendar, text/plain;q=0.5, */*;q=0.1")
         .send()
         .await
-        .map_err(|e| refuse(Refusal::Unavailable, &if e.is_timeout() { format!("{host} did not answer in time.") } else { format!("Could not reach {host}.") }))?;
+        .map_err(|e| {
+            refuse(
+                Refusal::Unavailable,
+                &if e.is_timeout() {
+                    format!("{host} did not answer in time.")
+                } else {
+                    format!("Could not reach {host}.")
+                },
+            )
+        })?;
     let status = r.status().as_u16();
     if status == 404 || status == 410 {
         return Err(refuse(Refusal::NotFound, &format!("{host} has no calendar at that address (any more).")));
     }
     if status == 401 || status == 403 {
-        return Err(refuse(Refusal::Forbidden, &format!("{host} wants a sign-in for this calendar. Use the address the calendar gives for sharing or subscribing.")));
+        return Err(refuse(
+            Refusal::Forbidden,
+            &format!(
+                "{host} wants a sign-in for this calendar. Use the address the calendar gives for sharing or subscribing."
+            ),
+        ));
     }
     if !(200..300).contains(&status) {
         return Err(refuse(Refusal::Unavailable, &format!("{host} answered {status}.")));
     }
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = r.chunk().await.map_err(|_| refuse(Refusal::Unavailable, &format!("The connection to {host} was lost.")))? {
+    while let Some(chunk) =
+        r.chunk().await.map_err(|_| refuse(Refusal::Unavailable, &format!("The connection to {host} was lost.")))?
+    {
         if buf.len() + chunk.len() > MAX_FEED {
             return Err(refuse(Refusal::TooLarge, "This calendar is too large to subscribe to (over 20 MB)."));
         }
@@ -151,17 +172,36 @@ impl Core {
         }
         i.done()?;
         let url = feed_url(&url.unwrap_or_default())?;
-        let (u2, count): (String, i64) = (url.clone(), self.read(|db| db.query_row("select count(*) from dav_accounts where subscription", [], |r| r.get(0))).await?);
+        let (u2, count): (String, i64) = (
+            url.clone(),
+            self.read(|db| db.query_row("select count(*) from dav_accounts where subscription", [], |r| r.get(0)))
+                .await?,
+        );
         if count >= MAX_SUBSCRIPTIONS {
-            return Err(refuse(Refusal::Conflict, &format!("You can subscribe to at most {MAX_SUBSCRIPTIONS} calendars.")));
+            return Err(refuse(
+                Refusal::Conflict,
+                &format!("You can subscribe to at most {MAX_SUBSCRIPTIONS} calendars."),
+            ));
         }
-        let dup: bool = self.read(move |db| db.query_row("select exists (select 1 from dav_accounts where subscription and base_url = ?1)", [u2], |r| r.get(0))).await?;
+        let dup: bool = self
+            .read(move |db| {
+                db.query_row(
+                    "select exists (select 1 from dav_accounts where subscription and base_url = ?1)",
+                    [u2],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
         if dup {
             return Err(refuse(Refusal::Conflict, "You already subscribe to this calendar."));
         }
         let ics = fetch(&url).await?;
         let objects = objects_of(&url, &ics)?;
-        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).or_else(|| feed_name(&ics)).unwrap_or_else(|| host_of(&url));
+        let name = name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .or_else(|| feed_name(&ics))
+            .unwrap_or_else(|| host_of(&url));
         let (account, collection, now) = (store::new_id(), store::new_id(), store::now_ms());
         let color = COLORS[(count as usize) % COLORS.len()].to_string();
         let (a2, c2, u2, n2) = (account.clone(), collection.clone(), url.clone(), name.clone());
@@ -180,7 +220,12 @@ impl Core {
         })
         .await?;
         self.keep_feed(&collection, objects).await?;
-        Ok(self.subscriptions().await?.as_array().and_then(|l| l.iter().find(|s| s["id"] == collection.as_str()).cloned()).unwrap_or(Value::Null))
+        Ok(self
+            .subscriptions()
+            .await?
+            .as_array()
+            .and_then(|l| l.iter().find(|s| s["id"] == collection.as_str()).cloned())
+            .unwrap_or(Value::Null))
     }
 
     /// `PATCH /api/calendar/subscriptions/{id}` { name }: renames it (colour and showing go through the calendar).
@@ -215,10 +260,19 @@ impl Core {
         let r = self.sync_subscription(&cal, true).await;
         if let Err(e) = &r {
             let (cid, message) = (cal.id.clone(), e.to_string().chars().take(500).collect::<String>());
-            let _ = self.read(move |db| db.execute("update dav_collections set last_error = ?2 where id = ?1", params![cid, message])).await;
+            let _ = self
+                .read(move |db| {
+                    db.execute("update dav_collections set last_error = ?2 where id = ?1", params![cid, message])
+                })
+                .await;
         }
         r?;
-        Ok(self.subscriptions().await?.as_array().and_then(|l| l.iter().find(|s| s["id"] == id).cloned()).unwrap_or(Value::Null))
+        Ok(self
+            .subscriptions()
+            .await?
+            .as_array()
+            .and_then(|l| l.iter().find(|s| s["id"] == id).cloned())
+            .unwrap_or(Value::Null))
     }
 
     async fn subscription(&self, id: &str) -> Result<Col, Error> {
@@ -242,8 +296,13 @@ impl Core {
     /// Writes what changed in a feed's events, drops those gone, and marks the calendar as up to date.
     async fn keep_feed(&self, cal_id: &str, objects: Vec<(String, String, String)>) -> Result<(), Error> {
         let id = cal_id.to_string();
-        let have: std::collections::HashMap<String, String> =
-            self.read(move |db| db.prepare("select url, etag from dav_objects where collection_id = ?1")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
+        let have: std::collections::HashMap<String, String> = self
+            .read(move |db| {
+                db.prepare("select url, etag from dav_objects where collection_id = ?1")?
+                    .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .await?;
         let mut there = std::collections::HashSet::new();
         for (url, etag, data) in &objects {
             there.insert(url.clone());
@@ -258,7 +317,10 @@ impl Core {
             for u in &gone {
                 tx.execute("delete from dav_objects where collection_id = ?1 and url = ?2", params![id, u])?;
             }
-            tx.execute("update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1", params![id, now])?;
+            tx.execute(
+                "update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1",
+                params![id, now],
+            )?;
             tx.commit()
         })
         .await?;
@@ -318,7 +380,10 @@ mod tests {
         let ev = core.calendar_events("2026-12-20T00:00:00Z", "2026-12-31T00:00:00Z", false).await.unwrap();
         assert_eq!(ev["events"].as_array().map(Vec::len), Some(2));
         // one event gone from the feed goes here too
-        let one = FEED.replace("BEGIN:VEVENT\r\nUID:b@x\r\nDTSTART;VALUE=DATE:20261225\r\nSUMMARY:Juldagen\r\nEND:VEVENT\r\n", "");
+        let one = FEED.replace(
+            "BEGIN:VEVENT\r\nUID:b@x\r\nDTSTART;VALUE=DATE:20261225\r\nSUMMARY:Juldagen\r\nEND:VEVENT\r\n",
+            "",
+        );
         core.keep_feed(&collection, objects_of("https://example.com/h.ics", &one).unwrap()).await.unwrap();
         assert_eq!(core.subscriptions().await.unwrap()[0]["events"], 1);
         core.rename_subscription(&collection, json!({ "name": "Röda dagar" })).await.unwrap();

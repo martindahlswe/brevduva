@@ -54,7 +54,11 @@ pub fn due_ok(v: &str) -> bool {
 fn parse_due(v: &str) -> Option<Time> {
     if v.len() == 10 {
         let d = chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()?;
-        return Some(Time::date(chrono::Datelike::year(&d) as i64, chrono::Datelike::month(&d) as i64, chrono::Datelike::day(&d) as i64));
+        return Some(Time::date(
+            chrono::Datelike::year(&d) as i64,
+            chrono::Datelike::month(&d) as i64,
+            chrono::Datelike::day(&d) as i64,
+        ));
     }
     let ms = chrono::DateTime::parse_from_rfc3339(v).ok()?.timestamp_millis();
     Some(Time::from_ms(ms, true))
@@ -79,8 +83,17 @@ fn todo_of(c: &Comp, z: &Zones) -> Todo {
         completed,
         percent,
         url: c.text("url"),
-        parent: c.all("related-to").find(|p| p.param("reltype").is_none_or(|r| r.eq_ignore_ascii_case("parent"))).map(|p| p.text()).unwrap_or_default(),
-        categories: c.all("categories").flat_map(|p| p.value.split(',').map(|v| ical::unescape(v.trim())).filter(|v| !v.is_empty()).collect::<Vec<_>>()).collect(),
+        parent: c
+            .all("related-to")
+            .find(|p| p.param("reltype").is_none_or(|r| r.eq_ignore_ascii_case("parent")))
+            .map(|p| p.text())
+            .unwrap_or_default(),
+        categories: c
+            .all("categories")
+            .flat_map(|p| {
+                p.value.split(',').map(|v| ical::unescape(v.trim())).filter(|v| !v.is_empty()).collect::<Vec<_>>()
+            })
+            .collect(),
         repeats: c.has("rrule") || c.has("rdate"),
         created: when(c, "created", z),
     }
@@ -194,7 +207,11 @@ pub fn new_todo(uid: &str, f: &TodoFields) -> R<String> {
 pub fn update_todo(data: &str, uid: &str, f: &TodoFields) -> R<String> {
     let mut root = ical::parse(data)?;
     let z = Zones::of(&root);
-    let Some(c) = root.comps.iter_mut().find(|c| c.name == "vtodo" && !c.has("recurrence-id") && (uid.is_empty() || c.text("uid") == uid)) else {
+    let Some(c) = root
+        .comps
+        .iter_mut()
+        .find(|c| c.name == "vtodo" && !c.has("recurrence-id") && (uid.is_empty() || c.text("uid") == uid))
+    else {
         return refuse(404, "That task could not be found in its task list.");
     };
     apply(c, f, &z)?;
@@ -230,18 +247,42 @@ RELATED-TO:parent-9\r\nCATEGORIES:Home,Money\r\nX-APPLE-SORT-ORDER:3\r\nBEGIN:VA
         assert_eq!(t.due.as_deref(), Some("2027-01-15T08:00:00Z"));
         assert!(t.done);
         // events are not tasks
-        assert!(todos("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e\r\nDTSTART:20270101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR").unwrap().is_empty());
+        assert!(
+            todos(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:e\r\nDTSTART:20270101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR"
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
     fn writes_a_new_task() {
-        let f = TodoFields { title: Some("  Call Eva ".into()), note: Some("About the offer".into()), due: Some(Some("2027-02-03".into())), priority: Some(5), url: Some("https://x.test/?message=7".into()), ..Default::default() };
+        let f = TodoFields {
+            title: Some("  Call Eva ".into()),
+            note: Some("About the offer".into()),
+            due: Some(Some("2027-02-03".into())),
+            priority: Some(5),
+            url: Some("https://x.test/?message=7".into()),
+            ..Default::default()
+        };
         let ics = new_todo("u-1", &f).unwrap();
         assert!(ics.contains("DUE;VALUE=DATE:20270203"), "{ics}");
         let t = &todos(&ics).unwrap()[0];
-        assert_eq!((t.uid.as_str(), t.title.as_str(), t.note.as_str(), t.priority, t.done), ("u-1", "Call Eva", "About the offer", 5, false));
+        assert_eq!(
+            (t.uid.as_str(), t.title.as_str(), t.note.as_str(), t.priority, t.done),
+            ("u-1", "Call Eva", "About the offer", 5, false)
+        );
         assert_eq!(t.url, "https://x.test/?message=7");
-        let timed = new_todo("u-2", &TodoFields { title: Some(String::new()), due: Some(Some("2027-02-03T09:30:00.000Z".into())), ..Default::default() }).unwrap();
+        let timed = new_todo(
+            "u-2",
+            &TodoFields {
+                title: Some(String::new()),
+                due: Some(Some("2027-02-03T09:30:00.000Z".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let t = &todos(&timed).unwrap()[0];
         assert_eq!((t.title.as_str(), t.due.as_deref()), ("New task", Some("2027-02-03T09:30:00Z")));
         assert!(new_todo("u-3", &TodoFields { due: Some(Some("soon".into())), ..Default::default() }).is_err());
@@ -254,7 +295,13 @@ RELATED-TO:parent-9\r\nCATEGORIES:Home,Money\r\nX-APPLE-SORT-ORDER:3\r\nBEGIN:VA
         assert!(t.done && t.percent == 100 && t.completed.is_some());
         assert!(done.contains("STATUS:COMPLETED"));
         // what the app doesn't show stays
-        for keep in ["BEGIN:VALARM", "TRIGGER:-PT15M", "X-APPLE-SORT-ORDER:3", "RELATED-TO:parent-9", "PRODID:-//Nextcloud Tasks v0.16"] {
+        for keep in [
+            "BEGIN:VALARM",
+            "TRIGGER:-PT15M",
+            "X-APPLE-SORT-ORDER:3",
+            "RELATED-TO:parent-9",
+            "PRODID:-//Nextcloud Tasks v0.16",
+        ] {
             assert!(done.contains(keep), "{keep} in {done}");
         }
         let open = update_todo(&done, "abc-1", &TodoFields { done: Some(false), ..Default::default() }).unwrap();
@@ -262,7 +309,18 @@ RELATED-TO:parent-9\r\nCATEGORIES:Home,Money\r\nX-APPLE-SORT-ORDER:3\r\nBEGIN:VA
         assert!(!t.done && t.completed.is_none() && t.percent == 0);
         assert!(open.contains("STATUS:NEEDS-ACTION") && !open.contains("COMPLETED:"));
         // other changes: the due date taken away, priority off, the title changed
-        let changed = update_todo(&open, "abc-1", &TodoFields { due: Some(None), priority: Some(0), title: Some("Pay rent".into()), note: Some(String::new()), ..Default::default() }).unwrap();
+        let changed = update_todo(
+            &open,
+            "abc-1",
+            &TodoFields {
+                due: Some(None),
+                priority: Some(0),
+                title: Some("Pay rent".into()),
+                note: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let t = &todos(&changed).unwrap()[0];
         assert_eq!((t.due.as_deref(), t.priority, t.title.as_str(), t.note.as_str()), (None, 0, "Pay rent", ""));
         assert!(update_todo(NEXTCLOUD, "nope", &TodoFields::default()).is_err());

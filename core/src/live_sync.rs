@@ -14,14 +14,33 @@ use crate::mail::{Security, Server};
 const USER: &str = "u47@example.test";
 
 fn server() -> Server {
-    Server { host: "127.0.0.1".into(), port: 11143, security: Security::None, username: USER.into(), password: "test".into() }
+    Server {
+        host: "127.0.0.1".into(),
+        port: 11143,
+        security: Security::None,
+        username: USER.into(),
+        password: "test".into(),
+    }
 }
 
 async fn core_with_account(dir: &std::path::Path) -> (Core, String) {
     let core = Core::open(dir, [7; 32]).await.unwrap();
-    let s = |port| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: USER.into(), password: "test".into() };
+    let s = |port| ServerInput {
+        host: "127.0.0.1".into(),
+        port,
+        security: "none".into(),
+        username: USER.into(),
+        password: "test".into(),
+    };
     let a = core
-        .add_account(AccountInput { name: "Live".into(), sender_name: Some("Live".into()), email: USER.into(), imap: s(11143), smtp: s(11025), sync_months: None })
+        .add_account(AccountInput {
+            name: "Live".into(),
+            sender_name: Some("Live".into()),
+            email: USER.into(),
+            imap: s(11143),
+            smtp: s(11025),
+            sync_months: None,
+        })
         .await
         .unwrap();
     core.sync_account(&a.id).await.unwrap();
@@ -30,12 +49,20 @@ async fn core_with_account(dir: &std::path::Path) -> (Core, String) {
 
 async fn folder_id(core: &Core, account: &str, path: &str) -> String {
     core.sync_account(account).await.unwrap();
-    core.folders(account).await.unwrap().into_iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path} listed")).id
+    core.folders(account)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.path == path)
+        .unwrap_or_else(|| panic!("{path} listed"))
+        .id
 }
 
 async fn mirrored(core: &Core, fid: &str) -> i64 {
     let fid: i64 = fid.parse().unwrap();
-    core.read(move |c| c.query_row("select count(*) from messages where folder_id = ?1", [fid], |r| r.get(0))).await.unwrap()
+    core.read(move |c| c.query_row("select count(*) from messages where folder_id = ?1", [fid], |r| r.get(0)))
+        .await
+        .unwrap()
 }
 
 fn mail(i: usize) -> Vec<u8> {
@@ -83,7 +110,9 @@ async fn qresync_against_the_older_way() {
         assert_eq!(mirrored(&core, &fid).await, left, "QRESYNC {mode}");
         let fid_n: i64 = fid.parse().unwrap();
         let flagged: i64 = core
-            .read(move |c| c.query_row("select count(*) from messages where folder_id = ?1 and flagged", [fid_n], |r| r.get(0)))
+            .read(move |c| {
+                c.query_row("select count(*) from messages where folder_id = ?1 and flagged", [fid_n], |r| r.get(0))
+            })
             .await
             .unwrap();
         assert_eq!(flagged, 20 * (round as i64 + 1), "QRESYNC {mode}");
@@ -192,7 +221,12 @@ async fn new_mail_in_other_folders_arrives_at_once() {
         core.start_background();
         let want = if notify == "on" { "notify" } else { "idle" };
         let up = wait_for(Duration::from_secs(40), || {
-            core.idle_status().iter().any(|w| w.account_id == account && w.mode == want && w.state == "idle" && (notify == "on" || w.watching.contains(&path)))
+            core.idle_status().iter().any(|w| {
+                w.account_id == account
+                    && w.mode == want
+                    && w.state == "idle"
+                    && (notify == "on" || w.watching.contains(&path))
+            })
         })
         .await;
         assert!(up, "{:?}", core.idle_status());
@@ -309,7 +343,13 @@ async fn relay_without_uidvalidity() -> u16 {
 async fn a_folder_without_uidvalidity() {
     assert_eq!(zero_uidvalidity(b"* OK [UIDVALIDITY 1796982001] ok\r\n"), b"* OK [UIDVALIDITY 0] ok\r\n");
     const ME: &str = "u49@example.test";
-    let direct = Server { host: "127.0.0.1".into(), port: 11143, security: Security::None, username: ME.into(), password: "test".into() };
+    let direct = Server {
+        host: "127.0.0.1".into(),
+        port: 11143,
+        security: Security::None,
+        username: ME.into(),
+        password: "test".into(),
+    };
     let relay = relay_without_uidvalidity().await;
     let path = format!("BrevduvaNoUidvalidity{}", std::process::id());
     let mut s = Session::open(&direct).await.unwrap();
@@ -319,13 +359,32 @@ async fn a_folder_without_uidvalidity() {
     }
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-    let srv = |port| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: ME.into(), password: "test".into() };
-    let a = core.add_account(AccountInput { name: "NoUv".into(), sender_name: Some("NoUv".into()), email: ME.into(), imap: srv(i64::from(relay)), smtp: srv(11025), sync_months: None }).await.unwrap();
+    let srv = |port| ServerInput {
+        host: "127.0.0.1".into(),
+        port,
+        security: "none".into(),
+        username: ME.into(),
+        password: "test".into(),
+    };
+    let a = core
+        .add_account(AccountInput {
+            name: "NoUv".into(),
+            sender_name: Some("NoUv".into()),
+            email: ME.into(),
+            imap: srv(i64::from(relay)),
+            smtp: srv(11025),
+            sync_months: None,
+        })
+        .await
+        .unwrap();
     let fid = folder_id(&core, &a.id, &path).await;
     let id: i64 = fid.parse().unwrap();
     let state = async |core: &Core| -> (Vec<(i64, String)>, Option<i64>) {
         core.read(move |c| {
-            let rows = c.prepare("select id, message_id from messages where folder_id = ?1 order by uid")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+            let rows = c
+                .prepare("select id, message_id from messages where folder_id = ?1 order by uid")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
             Ok((rows, c.query_row("select uidvalidity from folders where id = ?1", [id], |r| r.get(0))?))
         })
         .await

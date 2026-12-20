@@ -19,13 +19,15 @@ use crate::mail::imap::{ImapError, Session};
 use crate::mail::sanitize::{self, SafeHtml};
 use crate::mail::{listunsub, mdn, parts};
 use crate::messages::{Item, LABEL_PREFIX};
-use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::secure::types::EncryptionStatus;
+use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Issue, Refusal, blocking, store};
 
 /// Messages larger than this aren't opened here (NCMail's NCMAIL_MAX_MESSAGE_MB, 100).
 fn max_message_bytes() -> i64 {
-    std::env::var("BREVDUVA_MAX_MESSAGE_MB").ok().and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0).unwrap_or(100) * 1024 * 1024
+    std::env::var("BREVDUVA_MAX_MESSAGE_MB").ok().and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0).unwrap_or(100)
+        * 1024
+        * 1024
 }
 /// Bodies kept ahead of opening are of messages smaller than this: nearly every message that is only words and a few
 /// pictures. A message with a large attachment is fetched when it is opened, not ahead, so a first sync of a mailbox
@@ -195,7 +197,10 @@ fn not_found() -> Error {
 fn too_large() -> Error {
     Error::Refused(
         Refusal::TooLarge,
-        format!("This message is larger than {} MB, too large to open here. Open it in another mail app.", max_message_bytes() / 1024 / 1024),
+        format!(
+            "This message is larger than {} MB, too large to open here. Open it in another mail app.",
+            max_message_bytes() / 1024 / 1024
+        ),
     )
 }
 
@@ -222,7 +227,10 @@ fn prefetching() -> &'static Mutex<HashSet<String>> {
 }
 
 impl Core {
-    pub(crate) async fn read<R: Send + 'static>(&self, f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static) -> Result<R, Error> {
+    pub(crate) async fn read<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static,
+    ) -> Result<R, Error> {
         let store = self.store.clone();
         blocking(move || store.with(f)).await?.map_err(sql)
     }
@@ -281,7 +289,8 @@ impl Core {
         let (imap, _) = self.account_servers(&m.account_id).await?;
         let mut s = self.imap_session(&imap).await.map_err(imap_refused)?;
         let kept = crate::sync::kept_uidvalidity(m.folder_uidvalidity);
-        let opened = if write { s.select_kept(&m.folder_path, kept).await } else { s.examine_kept(&m.folder_path, kept).await };
+        let opened =
+            if write { s.select_kept(&m.folder_path, kept).await } else { s.examine_kept(&m.folder_path, kept).await };
         let r = match opened {
             Ok(_) => f(&mut s).await,
             Err(e) => Err(e),
@@ -294,7 +303,9 @@ impl Core {
     /// A folder found renumbered on the server (a new UIDVALIDITY) is mirrored afresh at once.
     pub(crate) fn resync_if_renumbered<T>(&self, r: &Result<T, ImapError>, folder_id: i64) {
         if let Err(ImapError::UidsChanged(_)) = r {
-            crate::note!("folder {folder_id} has a new UIDVALIDITY on the server; nothing was done with its old UIDs, syncing it");
+            crate::note!(
+                "folder {folder_id} has a new UIDVALIDITY on the server; nothing was done with its old UIDs, syncing it"
+            );
             self.sync_soon(folder_id);
         }
     }
@@ -314,10 +325,17 @@ impl Core {
     }
 
     pub(crate) async fn cached_body(&self, id: i64) -> Result<Option<Cached>, Error> {
-        let sealed: Option<(i64, String)> =
-            self.read(move |c| c.query_row("select v, sealed from message_bodies where message_id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+        let sealed: Option<(i64, String)> = self
+            .read(move |c| {
+                c.query_row("select v, sealed from message_bodies where message_id = ?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+            })
+            .await?;
         let Some((v, sealed)) = sealed else { return Ok(None) };
-        let opened = self.secrets.open_bound(&sealed, &bound(id)).ok().and_then(|j| serde_json::from_str::<Cached>(&j).ok());
+        let opened =
+            self.secrets.open_bound(&sealed, &bound(id)).ok().and_then(|j| serde_json::from_str::<Cached>(&j).ok());
         match opened {
             Some(b) if v as u32 == HEADERS_VERSION => Ok(Some(b)),
             // unreadable (another key) or from an older parser: dropped, and read again
@@ -476,7 +494,12 @@ impl Core {
 
     async fn own_addresses(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let a = account_id.to_string();
-        self.read(move |c| c.prepare("select lower(email) from identities where account_id = ?1")?.query_map([a], |r| r.get(0))?.collect()).await
+        self.read(move |c| {
+            c.prepare("select lower(email) from identities where account_id = ?1")?
+                .query_map([a], |r| r.get(0))?
+                .collect()
+        })
+        .await
     }
 
     /// One message for the reader (NCMail's `GET /api/messages/:id`).
@@ -493,7 +516,8 @@ impl Core {
             let (inner, sec) = self.inspect_secure(raw, 0, Some(m.from_addr.clone())).await?;
             // a Web Key Service's confirmation request comes encrypted to the key it is about
             if sec.encryption.as_ref().is_some_and(|e| e.status == EncryptionStatus::Decrypted) {
-                let (core, account, from, inner) = (self.clone(), m.account_id.clone(), m.from_addr.clone(), inner.clone());
+                let (core, account, from, inner) =
+                    (self.clone(), m.account_id.clone(), m.from_addr.clone(), inner.clone());
                 tokio::spawn(async move { core.wks_confirm(&account, &from, &inner).await });
             }
             if sec.protected_headers {
@@ -503,7 +527,10 @@ impl Core {
             let outer = std::mem::take(&mut b.body.headers);
             let mut h = parsed.headers;
             // the list's posting address only comes from the inner part when the sender's signature vouches for it
-            let doubtful = sec.encryption.as_ref().is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+            let doubtful = sec
+                .encryption
+                .as_ref()
+                .is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
             h.list_post = if doubtful { None } else { h.list_post }.or(outer.list_post);
             h.secure = outer.secure;
             h.receipt = outer.receipt;
@@ -534,12 +561,15 @@ impl Core {
             warnings.push(unverified_warning(&m.from_addr));
         }
         warnings.extend(self.sender_warnings(&m.from_name, &m.from_addr).await.unwrap_or_default());
-        let unsubscribe = listunsub::offer(h.unsubscribe.as_ref(), &auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr);
+        let unsubscribe =
+            listunsub::offer(h.unsubscribe.as_ref(), &auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr);
         let own = self.own_addresses(&m.account_id).await?;
         let from_mine = own.contains(&m.from_addr.to_lowercase());
         let receipt_to = mdn::receipt_offer(h.receipt.as_ref(), &m.flags, m.folder_special.as_deref(), from_mine);
-        let images_trustable =
-            m.folder_special.as_deref() != Some("\\Junk") && failed.is_empty() && !unverified && auth::sender_authenticated(auth, &from_domain);
+        let images_trustable = m.folder_special.as_deref() != Some("\\Junk")
+            && failed.is_empty()
+            && !unverified
+            && auth::sender_authenticated(auth, &from_domain);
         let attachments: Vec<Value> = b
             .body
             .attachments
@@ -547,7 +577,8 @@ impl Core {
             .filter(|a| !a.inline)
             .map(|a| json!({ "idx": a.idx, "filename": a.filename, "contentType": a.content_type, "size": a.size, "inline": a.inline }))
             .collect();
-        let has_invite = b.body.attachments.iter().any(|a| crate::mail::invite::may_hold_invite(&a.content_type, &a.filename));
+        let has_invite =
+            b.body.attachments.iter().any(|a| crate::mail::invite::may_hold_invite(&a.content_type, &a.filename));
         Ok(MessageView {
             item: item_of(&m),
             auth: auth.clone(),
@@ -594,8 +625,14 @@ impl Core {
         let Some(subject) = shown.subject.filter(|s| *s != m.subject) else { return Ok(()) };
         m.subject = subject.clone();
         let id = m.id;
-        self.write(move |c| c.execute("update messages set subject = ?1 where id = ?2", params![subject, id]).map(|_| ())).await?;
-        self.publish(crate::events::Event::Sync { account_id: m.account_id.clone(), folder_id: Some(m.folder_id.to_string()) });
+        self.write(move |c| {
+            c.execute("update messages set subject = ?1 where id = ?2", params![subject, id]).map(|_| ())
+        })
+        .await?;
+        self.publish(crate::events::Event::Sync {
+            account_id: m.account_id.clone(),
+            folder_id: Some(m.folder_id.to_string()),
+        });
         Ok(())
     }
 
@@ -618,11 +655,15 @@ impl Core {
             .map(|l| match l.find(':') {
                 Some(i) => SourceHeader { name: l[..i].to_string(), value: l[i + 1..].trim().to_string() },
                 // as NCMail's slice(0, -1) does with no colon
-                None => SourceHeader { name: l.chars().take(l.chars().count().saturating_sub(1)).collect(), value: l.trim().to_string() },
+                None => SourceHeader {
+                    name: l.chars().take(l.chars().count().saturating_sub(1)).collect(),
+                    value: l.trim().to_string(),
+                },
             })
             .collect();
         let units = text.encode_utf16().count();
-        let (source, truncated) = if units > SOURCE_LIMIT { (cut_utf16(&text, SOURCE_LIMIT), true) } else { (text, false) };
+        let (source, truncated) =
+            if units > SOURCE_LIMIT { (cut_utf16(&text, SOURCE_LIMIT), true) } else { (text, false) };
         Ok(Source { headers, source, truncated, size })
     }
 
@@ -642,7 +683,13 @@ impl Core {
                 in_run = true;
             }
         }
-        let name: String = name.encode_utf16().take(60).collect::<Vec<_>>().iter().map(|u| char::from_u32(*u as u32).unwrap_or('_')).collect();
+        let name: String = name
+            .encode_utf16()
+            .take(60)
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|u| char::from_u32(*u as u32).unwrap_or('_'))
+            .collect();
         Ok((name, raw))
     }
 
@@ -659,12 +706,17 @@ impl Core {
             };
             if !want.is_empty() {
                 let (uid, max) = (m.uid, max_message_bytes() as u64);
-                let got = self.in_folder(&m, false, async |s| parts::download_attachments(s, uid, &want, max).await).await;
+                let got =
+                    self.in_folder(&m, false, async |s| parts::download_attachments(s, uid, &want, max).await).await;
                 if let Ok(Some(contents)) = got {
                     return Ok(want
                         .iter()
                         .zip(contents)
-                        .map(|(a, content)| AttachmentFile { filename: a.filename.clone(), content_type: a.content_type.clone(), content })
+                        .map(|(a, content)| AttachmentFile {
+                            filename: a.filename.clone(),
+                            content_type: a.content_type.clone(),
+                            content,
+                        })
                         .collect());
                 }
             }
@@ -680,7 +732,10 @@ impl Core {
         if which.is_some() && files.is_empty() {
             return Err(refused(Refusal::NotFound, "No such attachment"));
         }
-        Ok(files.into_iter().map(|a| AttachmentFile { filename: a.filename, content_type: a.content_type, content: a.content }).collect())
+        Ok(files
+            .into_iter()
+            .map(|a| AttachmentFile { filename: a.filename, content_type: a.content_type, content: a.content })
+            .collect())
     }
 
     /// Marks a message read or unread, starred or not, on the server and here.
@@ -691,7 +746,10 @@ impl Core {
                 None => None,
                 Some(Value::Bool(b)) => Some(*b),
                 Some(other) => {
-                    issues.push(Issue { path: vec![name.into()], message: format!("Expected boolean, received {}", js_type(other)) });
+                    issues.push(Issue {
+                        path: vec![name.into()],
+                        message: format!("Expected boolean, received {}", js_type(other)),
+                    });
                     None
                 }
             }
@@ -709,16 +767,20 @@ impl Core {
         if let Some(f) = flagged {
             if f { add.push("\\Flagged") } else { remove.push("\\Flagged") }
         }
-        let (add, remove): (Vec<String>, Vec<String>) = (add.iter().map(|s| s.to_string()).collect(), remove.iter().map(|s| s.to_string()).collect());
+        let (add, remove): (Vec<String>, Vec<String>) =
+            (add.iter().map(|s| s.to_string()).collect(), remove.iter().map(|s| s.to_string()).collect());
         let lock = self.folder_flags_lock(m.folder_id);
         let _held = lock.lock().await;
         let (uid, a2, r2) = (m.uid, add.clone(), remove.clone());
         let online = self.on_server(&m, async move |s| {
-            let (a, r): (Vec<&str>, Vec<&str>) = (a2.iter().map(String::as_str).collect(), r2.iter().map(String::as_str).collect());
+            let (a, r): (Vec<&str>, Vec<&str>) =
+                (a2.iter().map(String::as_str).collect(), r2.iter().map(String::as_str).collect());
             s.store_flags(uid, &a, &r).await
         });
         let queued = self
-            .online_or_queued(&m.account_id, online, async || self.queue_flags(&m.account_id, vec![target(&m)], add.clone(), remove.clone()).await)
+            .online_or_queued(&m.account_id, online, async || {
+                self.queue_flags(&m.account_id, vec![target(&m)], add.clone(), remove.clone()).await
+            })
             .await?
             .is_none();
         // offline: here now, on the server later. A starred sender is a known one: a No about them in the Screener
@@ -732,7 +794,10 @@ impl Core {
         let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
         self.read(move |c| {
             let tx = c.transaction()?;
-            let flags: String = tx.query_row("select flags from messages where id = ?1", [mid], |r| r.get(0)).optional()?.unwrap_or_else(|| "[]".into());
+            let flags: String = tx
+                .query_row("select flags from messages where id = ?1", [mid], |r| r.get(0))
+                .optional()?
+                .unwrap_or_else(|| "[]".into());
             let mut flags: Vec<String> = serde_json::from_str(&flags).unwrap_or_default();
             for f in &add {
                 flags.retain(|x| x != f);
@@ -742,12 +807,20 @@ impl Core {
             let seen_now = flags.iter().any(|x| x == "\\Seen");
             tx.execute(
                 "update messages set flags = ?2, seen = ?3, flagged = ?4 where id = ?1",
-                params![mid, serde_json::to_string(&flags).expect("flags"), seen_now, flags.iter().any(|x| x == "\\Flagged")],
+                params![
+                    mid,
+                    serde_json::to_string(&flags).expect("flags"),
+                    seen_now,
+                    flags.iter().any(|x| x == "\\Flagged")
+                ],
             )?;
             if let Some(s) = seen
                 && s != was_seen
             {
-                tx.execute("update folders set unseen = max(unseen + ?2, 0) where id = ?1", params![fid, if s { -1 } else { 1 }])?;
+                tx.execute(
+                    "update folders set unseen = max(unseen + ?2, 0) where id = ?1",
+                    params![fid, if s { -1 } else { 1 }],
+                )?;
             }
             tx.commit()
         })
@@ -759,7 +832,11 @@ impl Core {
     }
 
     /// Runs `f` on the message's folder; the mail server's own error, so offline changes can tell "can't be reached".
-    fn on_server<T>(&self, m: &Msg, f: impl AsyncFnOnce(&mut Session) -> Result<T, ImapError>) -> impl Future<Output = Result<T, ImapError>> {
+    fn on_server<T>(
+        &self,
+        m: &Msg,
+        f: impl AsyncFnOnce(&mut Session) -> Result<T, ImapError>,
+    ) -> impl Future<Output = Result<T, ImapError>> {
         let (core, account, path, fid) = (self.clone(), m.account_id.clone(), m.folder_path.clone(), m.folder_id);
         let kept = crate::sync::kept_uidvalidity(m.folder_uidvalidity);
         async move {
@@ -790,7 +867,10 @@ impl Core {
         let (mid, fid, unseen) = (m.id, m.folder_id, i64::from(!m.flags.iter().any(|f| f == "\\Seen")));
         self.read(move |c| {
             c.execute("delete from messages where id = ?1", [mid])?;
-            c.execute("update folders set total = max(total - 1, 0), unseen = max(unseen - ?2, 0) where id = ?1", params![fid, unseen])
+            c.execute(
+                "update folders set total = max(total - 1, 0), unseen = max(unseen - ?2, 0) where id = ?1",
+                params![fid, unseen],
+            )
         })
         .await?;
         Ok(())
@@ -803,15 +883,21 @@ impl Core {
         };
         let m = self.load_message(id).await?;
         let d = dest_id.parse::<i64>().unwrap_or(-1);
-        let dest: Option<(String, String)> =
-            self.read(move |c| c.query_row("select path, account_id from folders where id = ?1", [d], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+        let dest: Option<(String, String)> = self
+            .read(move |c| {
+                c.query_row("select path, account_id from folders where id = ?1", [d], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()
+            })
+            .await?;
         let Some((path, account)) = dest.filter(|(_, a)| *a == m.account_id) else {
             return Err(refused(Refusal::BadInput, "Bad destination"));
         };
         let _ = account;
         self.move_message(&m, &path, Some(d)).await?;
         let core = self.clone();
-        tokio::spawn(async move { let _ = core.sync_folder(&dest_id).await; });
+        tokio::spawn(async move {
+            let _ = core.sync_folder(&dest_id).await;
+        });
         Ok(json!({ "ok": true }))
     }
 
@@ -820,13 +906,22 @@ impl Core {
         let m = self.load_message(id).await?;
         let a = m.account_id.clone();
         let trash: Option<(i64, String)> = self
-            .read(move |c| c.query_row("select id, path from folders where account_id = ?1 and special_use = '\\Trash'", [a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+            .read(move |c| {
+                c.query_row(
+                    "select id, path from folders where account_id = ?1 and special_use = '\\Trash'",
+                    [a],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
             .await?;
         match trash {
             Some((tid, tpath)) if m.folder_special.as_deref() != Some("\\Trash") => {
                 self.move_message(&m, &tpath, Some(tid)).await?;
                 let core = self.clone();
-                tokio::spawn(async move { let _ = core.sync_folder(&tid.to_string()).await; });
+                tokio::spawn(async move {
+                    let _ = core.sync_folder(&tid.to_string()).await;
+                });
             }
             _ => {
                 let uid = m.uid;
@@ -847,8 +942,9 @@ impl Core {
         let (b, _) = self.body_of(&m).await?;
         let h = &b.body.headers;
         let auth = self.auth_of(&m.account_id, h).await?;
-        let offer = listunsub::offer(h.unsubscribe.as_ref(), &auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr)
-            .ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
+        let offer =
+            listunsub::offer(h.unsubscribe.as_ref(), &auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr)
+                .ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
         match offer.method {
             "one-click" => {
                 let url = h.unsubscribe.as_ref().and_then(|u| u.http.clone()).unwrap_or_default();
@@ -859,7 +955,8 @@ impl Core {
                 // one address, and the subject the list asks for (some lists need it to know who leaves); the link's
                 // body and other recipients aren't used
                 let mailto = h.unsubscribe.as_ref().and_then(|u| u.mailto.as_deref());
-                let to = listunsub::mailto_address(mailto).ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
+                let to = listunsub::mailto_address(mailto)
+                    .ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
                 self.unsubscribe_by_mail(&m, &to, listunsub::mailto_subject(mailto)).await?;
                 Ok(Unsubscribed { done: true, method: offer.method, target: to })
             }
@@ -869,7 +966,12 @@ impl Core {
 
     /// Senders whose remote images load without asking.
     pub async fn image_senders(&self) -> Result<Vec<String>, Error> {
-        self.read(|c| c.prepare("select sender from image_senders order by ltrim(sender, '@')")?.query_map([], |r| r.get(0))?.collect()).await
+        self.read(|c| {
+            c.prepare("select sender from image_senders order by ltrim(sender, '@')")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .await
     }
 
     pub async fn add_image_sender(&self, sender: Option<Value>) -> Result<Value, Error> {
@@ -878,14 +980,22 @@ impl Core {
             _ => return Err(Error::Invalid(vec![Issue { path: vec!["sender".into()], message: "Required".into() }])),
         };
         if s.chars().count() > 320 || !(image_sender_ok(&s)) {
-            return Err(Error::Invalid(vec![Issue { path: vec!["sender".into()], message: "Not an address or @domain".into() }]));
+            return Err(Error::Invalid(vec![Issue {
+                path: vec!["sender".into()],
+                message: "Not an address or @domain".into(),
+            }]));
         }
         let s2 = s.clone();
-        let full = self.read(|c| c.query_row("select count(*) from image_senders", [], |r| r.get::<_, i64>(0))).await? >= MAX_IMAGE_SENDERS;
+        let full = self.read(|c| c.query_row("select count(*) from image_senders", [], |r| r.get::<_, i64>(0))).await?
+            >= MAX_IMAGE_SENDERS;
         if full {
-            return Err(Error::Refused(Refusal::BadInput, format!("You already allow images from {MAX_IMAGE_SENDERS} senders. Remove some first.")));
+            return Err(Error::Refused(
+                Refusal::BadInput,
+                format!("You already allow images from {MAX_IMAGE_SENDERS} senders. Remove some first."),
+            ));
         }
-        self.read(move |c| c.execute("insert into image_senders (sender) values (?1) on conflict do nothing", [s2])).await?;
+        self.read(move |c| c.execute("insert into image_senders (sender) values (?1) on conflict do nothing", [s2]))
+            .await?;
         Ok(json!({ "sender": s }))
     }
 
@@ -923,10 +1033,15 @@ impl Core {
     /// when the choice gets shorter: they go with the message.
     pub async fn set_offline(&self, account_id: &str, o: Offline) -> Result<Offline, Error> {
         if o.days.is_some_and(|d| !(1..=OFFLINE_MAX_DAYS).contains(&d)) {
-            return Err(Error::Invalid(vec![Issue { path: vec!["days".into()], message: format!("Number must be between 1 and {OFFLINE_MAX_DAYS}") }]));
+            return Err(Error::Invalid(vec![Issue {
+                path: vec!["days".into()],
+                message: format!("Number must be between 1 and {OFFLINE_MAX_DAYS}"),
+            }]));
         }
         let a = account_id.to_string();
-        let known: bool = self.read(move |c| c.query_row("select exists (select 1 from accounts where id = ?1)", [a], |r| r.get(0))).await?;
+        let known: bool = self
+            .read(move |c| c.query_row("select exists (select 1 from accounts where id = ?1)", [a], |r| r.get(0)))
+            .await?;
         if !known {
             return Err(Error::Refused(Refusal::NotFound, "Account not found".into()));
         }
@@ -1025,7 +1140,15 @@ struct ProtectedView {
 
 fn protected_view(block: &[u8]) -> ProtectedView {
     use crate::mail::headers::{Fetched, raw_header, to_row};
-    let row = to_row(Fetched { uid: 0, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: None, header_block: block });
+    let row = to_row(Fetched {
+        uid: 0,
+        flags: Vec::new(),
+        size: 0,
+        has_attachments: false,
+        invite: false,
+        internal_date: None,
+        header_block: block,
+    });
     let has = |n: &str| raw_header(block, n).is_some();
     ProtectedView {
         subject: has("Subject").then_some(row.subject),
@@ -1084,7 +1207,11 @@ fn image_sender_ok(s: &str) -> bool {
     match s.strip_prefix('@') {
         Some(d) => domain_ok(d),
         None => match s.split_once('@') {
-            Some((local, d)) => !local.is_empty() && !local.contains(|c: char| c.is_whitespace() || "@<>()\",;:\\".contains(c)) && domain_ok(d),
+            Some((local, d)) => {
+                !local.is_empty()
+                    && !local.contains(|c: char| c.is_whitespace() || "@<>()\",;:\\".contains(c))
+                    && domain_ok(d)
+            }
             None => false,
         },
     }
@@ -1145,12 +1272,18 @@ mod tests {
         };
         let own = vec!["me@example.test".to_string(), "alias@example.test".to_string()];
         // another mailbox's rule (Exchange) or a generic server forwarding: shown
-        assert_eq!(forwarded_from(&h(Some("anna@corp.example"), &["me@example.test"]), &own, "erik@corp.example").as_deref(), Some("anna@corp.example"));
+        assert_eq!(
+            forwarded_from(&h(Some("anna@corp.example"), &["me@example.test"]), &own, "erik@corp.example").as_deref(),
+            Some("anna@corp.example")
+        );
         // nothing forwarded (a Bcc, a list): nothing
         assert_eq!(forwarded_from(&h(None, &["me@example.test"]), &own, "erik@corp.example"), None);
         // your own alias, or an address delivered to you, or the sender passing it on again: nothing
         assert_eq!(forwarded_from(&h(Some("alias@example.test"), &[]), &own, "erik@corp.example"), None);
-        assert_eq!(forwarded_from(&h(Some("box@example.test"), &["box@example.test"]), &own, "erik@corp.example"), None);
+        assert_eq!(
+            forwarded_from(&h(Some("box@example.test"), &["box@example.test"]), &own, "erik@corp.example"),
+            None
+        );
         assert_eq!(forwarded_from(&h(Some("erik@corp.example"), &[]), &own, "Erik@Corp.example"), None);
     }
 
@@ -1160,7 +1293,13 @@ mod tests {
     async fn the_accounts_server_is_believed() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let server = |h: &str| crate::accounts::ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
+        let server = |h: &str| crate::accounts::ServerInput {
+            host: h.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
         let a = core
             .add_account(crate::accounts::AccountInput {
                 name: "Work".into(),
@@ -1172,7 +1311,9 @@ mod tests {
             })
             .await
             .unwrap();
-        let raw = |ar: &str| format!("Authentication-Results: {ar}\r\nFrom: a@bank.test\r\nSubject: hi\r\n\r\nhello\r\n").into_bytes();
+        let raw = |ar: &str| {
+            format!("Authentication-Results: {ar}\r\nFrom: a@bank.test\r\nSubject: hi\r\n\r\nhello\r\n").into_bytes()
+        };
         let verdict = async |ar: &str| {
             let h = body::parse(&raw(ar)).headers;
             auth::sender_authenticated(&core.auth_of(&a.id, &h).await.unwrap(), "bank.test")
@@ -1187,7 +1328,13 @@ mod tests {
     async fn offline_window_is_kept_per_account() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let server = |h: &str| crate::accounts::ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
+        let server = |h: &str| crate::accounts::ServerInput {
+            host: h.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
         let a = core
             .add_account(crate::accounts::AccountInput {
                 name: "Work".into(),
@@ -1204,10 +1351,17 @@ mod tests {
         let set = core.set_offline(&a.id, Offline { days: None, attachments: true, default_days: 0 }).await.unwrap();
         assert_eq!((set.days, set.attachments), (None, true));
         assert_eq!(core.offline(&a.id).await.unwrap().days, None);
-        let set = core.set_offline(&a.id, Offline { days: Some(365), attachments: false, default_days: 0 }).await.unwrap();
+        let set =
+            core.set_offline(&a.id, Offline { days: Some(365), attachments: false, default_days: 0 }).await.unwrap();
         assert_eq!(set.days, Some(365));
-        assert!(matches!(core.set_offline(&a.id, Offline { days: Some(0), attachments: false, default_days: 0 }).await, Err(Error::Invalid(_))));
-        assert!(matches!(core.set_offline("nope", Offline { days: Some(30), attachments: false, default_days: 0 }).await, Err(Error::Refused(Refusal::NotFound, _))));
+        assert!(matches!(
+            core.set_offline(&a.id, Offline { days: Some(0), attachments: false, default_days: 0 }).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            core.set_offline("nope", Offline { days: Some(30), attachments: false, default_days: 0 }).await,
+            Err(Error::Refused(Refusal::NotFound, _))
+        ));
         core.remove_account(&a.id).await.unwrap();
         assert_eq!(core.setting(&offline_key(&a.id)).await.unwrap(), None);
     }
@@ -1265,14 +1419,21 @@ mod tests {
         let stored = core.store_body(1, cached.clone()).await.unwrap();
         let took = start.elapsed();
         ticker.abort();
-        assert_eq!(serde_json::to_string(&stored).unwrap(), serde_json::to_string(&cached).unwrap(), "stored as it came");
+        assert_eq!(
+            serde_json::to_string(&stored).unwrap(),
+            serde_json::to_string(&cached).unwrap(),
+            "stored as it came"
+        );
         let ticks = ticks.lock().unwrap();
         let during = ticks.iter().filter(|t| **t >= start).count() as u32;
         assert!(alone.as_millis() >= 40, "the body is too small to tell: writing and sealing it alone takes {alone:?}");
         // judged against how long storing took this time, not against the separate measurement above: on a busy
         // machine one of the two can be several times slower than the other
         let expected = (took.as_millis() / 5) as u32;
-        assert!(during > expected / 4, "the ticker ticked {during} times while storing took {took:?}; sealing alone takes {alone:?}");
+        assert!(
+            during > expected / 4,
+            "the ticker ticked {during} times while storing took {took:?}; sealing alone takes {alone:?}"
+        );
     }
 
     /// `store_body` (reached by prefetch, with no one opening the mail) cleaned the HTML
@@ -1314,6 +1475,9 @@ mod tests {
         assert!(took < Duration::from_secs(30), "storing took {took:?}");
         // the ticker kept running for at least a quarter of the time the cleaning takes (one tick per 5 ms, or a bit fewer)
         let expected = (alone.as_millis() / 5) as u32;
-        assert!(during > expected / 4, "the ticker ticked {during} times while storing took {took:?}; cleaning alone takes {alone:?}");
+        assert!(
+            during > expected / 4,
+            "the ticker ticked {during} times while storing took {took:?}; cleaning alone takes {alone:?}"
+        );
     }
 }

@@ -4,8 +4,8 @@
 //! So far: the health check, who is asking (`/api/auth/me`) and the live updates (`/api/events`) (step 1); accounts,
 //! identities, preferences, the add-account form's server lookup and the Nextcloud address (step 2, [`routes`]).
 
-mod routes;
 mod compress;
+mod routes;
 pub mod web;
 
 use std::convert::Infallible;
@@ -82,7 +82,10 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/accounts/{id}/sieve/nextcloud", post(routes::enable_nc_sieve))
         .route("/api/accounts/{id}/sieve/script", get(routes::sieve_script))
         // files of up to 30 MB (base64 in JSON)
-        .route("/api/accounts/{id}/keys/import", post(routes::import_keys).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
+        .route(
+            "/api/accounts/{id}/keys/import",
+            post(routes::import_keys).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
         .route("/api/accounts/{id}/keys", get(routes::keys))
         .route("/api/keys/{id}", delete(routes::remove_key))
         .route("/api/accounts/{id}/keys/create", post(routes::create_key))
@@ -121,7 +124,10 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/addressbook/restore", post(routes::restore_cards))
         .route("/api/addressbook/export", get(routes::export_cards))
         // a .vcf file with many photos can be large
-        .route("/api/addressbook/import", post(routes::import_cards).layer(axum::extract::DefaultBodyLimit::max(40 * 1024 * 1024)))
+        .route(
+            "/api/addressbook/import",
+            post(routes::import_cards).layer(axum::extract::DefaultBodyLimit::max(40 * 1024 * 1024)),
+        )
         .route("/api/calendar/calendars", get(routes::calendars))
         .route("/api/calendar/events", get(routes::calendar_events).post(routes::add_event))
         .route("/api/calendar/event", patch(routes::update_event).delete(routes::remove_event))
@@ -132,10 +138,16 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/calendar/calendars/{id}/export", get(routes::export_calendar))
         .route("/api/calendar/freebusy", post(routes::free_busy))
         // .ics files of up to 30 MB
-        .route("/api/calendar/import", post(routes::import_events).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
+        .route(
+            "/api/calendar/import",
+            post(routes::import_events).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
         .route("/api/calendar/settings", get(routes::calendar_settings).patch(routes::set_calendar_settings))
         .route("/api/calendar/subscriptions", get(routes::subscriptions).post(routes::add_subscription))
-        .route("/api/calendar/subscriptions/{id}", patch(routes::rename_subscription).delete(routes::remove_subscription))
+        .route(
+            "/api/calendar/subscriptions/{id}",
+            patch(routes::rename_subscription).delete(routes::remove_subscription),
+        )
         .route("/api/calendar/subscriptions/{id}/refresh", post(routes::refresh_subscription))
         .route("/api/calendar/calendars/{id}/sharing", get(routes::calendar_sharing).post(routes::share_calendar))
         .route("/api/calendar/calendars/{id}/publish", post(routes::publish_calendar))
@@ -153,7 +165,10 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/smart/download/cancel", post(routes::cancel_download))
         .route("/api/smart/jobs", post(routes::start_smart_job))
         .route("/api/smart/jobs/{id}", get(routes::smart_job).delete(routes::cancel_smart_job))
-        .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
+        .route(
+            "/api/accounts/{id}/calendar",
+            get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import),
+        )
         .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
         .route("/api/accounts/{id}/calendar/discover", post(routes::discover_invite_calendars))
         .route("/api/accounts/{id}/calendar/sync", post(routes::sync_invite_answers))
@@ -201,7 +216,10 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/nextcloud/talk/direct", post(routes::talk_direct))
         .route("/api/nextcloud/people", get(routes::nextcloud_people))
         .route("/api/nextcloud/talk/meeting", post(routes::talk_meeting))
-        .route("/api/nextcloud/talk/meeting/{token}", get(routes::talk_meeting_get).patch(routes::talk_meeting_change).delete(routes::talk_meeting_delete))
+        .route(
+            "/api/nextcloud/talk/meeting/{token}",
+            get(routes::talk_meeting_get).patch(routes::talk_meeting_change).delete(routes::talk_meeting_delete),
+        )
         .route("/api/nextcloud/contacts/known", get(routes::nextcloud_contact_known))
         .route("/api/nextcloud/contacts", post(routes::nextcloud_add_contact))
         .route("/api/messages/{id}/move", post(routes::move_message))
@@ -351,4 +369,3 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     axum::serve(listener, router).with_graceful_shutdown(stop).await
 }
-

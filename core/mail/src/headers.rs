@@ -184,7 +184,9 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         })
         .unwrap_or_default()
     };
-    let from_count = parsed.as_ref().map_or(0, |m| m.headers().all("From").map(|h| h.value().as_address().map_or(0, |a| a.mailboxes().count())).sum());
+    let from_count = parsed.as_ref().map_or(0, |m| {
+        m.headers().all("From").map(|h| h.value().as_address().map_or(0, |a| a.mailboxes().count())).sum()
+    });
     let (subject, from, to, cc, date) = match &parsed {
         Some(m) => (
             m.subject().unwrap_or("").to_string(),
@@ -210,7 +212,10 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         words.push(a.address.clone());
     }
     let category = classify(&from_addr, &Signals::of(f.header_block));
-    let search_text = cap_bytes(&words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase(), MAX_SEARCH_BYTES);
+    let search_text = cap_bytes(
+        &words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase(),
+        MAX_SEARCH_BYTES,
+    );
     Row {
         uid: f.uid,
         message_id: msg_id(raw_header(f.header_block, "Message-ID")),
@@ -232,7 +237,11 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         search_text,
         category,
         encrypted: false,
-        auth_results: raw_headers(f.header_block, "Authentication-Results").into_iter().take(MAX_AUTH_RESULTS).map(|v| cap_bytes(&clean(&v), MAX_HEADER_BYTES * 2)).collect(),
+        auth_results: raw_headers(f.header_block, "Authentication-Results")
+            .into_iter()
+            .take(MAX_AUTH_RESULTS)
+            .map(|v| cap_bytes(&clean(&v), MAX_HEADER_BYTES * 2))
+            .collect(),
         from_count,
     }
 }
@@ -244,11 +253,30 @@ mod tests {
     #[test]
     fn every_authentication_result_is_kept_topmost_first() {
         let block = b"From: a@bank.test\r\nAuthentication-Results: mx.example.net;\r\n dkim=pass header.d=bank.test\r\nSubject: x\r\nAuthentication-Results: other.test; dmarc=pass\r\n\r\n";
-        let r = to_row(Fetched { uid: 1, flags: vec![], size: 1, has_attachments: false, invite: false, internal_date: None, header_block: block });
-        assert_eq!(r.auth_results, vec!["mx.example.net; dkim=pass header.d=bank.test".to_string(), "other.test; dmarc=pass".to_string()]);
+        let r = to_row(Fetched {
+            uid: 1,
+            flags: vec![],
+            size: 1,
+            has_attachments: false,
+            invite: false,
+            internal_date: None,
+            header_block: block,
+        });
+        assert_eq!(
+            r.auth_results,
+            vec!["mx.example.net; dkim=pass header.d=bank.test".to_string(), "other.test; dmarc=pass".to_string()]
+        );
         assert_eq!(r.from_count, 1);
         let two = b"From: a@bank.test, b@else.test\r\n\r\n";
-        let r = to_row(Fetched { uid: 2, flags: vec![], size: 1, has_attachments: false, invite: false, internal_date: None, header_block: two });
+        let r = to_row(Fetched {
+            uid: 2,
+            flags: vec![],
+            size: 1,
+            has_attachments: false,
+            invite: false,
+            internal_date: None,
+            header_block: two,
+        });
         assert!(r.auth_results.is_empty());
         assert_eq!(r.from_count, 2);
     }
@@ -256,17 +284,39 @@ mod tests {
     #[test]
     fn headers_decoded_ids_as_sent() {
         let block = b"Date: Thu, 10 Dec 2026 09:30:00 +0000\r\nSubject: =?utf-8?q?R=C3=A4kning?= nr 5\r\nFrom: =?utf-8?q?=C3=85sa?= <asa@example.test>\r\nTo: a@example.test, Bo <bo@example.test>\r\nMessage-ID: <m1@example.test>\r\nReferences: <r1@x>\r\n <r2@x>\r\n\r\n";
-        let r = to_row(Fetched { uid: 7, flags: vec!["\\Seen".into()], size: 99, has_attachments: false, invite: false, internal_date: None, header_block: block });
+        let r = to_row(Fetched {
+            uid: 7,
+            flags: vec!["\\Seen".into()],
+            size: 99,
+            has_attachments: false,
+            invite: false,
+            internal_date: None,
+            header_block: block,
+        });
         assert_eq!(r.subject, "Räkning nr 5");
         assert_eq!((r.from_name.as_str(), r.from_addr.as_str()), ("Åsa", "asa@example.test"));
-        assert_eq!(r.to, vec![Addr { name: "".into(), address: "a@example.test".into() }, Addr { name: "Bo".into(), address: "bo@example.test".into() }]);
+        assert_eq!(
+            r.to,
+            vec![
+                Addr { name: "".into(), address: "a@example.test".into() },
+                Addr { name: "Bo".into(), address: "bo@example.test".into() }
+            ]
+        );
         assert_eq!(r.message_id.as_deref(), Some("<m1@example.test>"));
         assert_eq!(r.refs, vec!["<r1@x>", "<r2@x>"]);
         assert_eq!(r.date, 1_796_895_000_000);
         assert_eq!(r.search_text, "räkning nr 5 åsa asa@example.test a@example.test bo bo@example.test");
         assert_eq!(r.category, Category::People);
         let block = b"From: Shop <news@shop.test>\r\nList-Unsubscribe: <https://shop.test/u>\r\n\r\n";
-        let r = to_row(Fetched { uid: 8, flags: vec![], size: 1, has_attachments: false, invite: false, internal_date: Some(0), header_block: block });
+        let r = to_row(Fetched {
+            uid: 8,
+            flags: vec![],
+            size: 1,
+            has_attachments: false,
+            invite: false,
+            internal_date: Some(0),
+            header_block: block,
+        });
         assert_eq!(r.category, Category::Newsletter);
     }
 }

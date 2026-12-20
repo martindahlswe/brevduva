@@ -3,13 +3,17 @@
 
 use base64::Engine;
 use base64::alphabet::Alphabet;
-use base64::engine::{GeneralPurpose, GeneralPurposeConfig, DecodePaddingMode};
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
 fn engine() -> GeneralPurpose {
-    let alphabet = Alphabet::new("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,").expect("a valid alphabet");
+    let alphabet =
+        Alphabet::new("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,").expect("a valid alphabet");
     GeneralPurpose::new(
         &alphabet,
-        GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(DecodePaddingMode::Indifferent).with_decode_allow_trailing_bits(true),
+        GeneralPurposeConfig::new()
+            .with_encode_padding(false)
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
     )
 }
 
@@ -134,7 +138,13 @@ mod tests {
 
     #[test]
     fn folder_names_both_ways() {
-        for (raw, name) in [("INBOX", "INBOX"), ("Skr&AOQ-p", "Skräp"), ("Tom &- Jerry", "Tom & Jerry"), ("&ZeVnLIqe-", "日本語"), ("Sent", "Sent")] {
+        for (raw, name) in [
+            ("INBOX", "INBOX"),
+            ("Skr&AOQ-p", "Skräp"),
+            ("Tom &- Jerry", "Tom & Jerry"),
+            ("&ZeVnLIqe-", "日本語"),
+            ("Sent", "Sent"),
+        ] {
             assert_eq!(decode(raw), name);
             assert_eq!(encode(name), raw);
             assert_eq!(display(name), name);
@@ -175,7 +185,23 @@ mod tests {
     /// encode(decode(x)) == x for many made-up names: every pairing of a set of tricky pieces.
     #[test]
     fn every_name_goes_back_unchanged() {
-        let pieces = ["a", "&", "-", "&-", "&AOQ-", "&AGE-", "&2D3eAA-", "&2D0-", "&ZeVnLIqe-", "ä", "/", "&x", "\u{E000}", "&A", " "];
+        let pieces = [
+            "a",
+            "&",
+            "-",
+            "&-",
+            "&AOQ-",
+            "&AGE-",
+            "&2D3eAA-",
+            "&2D0-",
+            "&ZeVnLIqe-",
+            "ä",
+            "/",
+            "&x",
+            "\u{E000}",
+            "&A",
+            " ",
+        ];
         for a in pieces {
             for b in pieces {
                 for c in pieces {

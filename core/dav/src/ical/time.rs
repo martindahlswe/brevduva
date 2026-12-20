@@ -30,8 +30,10 @@ pub fn days_in_month(m: i64, y: i64) -> i64 {
     D[m as usize] + if m == 2 && is_leap_year(y) { 1 } else { 0 }
 }
 
-pub const DAYS_IN_YEAR_PASSED_MONTH: [[i64; 13]; 2] =
-    [[0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365], [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366]];
+pub const DAYS_IN_YEAR_PASSED_MONTH: [[i64; 13]; 2] = [
+    [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365],
+    [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366],
+];
 
 fn leap_index(y: i64) -> usize {
     if is_leap_year(y) { 1 } else { 0 }
@@ -209,7 +211,16 @@ impl Time {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn new(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, is_date: bool, zone: Zone) -> Time {
+    pub fn new(
+        year: i64,
+        month: i64,
+        day: i64,
+        hour: i64,
+        minute: i64,
+        second: i64,
+        is_date: bool,
+        zone: Zone,
+    ) -> Time {
         let mut t = Time { t: Raw { year, month, day, hour, minute, second, is_date }, pending: true, zone };
         if is_date {
             t.t.hour = 0;
@@ -225,7 +236,11 @@ impl Time {
 
     /// `2024-01-02` → a date.
     pub fn from_date_string(v: &str) -> R<Time> {
-        Ok(Time::date(strict_int(&js_slice(v, 0, 4))?, strict_int(&js_slice(v, 5, 7))?, strict_int(&js_slice(v, 8, 10))?))
+        Ok(Time::date(
+            strict_int(&js_slice(v, 0, 4))?,
+            strict_int(&js_slice(v, 5, 7))?,
+            strict_int(&js_slice(v, 8, 10))?,
+        ))
     }
 
     /// Time.fromString without a property (UNTIL): a `Z` makes it UTC, otherwise it is floating.
@@ -559,7 +574,14 @@ impl Time {
     pub fn to_ms(&mut self) -> i64 {
         if matches!(self.zone, Zone::Floating) {
             let t = self.fields();
-            local_ms(t.year, t.month, t.day, if t.is_date { 0 } else { t.hour }, if t.is_date { 0 } else { t.minute }, if t.is_date { 0 } else { t.second })
+            local_ms(
+                t.year,
+                t.month,
+                t.day,
+                if t.is_date { 0 } else { t.hour },
+                if t.is_date { 0 } else { t.minute },
+                if t.is_date { 0 } else { t.second },
+            )
         } else {
             self.unix() * 1000
         }
@@ -577,12 +599,20 @@ pub fn local_ms(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
         LocalResult::Single(t) => t.timestamp_millis(),
         LocalResult::Ambiguous(a, b) => {
             // chrono counts the very end of a repeated hour as repeated too: keep the times that are that wall time
-            let real = |t: chrono::DateTime<Local>| Local.timestamp_millis_opt(t.timestamp_millis()).single().is_some_and(|x| x.naive_local() == ndt);
-            [a, b].into_iter().filter(|t| real(*t)).map(|t| t.timestamp_millis()).min().unwrap_or(a.timestamp_millis().min(b.timestamp_millis()))
+            let real = |t: chrono::DateTime<Local>| {
+                Local.timestamp_millis_opt(t.timestamp_millis()).single().is_some_and(|x| x.naive_local() == ndt)
+            };
+            [a, b]
+                .into_iter()
+                .filter(|t| real(*t))
+                .map(|t| t.timestamp_millis())
+                .min()
+                .unwrap_or(a.timestamp_millis().min(b.timestamp_millis()))
         }
         LocalResult::None => {
             let before = ndt - chrono::Duration::hours(24);
-            let off = Local.from_local_datetime(&before).earliest().map(|t| t.offset().local_minus_utc() as i64).unwrap_or(0);
+            let off =
+                Local.from_local_datetime(&before).earliest().map(|t| t.offset().local_minus_utc() as i64).unwrap_or(0);
             ndt.and_utc().timestamp_millis() - off * 1000
         }
     }
@@ -638,8 +668,12 @@ impl Duration {
 
     pub fn to_seconds(&self) -> i64 {
         // saturating: a duration is at most limits::MAX_DURATION_SECS when read, but one made in code could be anything
-        let s = self.seconds.saturating_add(self.minutes.saturating_mul(60)).saturating_add(self.hours.saturating_mul(3600))
-            .saturating_add(self.days.saturating_mul(86400)).saturating_add(self.weeks.saturating_mul(7 * 86400));
+        let s = self
+            .seconds
+            .saturating_add(self.minutes.saturating_mul(60))
+            .saturating_add(self.hours.saturating_mul(3600))
+            .saturating_add(self.days.saturating_mul(86400))
+            .saturating_add(self.weeks.saturating_mul(7 * 86400));
         if self.neg { -s } else { s }
     }
 
@@ -667,14 +701,17 @@ impl Duration {
             if number.is_empty() {
                 return err(format!("invalid duration value: Missing number before \"{}\"", letter as char));
             }
-            *field = super::parse_int(number).map_or_else(|| err(format!("invalid duration value: Invalid number \"{number}\"")), Ok)?;
+            *field = super::parse_int(number)
+                .map_or_else(|| err(format!("invalid duration value: Invalid number \"{number}\"")), Ok)?;
             chunks += 1;
         }
         if chunks < 2 {
             return err(format!("invalid duration value: Not enough duration components in \"{v}\""));
         }
         // P99999999999999999D is read, but a time that far off takes for ever to put right and its seconds don't fit
-        if [d.seconds, d.minutes, d.hours, d.days, d.weeks].iter().any(|n| n.unsigned_abs() > super::limits::MAX_DURATION_SECS as u64)
+        if [d.seconds, d.minutes, d.hours, d.days, d.weeks]
+            .iter()
+            .any(|n| n.unsigned_abs() > super::limits::MAX_DURATION_SECS as u64)
             || (Duration { neg: false, ..d }).to_seconds() > super::limits::MAX_DURATION_SECS
         {
             return err(format!("invalid duration value: longer than 100 years \"{v}\""));
@@ -757,7 +794,11 @@ impl Tz {
                 expand_component(c, end, &mut changes);
             }
             if changes.len() >= super::limits::MAX_TZ_CHANGES {
-                eprintln!("brevduva: time zone {} has more than {} offset changes; only those are used", self.tzid, super::limits::MAX_TZ_CHANGES);
+                eprintln!(
+                    "brevduva: time zone {} has more than {} offset changes; only those are used",
+                    self.tzid,
+                    super::limits::MAX_TZ_CHANGES
+                );
             }
             changes.sort_by(|a, b| cmp_change(&a.r, &b.r).cmp(&0));
             self.expanded_until.set(end);
@@ -835,9 +876,14 @@ impl Tz {
 
 /// The changes of one STANDARD or DAYLIGHT part up to `year` (what can't be read is left out).
 fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
-    let (Some(start), Some(to), Some(from)) = (c.first("dtstart"), c.first("tzoffsetto"), c.first("tzoffsetfrom")) else { return };
+    let (Some(start), Some(to), Some(from)) = (c.first("dtstart"), c.first("tzoffsetto"), c.first("tzoffsetfrom"))
+    else {
+        return;
+    };
     let none = super::Zones { root_is_calendar: false, vtimezones: Vec::new(), cache: RefCell::default() };
-    let (Ok(mut dtstart), Ok(to), Ok(from)) = (start.time(&none, &c.name), to.utc_offset(), from.utc_offset()) else { return };
+    let (Ok(mut dtstart), Ok(to), Ok(from)) = (start.time(&none, &c.name), to.utc_offset(), from.utc_offset()) else {
+        return;
+    };
     let base = |r: Raw| Change { r, utc_offset: to, prev_utc_offset: from, is_daylight: c.name == "daylight" };
     if !c.has("rrule") && !c.has("rdate") {
         let s = dtstart.fields();
@@ -853,7 +899,8 @@ fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
         let Ok(mut t) = p.time(&none, &c.name) else { continue };
         let f = t.fields();
         let s = dtstart.fields();
-        let mut ch = base(Raw { year: f.year, month: f.month, day: f.day, hour: 0, minute: 0, second: 0, is_date: false });
+        let mut ch =
+            base(Raw { year: f.year, month: f.month, day: f.day, hour: 0, minute: 0, second: 0, is_date: false });
         if f.is_date {
             ch.r.hour = s.hour;
             ch.r.minute = s.minute;
@@ -932,7 +979,8 @@ mod tests {
             ((seed >> 33) % n as u64) as i64
         };
         for _ in 0..3000 {
-            let start = Raw { year: 1000 + rnd(1600), month: 1 + rnd(12), day: 1 + rnd(28), is_date: true, ..Raw::default() };
+            let start =
+                Raw { year: 1000 + rnd(1600), month: 1 + rnd(12), day: 1 + rnd(28), is_date: true, ..Raw::default() };
             let days = rnd(2_000_000) - 1_000_000;
             let (mut a, mut b) = (start, start);
             adjust(&mut a, days, 0, 0, 0);
@@ -944,7 +992,13 @@ mod tests {
     #[test]
     fn huge_durations_are_refused_and_huge_day_counts_take_no_time() {
         // DURATION:P99999999999999999D made putting a time right take about 3e15 rounds
-        for v in ["P99999999999999999D", "PT99999999999999999H", "P99999999999999999W", "-PT99999999999999999S", "P36600DT99999999H"] {
+        for v in [
+            "P99999999999999999D",
+            "PT99999999999999999H",
+            "P99999999999999999W",
+            "-PT99999999999999999S",
+            "P36600DT99999999H",
+        ] {
             assert!(Duration::from_string(v).is_err(), "{v}");
         }
         assert_eq!(Duration::from_string("P100W").unwrap().to_seconds(), 100 * 7 * 86400);
@@ -1024,10 +1078,18 @@ mod tests {
         assert_eq!(gap.convert_to_zone(&Zone::Utc).to_string(), "2026-03-29T01:30:00Z");
         assert_eq!(gap.convert_to_zone(&Zone::Utc).convert_to_zone(&z).to_string(), "2026-03-29T03:30:00");
         // the hours around it are as before
-        assert_eq!(Time::new(2026, 3, 29, 1, 59, 0, false, z.clone()).convert_to_zone(&Zone::Utc).to_string(), "2026-03-29T00:59:00Z");
-        assert_eq!(Time::new(2026, 3, 29, 3, 0, 0, false, z.clone()).convert_to_zone(&Zone::Utc).to_string(), "2026-03-29T01:00:00Z");
+        assert_eq!(
+            Time::new(2026, 3, 29, 1, 59, 0, false, z.clone()).convert_to_zone(&Zone::Utc).to_string(),
+            "2026-03-29T00:59:00Z"
+        );
+        assert_eq!(
+            Time::new(2026, 3, 29, 3, 0, 0, false, z.clone()).convert_to_zone(&Zone::Utc).to_string(),
+            "2026-03-29T01:00:00Z"
+        );
         // a daily series at 02:30
-        let src = format!("BEGIN:VCALENDAR\r\n{STOCKHOLM}BEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=Europe/Stockholm:20260328T023000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR");
+        let src = format!(
+            "BEGIN:VCALENDAR\r\n{STOCKHOLM}BEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=Europe/Stockholm:20260328T023000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        );
         let root = super::super::parse(&src).unwrap();
         let zones = super::super::Zones::of(&root);
         let ev = &root.comps[1];
@@ -1035,7 +1097,8 @@ mod tests {
         // the same for calendars on a Nextcloud connection: its server moves such a time forward too
         for rules in [super::super::Rules::Standard, super::super::Rules::NextcloudServer] {
             let mut x = super::super::RecurExpansion::with_rules(ev, &zones, &start, rules).unwrap();
-            let utc: Vec<String> = std::iter::from_fn(|| x.next().unwrap()).map(|t| t.convert_to_zone(&Zone::Utc).to_string()).collect();
+            let utc: Vec<String> =
+                std::iter::from_fn(|| x.next().unwrap()).map(|t| t.convert_to_zone(&Zone::Utc).to_string()).collect();
             assert_eq!(utc, ["2026-03-28T01:30:00Z", "2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"], "{rules:?}");
         }
     }

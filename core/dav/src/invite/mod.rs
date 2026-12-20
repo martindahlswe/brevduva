@@ -29,7 +29,11 @@ pub(crate) fn js_iso(ms: i64) -> Option<String> {
     let d = chrono::DateTime::from_timestamp_millis(ms)?;
     use chrono::Datelike;
     let y = d.year();
-    let year = if (0..=9999).contains(&y) { format!("{y:04}") } else { format!("{}{:06}", if y < 0 { "-" } else { "+" }, y.abs()) };
+    let year = if (0..=9999).contains(&y) {
+        format!("{y:04}")
+    } else {
+        format!("{}{:06}", if y < 0 { "-" } else { "+" }, y.abs())
+    };
     Some(format!("{year}{}", d.format("-%m-%dT%H:%M:%S%.3fZ")))
 }
 
@@ -73,8 +77,13 @@ mod tests {
         let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let now = all["now"].as_i64().unwrap();
         let stamp = js_iso_stamp(now).unwrap();
-        let ours_prodid = |v: &Value| json!(v.as_str().map(|s| s.replace("-//NCMail//", "-//Brevduva//")).unwrap_or_default());
-        let addr = |v: &Value| v.get("email").and_then(Value::as_str).map(|e| Addr { email: e.into(), name: v["name"].as_str().unwrap_or_default().into() });
+        let ours_prodid =
+            |v: &Value| json!(v.as_str().map(|s| s.replace("-//NCMail//", "-//Brevduva//")).unwrap_or_default());
+        let addr = |v: &Value| {
+            v.get("email")
+                .and_then(Value::as_str)
+                .map(|e| Addr { email: e.into(), name: v["name"].as_str().unwrap_or_default().into() })
+        };
         let mut different = 0;
         let mut report = |what: &str, i: usize, input: &str, theirs: &Value, ours: &Value| {
             if theirs != ours {
@@ -88,7 +97,10 @@ mod tests {
         for (i, c) in all["ics"].as_array().unwrap().iter().enumerate() {
             let text = c["text"].as_str().unwrap();
             report("parse", i, text, &c["parsed"], &serde_json::to_value(ics::parse_ics(text)).unwrap());
-            let keep = c["keep"].as_object().map(|k| ics::Keep { partstat: k.get("partstat").and_then(Value::as_str).map(str::to_string), status: k.get("status").and_then(Value::as_str).map(str::to_string) });
+            let keep = c["keep"].as_object().map(|k| ics::Keep {
+                partstat: k.get("partstat").and_then(Value::as_str).map(str::to_string),
+                status: k.get("status").and_then(Value::as_str).map(str::to_string),
+            });
             let o = ics::to_calendar_object_at(text, &mine, c["cancel"].as_bool().unwrap(), keep.as_ref(), &stamp);
             report("object", i, text, &c["object"], &json!(o));
             let (k, seq) = ics::my_answer(text, &mine);

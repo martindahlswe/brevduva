@@ -38,7 +38,11 @@ async fn run() -> Result<(), String> {
     if token.as_ref().is_some_and(|t| t.len() < 32) {
         return Err("BREVDUVA_TOKEN must be at least 32 characters".into());
     }
-    let port: u16 = std::env::var("BREVDUVA_PORT").ok().map(|p| p.parse().map_err(|_| "BREVDUVA_PORT is not a port")).transpose()?.unwrap_or(0);
+    let port: u16 = std::env::var("BREVDUVA_PORT")
+        .ok()
+        .map(|p| p.parse().map_err(|_| "BREVDUVA_PORT is not a port"))
+        .transpose()?
+        .unwrap_or(0);
     let core = brevduva_core::Core::open(std::path::Path::new(&data), key).await.map_err(|e| e.to_string())?;
     #[cfg(feature = "bench")]
     if let Some(n) = std::env::var("BREVDUVA_BENCH_SEED").ok().and_then(|v| v.parse::<u32>().ok()) {

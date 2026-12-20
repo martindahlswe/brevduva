@@ -25,13 +25,47 @@ const KEEP_FOR_DAYS: i64 = 90;
 
 /// What Chromium (Electron 45) keeps in the profile.
 const CHROMIUM: &[&str] = &[
-    "Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GPUPersistentCache",
-    "GraphiteDawnCache", "ShaderCache", "Shared Dictionary", "SharedStorage", "blob_storage", "Session Storage",
-    "Local Storage", "IndexedDB", "Service Worker", "WebStorage", "databases", "shared_proto_db", "VideoDecodeStats",
-    "Network", "Cookies", "Cookies-journal", "DIPS", "DIPS-wal", "DIPS-shm", "DIPS-journal", "Network Persistent State",
-    "TransportSecurity", "Trust Tokens", "Trust Tokens-journal", "Extension State", "Preferences", "Dictionaries",
-    "Crashpad", "declarative_performance_observer.db", "declarative_performance_observer.db-journal", "SingletonCookie",
-    "SingletonSocket", "SingletonLock", "lockfile",
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GPUPersistentCache",
+    "GraphiteDawnCache",
+    "ShaderCache",
+    "Shared Dictionary",
+    "SharedStorage",
+    "blob_storage",
+    "Session Storage",
+    "Local Storage",
+    "IndexedDB",
+    "Service Worker",
+    "WebStorage",
+    "databases",
+    "shared_proto_db",
+    "VideoDecodeStats",
+    "Network",
+    "Cookies",
+    "Cookies-journal",
+    "DIPS",
+    "DIPS-wal",
+    "DIPS-shm",
+    "DIPS-journal",
+    "Network Persistent State",
+    "TransportSecurity",
+    "Trust Tokens",
+    "Trust Tokens-journal",
+    "Extension State",
+    "Preferences",
+    "Dictionaries",
+    "Crashpad",
+    "declarative_performance_observer.db",
+    "declarative_performance_observer.db-journal",
+    "SingletonCookie",
+    "SingletonSocket",
+    "SingletonLock",
+    "lockfile",
 ];
 /// The starts counted so far, then "done".
 const MARK: &str = "tauri-starts";
@@ -55,7 +89,10 @@ pub fn after_clean_start(data: &Path) {
     }
     let removed = remove(data);
     let _ = std::fs::write(&mark, "done");
-    eprintln!("[shell] removed what Electron left in the data folder: {}", if removed.is_empty() { "nothing".into() } else { removed.join(", ") });
+    eprintln!(
+        "[shell] removed what Electron left in the data folder: {}",
+        if removed.is_empty() { "nothing".into() } else { removed.join(", ") }
+    );
 }
 
 fn remove(data: &Path) -> Vec<String> {
@@ -81,7 +118,11 @@ fn electron_running(data: &Path) -> bool {
         let Ok(target) = std::fs::read_link(data.join("SingletonLock")) else { return false };
         let target = target.to_string_lossy().into_owned();
         let Some(pid) = target.rsplit('-').next().and_then(|p| p.parse::<u32>().ok()) else { return false };
-        std::process::Command::new("kill").args(["-0", &pid.to_string()]).output().map(|o| o.status.success()).unwrap_or(true)
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(true)
     }
     #[cfg(windows)]
     {
@@ -97,7 +138,14 @@ pub fn remove_kept_database(data: &Path, now_ms: i64) -> Result<Vec<PathBuf>, St
         Ok(entries) => entries
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter(|e| e.file_name().to_str().is_some_and(|n| n == KEPT || n.strip_prefix(KEPT).and_then(|r| r.strip_prefix('-')).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))))
+            .filter(|e| {
+                e.file_name().to_str().is_some_and(|n| {
+                    n == KEPT
+                        || n.strip_prefix(KEPT)
+                            .and_then(|r| r.strip_prefix('-'))
+                            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                })
+            })
             .map(|e| e.path())
             .collect(),
         Err(_) => return Ok(Vec::new()),
@@ -130,7 +178,15 @@ mod tests {
         for d in ["Cache/x", "Local Storage/leveldb", "postgres", "uploads", "logs", "Something Else"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        for f in ["config.json", "secret-key.enc", "secret-key.check", "trusted-certs.pem", "Cookies", "Preferences", "Local State"] {
+        for f in [
+            "config.json",
+            "secret-key.enc",
+            "secret-key.check",
+            "trusted-certs.pem",
+            "Cookies",
+            "Preferences",
+            "Local State",
+        ] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         #[cfg(unix)]
@@ -145,7 +201,16 @@ mod tests {
         #[cfg(unix)]
         assert!(std::fs::symlink_metadata(dir.join("SingletonLock")).is_err(), "a stale lock is gone");
         // Local State stays on every system, with or without the app's own key entry (secret-key.check)
-        for kept in ["postgres", "uploads", "logs", "Something Else", "config.json", "secret-key.enc", "trusted-certs.pem", "Local State"] {
+        for kept in [
+            "postgres",
+            "uploads",
+            "logs",
+            "Something Else",
+            "config.json",
+            "secret-key.enc",
+            "trusted-certs.pem",
+            "Local State",
+        ] {
             assert!(dir.join(kept).exists(), "{kept} stays");
         }
         assert_eq!(std::fs::read_to_string(dir.join(MARK)).unwrap(), "done");

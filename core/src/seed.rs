@@ -11,15 +11,42 @@ use crate::store::rusqlite::{OptionalExtension, params};
 use crate::{Core, Error};
 
 const NAMES: [&str; 18] = [
-    "Anna Svensson", "Erik Lindqvist", "Maria Johansson", "Lars Nilsson", "Sofia Berg", "Oskar Holm", "Elin Ek",
-    "Johan Sandberg", "Karin Lund", "Nils Wikström", "GitHub", "Nextcloud", "The Weekly Digest", "Calendar", "Jira",
-    "Linnea Ahlberg", "Pelle Svanslös", "Ingrid Dahl",
+    "Anna Svensson",
+    "Erik Lindqvist",
+    "Maria Johansson",
+    "Lars Nilsson",
+    "Sofia Berg",
+    "Oskar Holm",
+    "Elin Ek",
+    "Johan Sandberg",
+    "Karin Lund",
+    "Nils Wikström",
+    "GitHub",
+    "Nextcloud",
+    "The Weekly Digest",
+    "Calendar",
+    "Jira",
+    "Linnea Ahlberg",
+    "Pelle Svanslös",
+    "Ingrid Dahl",
 ];
 const SUBJECTS: [&str; 16] = [
-    "Lunch on Friday?", "Re: Quarterly report", "Invoice #%s", "Your pull request #%s was merged",
-    "Meeting notes from Tuesday", "Re: Re: Holiday plans", "Build failed on main (%s)", "Welcome to the team!",
-    "Weekly digest: 12 new posts", "Updated: Design review", "Fwd: Contract draft v%s", "Question about the API",
-    "Your order has shipped", "Re: Slides for the conference", "Reminder: dentist at 14:00", "Photos from the weekend",
+    "Lunch on Friday?",
+    "Re: Quarterly report",
+    "Invoice #%s",
+    "Your pull request #%s was merged",
+    "Meeting notes from Tuesday",
+    "Re: Re: Holiday plans",
+    "Build failed on main (%s)",
+    "Welcome to the team!",
+    "Weekly digest: 12 new posts",
+    "Updated: Design review",
+    "Fwd: Contract draft v%s",
+    "Question about the API",
+    "Your order has shipped",
+    "Re: Slides for the conference",
+    "Reminder: dentist at 14:00",
+    "Photos from the weekend",
 ];
 /// The newsletter's subject: checks/heavy-screens.js looks for "400 stories".
 pub const NEWSLETTER: &str = "The Weekly Digest: 400 stories this week";
@@ -144,7 +171,11 @@ impl Core {
                        last_synced_at = ?5, status_checked_at = ?5 where id = ?1",
                     params![fid, count as i64 + 1, unseen_count, uidnext, now],
                 )?;
-                c.query_row("select id from messages where folder_id = ?1 and uid = ?2", params![fid, count as i64 + 1], |r| r.get(0))
+                c.query_row(
+                    "select id from messages where folder_id = ?1 and uid = ?2",
+                    params![fid, count as i64 + 1],
+                    |r| r.get(0),
+                )
             })
             .await?;
         let body = crate::blocking(move || crate::mail::body::parse(&raw)).await?;
@@ -173,13 +204,19 @@ mod tests {
         .unwrap();
         assert!(core.bench_seed(6_000).await.unwrap().starts_with("filled the Inbox with 6000 messages"));
         assert_eq!(core.bench_seed(6_000).await.unwrap(), "the Inbox has 6001 messages already");
-        let page = core.messages("1", crate::messages::ListQuery { limit: Some("50".into()), ..Default::default() }).await.unwrap();
+        let page = core
+            .messages("1", crate::messages::ListQuery { limit: Some("50".into()), ..Default::default() })
+            .await
+            .unwrap();
         assert_eq!(page.items.len(), 50);
         let top = serde_json::to_value(&page.items[0]).unwrap();
         assert_eq!(top["subject"], NEWSLETTER);
         let view = serde_json::to_string(&core.message(top["id"].as_str().unwrap()).await.unwrap()).unwrap();
         assert!(view.contains("Story 400: what changed"), "the reader has the newsletter's body without a server");
-        let (total, unseen): (i64, i64) = core.read(|c| c.query_row("select total, unseen from folders where id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))).await.unwrap();
+        let (total, unseen): (i64, i64) = core
+            .read(|c| c.query_row("select total, unseen from folders where id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .await
+            .unwrap();
         assert_eq!((total, unseen), (6_001, 241));
     }
 
@@ -187,7 +224,11 @@ mod tests {
     fn rows_vary_as_the_old_seed() {
         let now = 1_800_000_000_000;
         let rows: Vec<Row> = (1..=1000).map(|g| row(g, 1000, now)).collect();
-        assert_eq!(rows.iter().filter(|r| !r.flags.iter().any(|f| f == "\\Seen")).count(), 40 + 10 - 1, "4% unread, and every 97th");
+        assert_eq!(
+            rows.iter().filter(|r| !r.flags.iter().any(|f| f == "\\Seen")).count(),
+            40 + 10 - 1,
+            "4% unread, and every 97th"
+        );
         assert_eq!(rows.iter().filter(|r| r.has_attachments).count(), 100);
         assert_eq!(rows[999].date, now);
         assert!(rows[0].date < now - 3 * 365 * 86_400_000 + 86_400_000 * 2);

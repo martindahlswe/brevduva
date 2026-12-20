@@ -35,7 +35,11 @@ pub fn is_swedish(code: &str) -> bool {
 
 /// The text in the language now: the English as written, or its Swedish (the English when there is none).
 pub fn tr(en: &'static str) -> &'static str {
-    if swedish() { sv(en).unwrap_or(en) } else { en }
+    if swedish() {
+        sv(en).unwrap_or(en)
+    } else {
+        en
+    }
 }
 
 /// As `tr`, with `{0}`, `{1}`… filled in.
@@ -50,7 +54,10 @@ fn fill(s: &str, args: &[&str]) -> String {
     while let Some(at) = rest.find('{') {
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
-        let arg = after.find('}').and_then(|end| Some((after[..end].parse::<usize>().ok()?, end))).and_then(|(i, end)| Some((*args.get(i)?, end)));
+        let arg = after
+            .find('}')
+            .and_then(|end| Some((after[..end].parse::<usize>().ok()?, end)))
+            .and_then(|(i, end)| Some((*args.get(i)?, end)));
         match arg {
             Some((a, end)) => {
                 out.push_str(a);
@@ -261,7 +268,13 @@ mod tests {
 
     #[test]
     fn every_word_has_the_same_places_to_fill_in() {
-        let en = ["In {0} min · {1}", "{0} in {1} min", "Brevduva could not save {0}: {1}", "{0} — {1} unread", "Download Brevduva {0}…"];
+        let en = [
+            "In {0} min · {1}",
+            "{0} in {1} min",
+            "Brevduva could not save {0}: {1}",
+            "{0} — {1} unread",
+            "Download Brevduva {0}…",
+        ];
         for e in en {
             let s = sv(e).unwrap();
             for i in 0..2 {
@@ -295,8 +308,14 @@ mod tests {
         assert_eq!(reminder_line("in 10 min · 13:00–14:00 · Room 4"), "om 10 min · 13:00–14:00 · Room 4");
         assert_eq!(reminder_line("tomorrow · all day"), "imorgon · heldag");
         assert_eq!(reminder_line("started 5 min ago · 13:00–14:00"), "började för 5 min sedan · 13:00–14:00");
-        assert_eq!(reminder_line("started yesterday · 13:00 – Wed 9 Dec 10:00"), "började igår · 13:00 – ons 9 dec 10:00");
-        assert_eq!(reminder_line("started Mon 7 Dec · all day · May Street 3"), "började mån 7 dec · heldag · May Street 3");
+        assert_eq!(
+            reminder_line("started yesterday · 13:00 – Wed 9 Dec 10:00"),
+            "började igår · 13:00 – ons 9 dec 10:00"
+        );
+        assert_eq!(
+            reminder_line("started Mon 7 Dec · all day · May Street 3"),
+            "började mån 7 dec · heldag · May Street 3"
+        );
         ON_THIS_THREAD.with(|c| c.set(None));
     }
 }

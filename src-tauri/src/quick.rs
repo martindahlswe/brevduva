@@ -169,7 +169,12 @@ fn apply(app: &AppHandle, keys: Option<String>) -> Option<String> {
         }
         Err(e) => {
             log(&format!("the system did not take the New Message shortcut {keys}: {e}"));
-            st.error = Some(crate::lang::tr("The system did not accept this shortcut. Another app may be using it: choose another.").into());
+            st.error = Some(
+                crate::lang::tr(
+                    "The system did not accept this shortcut. Another app may be using it: choose another.",
+                )
+                .into(),
+            );
         }
     }
     st.error.clone()
@@ -211,15 +216,24 @@ mod tests {
         use serde_json::json;
         assert_eq!(wanted(None).as_deref(), Some(DEFAULT));
         assert_eq!(wanted(Some(&json!({}))).as_deref(), Some(DEFAULT));
-        assert_eq!(wanted(Some(&json!({ "enabled": true, "shortcut": "Ctrl+Alt+KeyM" }))).as_deref(), Some("Ctrl+Alt+KeyM"));
+        assert_eq!(
+            wanted(Some(&json!({ "enabled": true, "shortcut": "Ctrl+Alt+KeyM" }))).as_deref(),
+            Some("Ctrl+Alt+KeyM")
+        );
         assert_eq!(wanted(Some(&json!({ "enabled": false, "shortcut": "Ctrl+Alt+KeyM" }))), None);
         assert_eq!(wanted(Some(&json!({ "enabled": "no" }))).as_deref(), Some(DEFAULT));
     }
 
     #[test]
     fn the_cores_shortcuts_as_the_plugin_reads_them() {
-        assert_eq!(shortcut("Ctrl+Alt+KeyN").unwrap(), Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyN));
-        assert_eq!(shortcut("Alt+Shift+Super+Digit1").unwrap(), Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT | Modifiers::SUPER), Code::Digit1));
+        assert_eq!(
+            shortcut("Ctrl+Alt+KeyN").unwrap(),
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyN)
+        );
+        assert_eq!(
+            shortcut("Alt+Shift+Super+Digit1").unwrap(),
+            Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT | Modifiers::SUPER), Code::Digit1)
+        );
         assert_eq!(shortcut("Super+F12").unwrap(), Shortcut::new(Some(Modifiers::SUPER), Code::F12));
         assert_eq!(shortcut("Ctrl+ArrowUp").unwrap(), Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowUp));
         assert_eq!(shortcut("Ctrl+Numpad5").unwrap(), Shortcut::new(Some(Modifiers::CONTROL), Code::Numpad5));
@@ -236,7 +250,8 @@ mod tests {
         keys.extend(('0'..='9').flat_map(|c| [format!("Digit{c}"), format!("Numpad{c}")]));
         keys.extend((1..=24).map(|n| format!("F{n}")));
         for k in keys {
-            let combo = brevduva_core::settings::quick_combination(&format!("Ctrl+{k}")).unwrap_or_else(|| panic!("the core refused {k}"));
+            let combo = brevduva_core::settings::quick_combination(&format!("Ctrl+{k}"))
+                .unwrap_or_else(|| panic!("the core refused {k}"));
             let s = shortcut(&combo).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(s.key.to_string(), k, "{combo}");
         }

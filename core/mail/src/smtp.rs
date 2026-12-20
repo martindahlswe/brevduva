@@ -58,12 +58,19 @@ async fn open(server: &Server) -> Result<lettre::transport::smtp::client::AsyncS
     let hello = ClientId::default();
     // without encryption: the address is looked up here and connected to as such, so the one checked is the one used
     let (dial, plain_ok) = if server.security == Security::None {
-        let found = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((server.host.as_str(), server.port))).await {
-            Ok(Ok(mut a)) => a.next(),
-            Ok(Err(e)) => return Err(SmtpError(crate::connect_error(WHAT, &server.host, server.port, &e), Failure::Offline)),
-            Err(_) => return Err(late()),
+        let found =
+            match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((server.host.as_str(), server.port)))
+                .await
+            {
+                Ok(Ok(mut a)) => a.next(),
+                Ok(Err(e)) => {
+                    return Err(SmtpError(crate::connect_error(WHAT, &server.host, server.port, &e), Failure::Offline));
+                }
+                Err(_) => return Err(late()),
+            };
+        let Some(addr) = found else {
+            return Err(SmtpError(format!("The {WHAT} {} could not be found.", server.host), Failure::Offline));
         };
-        let Some(addr) = found else { return Err(SmtpError(format!("The {WHAT} {} could not be found.", server.host), Failure::Offline)) };
         (addr.ip().to_string(), crate::password_may_go_plain(addr.ip()))
     } else {
         (server.host.clone(), true)
@@ -71,7 +78,13 @@ async fn open(server: &Server) -> Result<lettre::transport::smtp::client::AsyncS
     // TLS (from the start, or after STARTTLS) is made here, with the same checks as the incoming server's
     // ([`tls::config`]: the system's own judgement of the certificate), and the encrypted connection handed to lettre
     let mut conn = match server.security {
-        Security::None => within!(AsyncSmtpConnection::connect_tokio1((dial.as_str(), server.port), Some(CONNECT_TIMEOUT), &hello, None, None))?,
+        Security::None => within!(AsyncSmtpConnection::connect_tokio1(
+            (dial.as_str(), server.port),
+            Some(CONNECT_TIMEOUT),
+            &hello,
+            None,
+            None
+        ))?,
         Security::Tls | Security::Starttls => {
             let stream = match tokio::time::timeout(CONNECT_TIMEOUT, encrypted(server, &hello)).await {
                 Ok(r) => r?,
@@ -104,7 +117,10 @@ async fn open(server: &Server) -> Result<lettre::transport::smtp::client::AsyncS
 /// A TLS connection to `server`: from the first byte (security "TLS"), or after STARTTLS on a plain one. The greeting,
 /// EHLO and STARTTLS are read straight off the socket a byte at a time, so nothing sent before the encryption is read
 /// as if it came after it; the TLS handshake starts on a clean stream.
-async fn encrypted(server: &Server, hello: &lettre::transport::smtp::extension::ClientId) -> Result<Box<dyn AsyncTokioStream>, SmtpError> {
+async fn encrypted(
+    server: &Server,
+    hello: &lettre::transport::smtp::extension::ClientId,
+) -> Result<Box<dyn AsyncTokioStream>, SmtpError> {
     let host = server.host.as_str();
     let io = |e: std::io::Error| SmtpError(crate::connect_error(WHAT, host, server.port, &e), io_failure(&e));
     let mut tcp = TcpStream::connect((host, server.port)).await.map_err(io)?;
@@ -121,9 +137,12 @@ async fn encrypted(server: &Server, hello: &lettre::transport::smtp::extension::
     if code != 250 {
         return Err(refused(code, &said.join(" ")));
     }
-    let offers_starttls = said.iter().skip(1).any(|l| l.split_whitespace().next().is_some_and(|k| k.eq_ignore_ascii_case("STARTTLS")));
+    let offers_starttls =
+        said.iter().skip(1).any(|l| l.split_whitespace().next().is_some_and(|k| k.eq_ignore_ascii_case("STARTTLS")));
     if !offers_starttls {
-        return Err(SmtpError::permanent(format!("The {WHAT} {host} does not offer STARTTLS. Choose TLS (port 465) or check the port under Security.")));
+        return Err(SmtpError::permanent(format!(
+            "The {WHAT} {host} does not offer STARTTLS. Choose TLS (port 465) or check the port under Security."
+        )));
     }
     tcp.write_all(b"STARTTLS\r\n").await.map_err(io)?;
     let (code, said) = bare_reply(&mut tcp).await.map_err(io)?;
@@ -138,11 +157,14 @@ async fn encrypted(server: &Server, hello: &lettre::transport::smtp::extension::
 /// The TLS handshake over `tcp`, checked by [`tls::config`].
 async fn handshake(tcp: TcpStream, host: &str) -> Result<Tls, SmtpError> {
     let config = tls::config().map_err(SmtpError::permanent)?;
-    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| SmtpError::permanent(format!("\"{host}\" is not a server address.")))?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| SmtpError::permanent(format!("\"{host}\" is not a server address.")))?;
     match tokio_rustls::TlsConnector::from(config).connect(name, tcp).await {
         Ok(s) => Ok(Tls(s)),
         // a certificate or protocol refused stays refused; a connection lost on the way may work another time
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(SmtpError::permanent(tls::handshake_error(WHAT, host, &e))),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            Err(SmtpError::permanent(tls::handshake_error(WHAT, host, &e)))
+        }
         Err(e) => Err(SmtpError(tls::handshake_error(WHAT, host, &e), io_failure(&e))),
     }
 }
@@ -265,9 +287,13 @@ pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Res
     use lettre::address::{Address, Envelope};
     use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
     use lettre::transport::smtp::extension::{Extension, MailBodyParameter, MailParameter};
-    let addr = |a: &str| a.parse::<Address>().map_err(|_| SmtpError::permanent(format!("\"{a}\" is not an address the {WHAT} can be given.")));
+    let addr = |a: &str| {
+        a.parse::<Address>()
+            .map_err(|_| SmtpError::permanent(format!("\"{a}\" is not an address the {WHAT} can be given.")))
+    };
     let to: Vec<Address> = to.iter().map(|a| addr(a)).collect::<Result<_, _>>()?;
-    let envelope = Envelope::new(Some(addr(from)?), to).map_err(|e| SmtpError::permanent(format!("The message has no recipients ({e}).")))?;
+    let envelope = Envelope::new(Some(addr(from)?), to)
+        .map_err(|e| SmtpError::permanent(format!("The message has no recipients ({e}).")))?;
     let late = || SmtpError(format!("The {WHAT} {} did not answer in time.", server.host), Failure::Temporary);
     // one step before the message itself: a failure or no answer there can't have delivered anything
     macro_rules! before {
@@ -282,16 +308,23 @@ pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Res
     let mut conn = open(server).await?;
     let r = async {
         let mut options = Vec::new();
-        let non_ascii = envelope.from().is_some_and(|a| !AsRef::<str>::as_ref(a).is_ascii()) || envelope.to().iter().any(|a| !AsRef::<str>::as_ref(a).is_ascii());
+        let non_ascii = envelope.from().is_some_and(|a| !AsRef::<str>::as_ref(a).is_ascii())
+            || envelope.to().iter().any(|a| !AsRef::<str>::as_ref(a).is_ascii());
         if non_ascii {
             if !conn.server_info().supports_feature(Extension::SmtpUtfEight) {
-                return Err(SmtpError::permanent(format!("The {WHAT} {} does not take addresses with letters outside English (SMTPUTF8).", server.host)));
+                return Err(SmtpError::permanent(format!(
+                    "The {WHAT} {} does not take addresses with letters outside English (SMTPUTF8).",
+                    server.host
+                )));
             }
             options.push(MailParameter::SmtpUtfEight);
         }
         if !raw.is_ascii() {
             if !conn.server_info().supports_feature(Extension::EightBitMime) {
-                return Err(SmtpError::permanent(format!("The {WHAT} {} does not take 8-bit messages (8BITMIME).", server.host)));
+                return Err(SmtpError::permanent(format!(
+                    "The {WHAT} {} does not take 8-bit messages (8BITMIME).",
+                    server.host
+                )));
             }
             options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
         }
@@ -302,15 +335,28 @@ pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Res
         // the reply to DATA itself (354, or a refusal) still comes before any of the message
         let go = before!(conn.command(Data))?;
         if go.code().to_string() != "354" {
-            return Err(SmtpError(format!("Could not use the {WHAT} {}: it did not take the message after DATA ({}).", server.host, go.code()), Failure::Temporary));
+            return Err(SmtpError(
+                format!(
+                    "Could not use the {WHAT} {}: it did not take the message after DATA ({}).",
+                    server.host,
+                    go.code()
+                ),
+                Failure::Temporary,
+            ));
         }
         // from here on the server may take the message: only its own answer says it didn't
         match tokio::time::timeout(DATA_TIMEOUT, conn.message(raw)).await {
             Ok(Ok(r)) if r.code().severity == lettre::transport::smtp::response::Severity::PositiveCompletion => Ok(()),
             // any other answer (a 3xx out of place) doesn't say it was taken, nor that it wasn't
-            Ok(Ok(r)) => Err(SmtpError(format!("The {WHAT} {} answered the message unexpectedly ({}). {MAYBE_SENT}", server.host, r.code()), Failure::MaybeSent)),
+            Ok(Ok(r)) => Err(SmtpError(
+                format!("The {WHAT} {} answered the message unexpectedly ({}). {MAYBE_SENT}", server.host, r.code()),
+                Failure::MaybeSent,
+            )),
             Ok(Err(e)) => Err(after_data(failure(server, &e), &e)),
-            Err(_) => Err(SmtpError(format!("The {WHAT} {} did not confirm the message in time. {MAYBE_SENT}", server.host), Failure::MaybeSent)),
+            Err(_) => Err(SmtpError(
+                format!("The {WHAT} {} did not confirm the message in time. {MAYBE_SENT}", server.host),
+                Failure::MaybeSent,
+            )),
         }
     }
     .await;
@@ -360,9 +406,16 @@ fn io_failure(e: &std::io::Error) -> Failure {
     use std::io::ErrorKind::*;
     let text = e.to_string();
     let offline = matches!(e.kind(), NotFound | AddrNotAvailable | NetworkUnreachable | HostUnreachable | NetworkDown)
-        || ["failed to lookup address", "nodename nor servname", "Network is unreachable", "No route to host", "Name or service not known", "Temporary failure in name resolution"]
-            .iter()
-            .any(|p| text.contains(p));
+        || [
+            "failed to lookup address",
+            "nodename nor servname",
+            "Network is unreachable",
+            "No route to host",
+            "Name or service not known",
+            "Temporary failure in name resolution",
+        ]
+        .iter()
+        .any(|p| text.contains(p));
     if offline { Failure::Offline } else { Failure::Temporary }
 }
 
@@ -374,9 +427,18 @@ pub fn refused(code: u16, said: &str) -> SmtpError {
         return SmtpError::permanent("The outgoing mail server did not accept the sign-in. Check the password (or app password) in the account settings, then send it again.".into());
     }
     if (400..500).contains(&code) {
-        return SmtpError(format!("The outgoing mail server is busy or can't take the message right now{server}."), Failure::Temporary);
+        return SmtpError(
+            format!("The outgoing mail server is busy or can't take the message right now{server}."),
+            Failure::Temporary,
+        );
     }
-    if code == 552 || lower.contains("5.3.4") || lower.contains("too large") || lower.contains("too big") || lower.contains("size limit") || (lower.contains("exceeds") && lower.contains("size")) {
+    if code == 552
+        || lower.contains("5.3.4")
+        || lower.contains("too large")
+        || lower.contains("too big")
+        || lower.contains("size limit")
+        || (lower.contains("exceeds") && lower.contains("size"))
+    {
         return SmtpError::permanent(
             "The message is too large for the outgoing mail server. Remove or shrink attachments (or share them as a link), then send it again.".into(),
         );
@@ -385,15 +447,31 @@ pub fn refused(code: u16, said: &str) -> SmtpError {
         .split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == ',' || c == ';' || c == '"' || c == '\'')
         .map(|w| w.trim_end_matches([':', '.']))
         .find(|w| w.contains('@') && !w.starts_with('@') && !w.ends_with('@'));
-    let no_such = ["5.1.1", "5.1.0", "unknown", "no such", "does not exist", "doesn't exist", "not found", "invalid recipient", "user unknown", "mailbox unavailable", "recipient address rejected"]
-        .iter()
-        .any(|p| lower.contains(p));
+    let no_such = [
+        "5.1.1",
+        "5.1.0",
+        "unknown",
+        "no such",
+        "does not exist",
+        "doesn't exist",
+        "not found",
+        "invalid recipient",
+        "user unknown",
+        "mailbox unavailable",
+        "recipient address rejected",
+    ]
+    .iter()
+    .any(|p| lower.contains(p));
     match address {
-        Some(a) if no_such => SmtpError::permanent(format!("The server refused {a}: no such address. Check the address, then send it again.")),
-        Some(a) if matches!(code, 550 | 551 | 553) => SmtpError::permanent(format!("The server refused {a}{server}. Check the address, then send it again.")),
-        None if no_such && matches!(code, 550 | 551 | 553) => {
-            SmtpError::permanent(format!("The server refused a recipient: no such address{server}. Check the addresses, then send it again."))
+        Some(a) if no_such => SmtpError::permanent(format!(
+            "The server refused {a}: no such address. Check the address, then send it again."
+        )),
+        Some(a) if matches!(code, 550 | 551 | 553) => {
+            SmtpError::permanent(format!("The server refused {a}{server}. Check the address, then send it again."))
         }
+        None if no_such && matches!(code, 550 | 551 | 553) => SmtpError::permanent(format!(
+            "The server refused a recipient: no such address{server}. Check the addresses, then send it again."
+        )),
         _ => SmtpError::permanent(format!("The outgoing mail server refused the message{server}.")),
     }
 }
@@ -443,7 +521,10 @@ mod tests {
     #[test]
     fn no_network_waits_for_the_connection() {
         use std::io::{Error, ErrorKind};
-        assert_eq!(io_failure(&Error::other("failed to lookup address information: nodename nor servname provided")), Failure::Offline);
+        assert_eq!(
+            io_failure(&Error::other("failed to lookup address information: nodename nor servname provided")),
+            Failure::Offline
+        );
         assert_eq!(io_failure(&Error::from(ErrorKind::NetworkUnreachable)), Failure::Offline);
         assert_eq!(io_failure(&Error::from(ErrorKind::ConnectionRefused)), Failure::Temporary);
         assert_eq!(io_failure(&Error::from(ErrorKind::ConnectionReset)), Failure::Temporary);
@@ -462,7 +543,10 @@ mod tests {
             w.write_all(b"220 test ESMTP\r\n").await.unwrap();
             let mut in_data = false;
             let mut line = String::new();
-            while { line.clear(); r.read_line(&mut line).await.unwrap_or(0) > 0 } {
+            while {
+                line.clear();
+                r.read_line(&mut line).await.unwrap_or(0) > 0
+            } {
                 if in_data {
                     if line == ".\r\n" {
                         if hang_up_at == "." {
@@ -470,7 +554,9 @@ mod tests {
                         }
                         in_data = false;
                         // "odd": an answer to the message that is neither taken (2xx) nor refused
-                        w.write_all(if hang_up_at == "odd" { b"354 more?\r\n" } else { b"250 queued\r\n" }).await.unwrap();
+                        w.write_all(if hang_up_at == "odd" { b"354 more?\r\n" } else { b"250 queued\r\n" })
+                            .await
+                            .unwrap();
                     }
                     continue;
                 }
@@ -525,7 +611,10 @@ mod tests {
             let mut r = BufReader::new(r);
             w.write_all(b"220-test ESMTP\r\n220 ready\r\n").await.unwrap();
             let mut line = String::new();
-            while { line.clear(); r.read_line(&mut line).await.unwrap_or(0) > 0 } {
+            while {
+                line.clear();
+                r.read_line(&mut line).await.unwrap_or(0) > 0
+            } {
                 match line.trim_end().to_uppercase().split(' ').next().unwrap_or("") {
                     "EHLO" => w.write_all(ehlo).await.unwrap(),
                     "STARTTLS" => {
@@ -538,7 +627,13 @@ mod tests {
                 }
             }
         });
-        Server { host: "127.0.0.1".into(), port, security: Security::Starttls, username: "u".into(), password: "p".into() }
+        Server {
+            host: "127.0.0.1".into(),
+            port,
+            security: Security::Starttls,
+            username: "u".into(),
+            password: "p".into(),
+        }
     }
 
     #[tokio::test]
@@ -548,7 +643,9 @@ mod tests {
         assert_eq!(e.1, Failure::Permanent);
         assert!(e.0.contains("does not offer STARTTLS"), "{}", e.0);
         // offered, but what follows is no TLS (plain text after the 220): the handshake fails, no sign-in is sent
-        let e = check(&starttls_server(b"250-test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n", b"250 AUTH PLAIN\r\n").await).await.unwrap_err();
+        let e = check(&starttls_server(b"250-test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n", b"250 AUTH PLAIN\r\n").await)
+            .await
+            .unwrap_err();
         assert_eq!(e.1, Failure::Permanent, "{}", e.0);
         assert!(e.0.contains("secure connection") || e.0.contains("certificate"), "{}", e.0);
     }
@@ -586,7 +683,10 @@ mod tests {
         send(&fake.server(), "me@example.test", &to(&["bo@example.test", "hidden@example.test"]), raw).await.unwrap();
         let taken = fake.taken();
         assert_eq!(taken.len(), 1);
-        assert_eq!((taken[0].from.as_str(), taken[0].to.clone()), ("me@example.test", to(&["bo@example.test", "hidden@example.test"])));
+        assert_eq!(
+            (taken[0].from.as_str(), taken[0].to.clone()),
+            ("me@example.test", to(&["bo@example.test", "hidden@example.test"]))
+        );
         assert_eq!(taken[0].data, raw);
         // no sign-in offered: none tried; the session ends with QUIT
         let commands = fake.commands();
@@ -599,10 +699,23 @@ mod tests {
     async fn a_refused_recipient_sends_nothing() {
         use crate::fake_smtp::{FakeSmtp, Reply};
         let fake = FakeSmtp::start().await;
-        fake.on("RCPT nobody@example.test", Reply::Say("550 5.1.1 <nobody@example.test>: Recipient address rejected: User unknown".into()));
-        let e = send(&fake.server(), "me@example.test", &to(&["bo@example.test", "nobody@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        fake.on(
+            "RCPT nobody@example.test",
+            Reply::Say("550 5.1.1 <nobody@example.test>: Recipient address rejected: User unknown".into()),
+        );
+        let e = send(
+            &fake.server(),
+            "me@example.test",
+            &to(&["bo@example.test", "nobody@example.test"]),
+            b"Subject: x\r\n\r\nx\r\n",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.1, Failure::Permanent, "{}", e.0);
-        assert_eq!(e.0, "The server refused nobody@example.test: no such address. Check the address, then send it again.");
+        assert_eq!(
+            e.0,
+            "The server refused nobody@example.test: no such address. Check the address, then send it again."
+        );
         assert!(fake.taken().is_empty());
         assert!(!fake.commands().iter().any(|c| c == "DATA"), "{:?}", fake.commands());
     }
@@ -639,7 +752,9 @@ mod tests {
         assert!(fake.commands().iter().any(|c| c.starts_with("AUTH PLAIN")), "{:?}", fake.commands());
         check(&fake.server()).await.unwrap();
         fake.on("AUTH", Reply::Say("535 5.7.8 Authentication credentials invalid".into()));
-        let e = send(&fake.server(), "me@example.test", &to(&["bo@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        let e = send(&fake.server(), "me@example.test", &to(&["bo@example.test"]), b"Subject: x\r\n\r\nx\r\n")
+            .await
+            .unwrap_err();
         assert_eq!(e.1, Failure::Permanent);
         assert!(e.0.contains("sign-in"), "{}", e.0);
         assert_eq!(fake.taken().len(), 1);
@@ -657,7 +772,9 @@ mod tests {
         let e = send(&plain.server(), "me@example.test", &to(&["bo@example.test"]), raw).await.unwrap_err();
         assert_eq!(e.1, Failure::Permanent);
         assert!(e.0.contains("8BITMIME"), "{}", e.0);
-        let e = send(&plain.server(), "me@example.test", &to(&["björn@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        let e = send(&plain.server(), "me@example.test", &to(&["björn@example.test"]), b"Subject: x\r\n\r\nx\r\n")
+            .await
+            .unwrap_err();
         assert!(e.0.contains("SMTPUTF8"), "{}", e.0);
         assert!(plain.taken().is_empty());
         let full = FakeSmtp::with_extensions(&["8BITMIME", "SMTPUTF8"]).await;
@@ -673,8 +790,15 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let server = Server { host: "127.0.0.1".into(), port, security: Security::None, username: "u".into(), password: "p".into() };
-        let e = send(&server, "me@example.test", &to(&["bo@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        let server = Server {
+            host: "127.0.0.1".into(),
+            port,
+            security: Security::None,
+            username: "u".into(),
+            password: "p".into(),
+        };
+        let e =
+            send(&server, "me@example.test", &to(&["bo@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
         assert_eq!(e.1, Failure::Temporary, "{}", e.0);
     }
 

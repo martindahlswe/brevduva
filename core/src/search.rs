@@ -29,7 +29,8 @@ const PULL_KEEP: Duration = Duration::from_secs(60);
 const TEXT_BUDGET: Duration = Duration::from_secs(20);
 const TEXT_RESULT_CAP: i64 = 300;
 
-static TERM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(-?)(?:([a-z]+):)?(?:"([^"]*)"|(\S+))"#).expect("a valid pattern"));
+static TERM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)(-?)(?:([a-z]+):)?(?:"([^"]*)"|(\S+))"#).expect("a valid pattern"));
 
 const SPECIAL_WORDS: &[(&str, &str)] = &[
     ("inbox", "\\Inbox"),
@@ -125,8 +126,11 @@ fn like(s: &str) -> String {
 
 /// Words of a search term for the text index, each a prefix ("invo" finds "invoice"); a phrase keeps them in order.
 fn fts_query(text: &str, phrase: bool) -> Option<String> {
-    let words: Vec<String> =
-        text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| format!("\"{}\"*", w.to_lowercase())).collect();
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{}\"*", w.to_lowercase()))
+        .collect();
     (!words.is_empty()).then(|| words.join(if phrase { " + " } else { " AND " }))
 }
 
@@ -135,7 +139,9 @@ fn date_ms(s: &str) -> Option<i64> {
     if !DAY.is_match(s) {
         return None;
     }
-    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().map(|d| d.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp_millis())
+    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .ok()
+        .map(|d| d.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp_millis())
 }
 
 /// A query turned into SQL conditions (on `m`, messages, and `f`, their folder).
@@ -190,7 +196,8 @@ pub fn parse_query(q: &str, params: &mut Vec<Value>, skip_free: bool) -> Parsed 
             None => free(&raw, quoted, &mut out, &mut add),
             Some("from") => {
                 let p = add(Value::Text(like(&raw)));
-                let who = format!("(ulower(m.from_name) like {p} escape '\\' or ulower(m.from_addr) like {p} escape '\\')");
+                let who =
+                    format!("(ulower(m.from_name) like {p} escape '\\' or ulower(m.from_addr) like {p} escape '\\')");
                 wrap(if neg { who } else { format!("({} and {who})", header_like(&raw, &p, "m")) }, &mut out);
             }
             Some(o @ ("to" | "cc")) => {
@@ -212,7 +219,9 @@ pub fn parse_query(q: &str, params: &mut Vec<Value>, skip_free: bool) -> Parsed 
                 "unread" => wrap("not m.seen".into(), &mut out),
                 "read" => wrap("m.seen".into(), &mut out),
                 "starred" | "flagged" => wrap("m.flagged".into(), &mut out),
-                "answered" | "replied" => wrap("exists (select 1 from json_each(m.flags) where value = '\\Answered')".into(), &mut out),
+                "answered" | "replied" => {
+                    wrap("exists (select 1 from json_each(m.flags) where value = '\\Answered')".into(), &mut out)
+                }
                 _ => out.notes.push(format!("Unknown is:{raw}")),
             },
             Some("label" | "tag") => {
@@ -235,7 +244,10 @@ pub fn parse_query(q: &str, params: &mut Vec<Value>, skip_free: bool) -> Parsed 
                 out.has_in = true;
                 let p = add(Value::Text(like(&raw)));
                 let sql = match special(&raw) {
-                    Some(sp) => format!("(f.special_use = {} or ulower(f.name) like {p} escape '\\')", add(Value::Text(sp.into()))),
+                    Some(sp) => format!(
+                        "(f.special_use = {} or ulower(f.name) like {p} escape '\\')",
+                        add(Value::Text(sp.into()))
+                    ),
                     None => format!("(ulower(f.name) like {p} escape '\\' or ulower(f.path) like {p} escape '\\')"),
                 };
                 wrap(sql, &mut out);
@@ -251,7 +263,8 @@ pub fn parse_query(q: &str, params: &mut Vec<Value>, skip_free: bool) -> Parsed 
 }
 
 /// The operators [`parse_query`] knows.
-const OPERATORS: &[&str] = &["from", "to", "cc", "subject", "has", "is", "label", "tag", "before", "after", "in", "folder"];
+const OPERATORS: &[&str] =
+    &["from", "to", "cc", "subject", "has", "is", "label", "tag", "before", "after", "in", "folder"];
 
 /// A query someone else wrote (the smart search turns a question into one, smart.rs), checked term by term against
 /// [`parse_query`]: a term with an operator it doesn't know, or a value it can't use (`has:pdf`, `before:friday`), is
@@ -382,7 +395,11 @@ pub(crate) struct Searches {
 
 impl Default for Searches {
     fn default() -> Self {
-        let n = std::env::var("BREVDUVA_MAX_OLDER_SEARCHES").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(4);
+        let n = std::env::var("BREVDUVA_MAX_OLDER_SEARCHES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(4);
         Searches { pulls: Mutex::default(), accounts: Mutex::default(), turns: Arc::new(Semaphore::new(n)) }
     }
 }
@@ -497,11 +514,22 @@ impl Core {
             return p.clone();
         }
         let (tx, rx) = watch::channel(false);
-        let pull = Arc::new(Pull { state: Mutex::new(PullState { at: Some(Instant::now()), ..Default::default() }), settled: rx });
+        let pull = Arc::new(Pull {
+            state: Mutex::new(PullState { at: Some(Instant::now()), ..Default::default() }),
+            settled: rx,
+        });
         g.0.insert(key.to_string(), pull.clone());
         drop(g);
-        let lane = self.searches.accounts.lock().unwrap_or_else(|p| p.into_inner()).entry(account.to_string()).or_default().clone();
-        let (core, account, key, q, pull2) = (self.clone(), account.to_string(), key.to_string(), q.to_string(), pull.clone());
+        let lane = self
+            .searches
+            .accounts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(account.to_string())
+            .or_default()
+            .clone();
+        let (core, account, key, q, pull2) =
+            (self.clone(), account.to_string(), key.to_string(), q.to_string(), pull.clone());
         tokio::spawn(async move {
             let _lane = lane.lock().await; // one pull at a time per account
             let stale = || core.searches.pulls.lock().unwrap_or_else(|p| p.into_inner()).1.get(&account) != Some(&key);
@@ -561,7 +589,14 @@ impl Core {
     }
 
     /// Older mail on the server that matches, brought into the mirror (the newest first, within limits).
-    async fn pull_older(&self, account: &str, q: &str, only_folder: Option<&str>, bodies: bool, stale: &(dyn Fn() -> bool + Send + Sync)) -> Result<PullResult, Error> {
+    async fn pull_older(
+        &self,
+        account: &str,
+        q: &str,
+        only_folder: Option<&str>,
+        bodies: bool,
+        stale: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<PullResult, Error> {
         let mut res = PullResult::default();
         let crit = imap_criteria(q);
         let (acct, only) = (account.to_string(), only_folder.and_then(|f| f.parse::<i64>().ok()));
@@ -575,13 +610,18 @@ impl Core {
                     "select id, path, name, special_use, window_start, unsynced_older, uidvalidity from folders
                      where account_id = ?1 and selectable and window_start is not null and (?2 is null or id = ?2)",
                 )?;
-                q.query_map(params![acct, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect()
+                q.query_map(params![acct, only], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                })?
+                .collect()
             })
             .await?;
         folders.retain(|(_, path, name, sp, _, _, _)| {
             if !crit.in_folders.is_empty() {
                 return crit.in_folders.iter().any(|w| {
-                    special(w).is_some_and(|s| sp.as_deref() == Some(s)) || name.to_lowercase().contains(w) || path.to_lowercase().contains(w)
+                    special(w).is_some_and(|s| sp.as_deref() == Some(s))
+                        || name.to_lowercase().contains(w)
+                        || path.to_lowercase().contains(w)
                 });
             }
             only_folder.is_some() || !matches!(sp.as_deref(), Some("\\Trash" | "\\Junk"))
@@ -686,7 +726,12 @@ impl Core {
 
     /// Searches an account's mail. `abandon` (when given) learns when the answer is ready; dropping it before means
     /// the page stopped waiting.
-    pub async fn search(&self, account_id: &str, q: SearchQuery, abandon: Option<&mut Abandon>) -> Result<SearchAnswer, Error> {
+    pub async fn search(
+        &self,
+        account_id: &str,
+        q: SearchQuery,
+        abandon: Option<&mut Abandon>,
+    ) -> Result<SearchAnswer, Error> {
         let text = q.q.as_deref().unwrap_or("").trim().to_string();
         if text.is_empty() {
             return Ok(SearchAnswer::Empty { items: vec![], next: None, total: 0, partial: false, notes: vec![] });
@@ -700,7 +745,11 @@ impl Core {
         wh.extend(parsed.conds.iter().cloned());
         // with a term the trigram index finds, the rows it found come first: SQLite would rather walk the folder's
         // index (all of it, in a big folder) and test each row, so `+` keeps it off that index (header_like)
-        let folder = if parsed.conds.iter().any(|c| !c.starts_with("not (") && c.contains("messages_trigram")) { "+m.folder_id" } else { "m.folder_id" };
+        let folder = if parsed.conds.iter().any(|c| !c.starts_with("not (") && c.contains("messages_trigram")) {
+            "+m.folder_id"
+        } else {
+            "m.folder_id"
+        };
         let in_folder = q.scope.as_deref() == Some("folder") && q.folder_id.is_some();
         if in_folder {
             params.push(Value::Integer(q.folder_id.as_deref().and_then(|f| f.parse().ok()).unwrap_or(-1)));
@@ -730,7 +779,10 @@ impl Core {
         }
         let mut server_paging = false;
         if use_server {
-            let (acct, fid) = (account_id.to_string(), if in_folder { q.folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()) } else { None });
+            let (acct, fid) = (
+                account_id.to_string(),
+                if in_folder { q.folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()) } else { None },
+            );
             let scope: Vec<(i64, String, Option<i64>)> = self
                 .read(move |c| {
                     let mut st = c.prepare(&format!(
@@ -742,7 +794,8 @@ impl Core {
                 .await?;
             let (imap, _) = self.account_servers(account_id).await?;
             let started = Instant::now();
-            let mut s = self.imap_session(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
+            let mut s =
+                self.imap_session(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
             let mut pairs: Vec<String> = Vec::new();
             let r: Result<(), Error> = async {
                 for (fid, path, kept) in &scope {
@@ -762,7 +815,8 @@ impl Core {
                     let mut hits: Option<Vec<u32>> = None;
                     for term in parsed.free_terms.iter().take(4) {
                         let Some(key) = Term::key(&[Term::Text(term.clone())]) else { continue };
-                        let found: HashSet<u32> = s.uid_search_utf8(key).await.map_err(crate::sync::refused)?.into_iter().collect();
+                        let found: HashSet<u32> =
+                            s.uid_search_utf8(key).await.map_err(crate::sync::refused)?.into_iter().collect();
                         let next: Vec<u32> = match hits {
                             Some(h) => h.into_iter().filter(|u| found.contains(u)).collect(),
                             None => found.into_iter().collect(),
@@ -781,7 +835,10 @@ impl Core {
             self.imap_done(&imap, s).await;
             r?;
             if partial {
-                notes.push("Searched part of the mailbox before the time limit. Narrow it with in: or this-folder scope.".into());
+                notes.push(
+                    "Searched part of the mailbox before the time limit. Narrow it with in: or this-folder scope."
+                        .into(),
+                );
             }
             params.push(Value::Text(serde_json::to_string(&pairs).expect("pairs serialise")));
             wh.push(format!("(m.folder_id || ':' || m.uid) in (select value from json_each(?{}))", params.len()));
@@ -805,9 +862,7 @@ impl Core {
         let (count_sql, count_params) = (format!("select count(*) from (select 1 {base} limit 1001)"), params.clone());
         let mut page_wh = wh.clone();
         let mut page_params = params.clone();
-        if !server_paging
-            && let (Some(d), Some(i)) = (&q.before_date, &q.before_id)
-        {
+        if !server_paging && let (Some(d), Some(i)) = (&q.before_date, &q.before_id) {
             let bad = || Error::Refused(Refusal::BadInput, "Invalid cursor".into());
             let d = chrono::DateTime::parse_from_rfc3339(d).map_err(|_| bad())?.timestamp_millis();
             page_params.push(Value::Integer(d));
@@ -827,8 +882,12 @@ impl Core {
                 let mut st = c.prepare(&page_sql)?;
                 let rows = st
                     .query_map(params_from_iter(page_params), |r| {
-                        let flags: Vec<String> = serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
-                        let (sent_to, sent_to_more) = crate::messages::sent_to(&r.get::<_, String>("to_addrs")?, &r.get::<_, String>("cc_addrs")?);
+                        let flags: Vec<String> =
+                            serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
+                        let (sent_to, sent_to_more) = crate::messages::sent_to(
+                            &r.get::<_, String>("to_addrs")?,
+                            &r.get::<_, String>("cc_addrs")?,
+                        );
                         Ok(Hit {
                             id: r.get::<_, i64>("id")?.to_string(),
                             uid: r.get::<_, i64>("uid")?.to_string(),
@@ -857,7 +916,16 @@ impl Core {
         });
         let items = if server_paging { rows } else { rows.into_iter().take(limit.max(0) as usize).collect() };
         let index = self.index_info(account_id).await?;
-        Ok(SearchAnswer::Full(Box::new(SearchResult { items, next, total, capped: total > 1000, partial, notes, pulling, index })))
+        Ok(SearchAnswer::Full(Box::new(SearchResult {
+            items,
+            next,
+            total,
+            capped: total > 1000,
+            partial,
+            notes,
+            pulling,
+            index,
+        })))
     }
 }
 
@@ -875,10 +943,23 @@ mod tests {
     fn a_query_from_elsewhere_keeps_only_what_the_parser_knows() {
         use super::clean_query;
         let c = |q: &str| clean_query(q);
-        assert_eq!(c("from:johan has:attachment pdf before:2026-12-24"), ("from:johan has:attachment pdf before:2026-12-24".into(), vec![]));
-        assert_eq!(c(r#"in:sent "quarterly report" -newsletter is:unread label:work"#).0, r#"in:sent "quarterly report" -newsletter is:unread label:work"#);
-        assert_eq!(c("from:anna has:pdf before:friday sender:bo budget"), ("from:anna budget".into(), vec!["has:pdf".into(), "before:friday".into(), "sender:bo".into()]));
-        assert_eq!(c("is:important before:"), ("before:".into(), vec!["is:important".into()]), "an operator without a value is the word itself");
+        assert_eq!(
+            c("from:johan has:attachment pdf before:2026-12-24"),
+            ("from:johan has:attachment pdf before:2026-12-24".into(), vec![])
+        );
+        assert_eq!(
+            c(r#"in:sent "quarterly report" -newsletter is:unread label:work"#).0,
+            r#"in:sent "quarterly report" -newsletter is:unread label:work"#
+        );
+        assert_eq!(
+            c("from:anna has:pdf before:friday sender:bo budget"),
+            ("from:anna budget".into(), vec!["has:pdf".into(), "before:friday".into(), "sender:bo".into()])
+        );
+        assert_eq!(
+            c("is:important before:"),
+            ("before:".into(), vec!["is:important".into()]),
+            "an operator without a value is the word itself"
+        );
         assert_eq!(c(""), (String::new(), vec![]));
         let many = (0..40).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
         assert_eq!(c(&many).0, "", "too many terms for the search");
@@ -902,7 +983,8 @@ mod tests {
         .await
         .unwrap();
         let find = |text: &'static str, indexed: bool| {
-            let sql = if indexed { header_like(text, "?1", "m") } else { "m.search_text like ?1 escape '\\'".to_string() };
+            let sql =
+                if indexed { header_like(text, "?1", "m") } else { "m.search_text like ?1 escape '\\'".to_string() };
             let p = like(text);
             core.read(move |c| {
                 let mut q = c.prepare(&format!("select id from messages m where {sql} order by id"))?;
@@ -914,7 +996,13 @@ mod tests {
         }
         assert_eq!(find("4242", true).await.unwrap(), vec![1, 4]);
         // the triggers: a changed and a removed row are what the index finds after
-        core.read(|c| c.execute_batch("update messages set search_text = 'paid in full' where id = 1; delete from messages where id = 4;")).await.unwrap();
+        core.read(|c| {
+            c.execute_batch(
+                "update messages set search_text = 'paid in full' where id = 1; delete from messages where id = 4;",
+            )
+        })
+        .await
+        .unwrap();
         assert_eq!(find("4242", true).await.unwrap(), Vec::<i64>::new());
         assert_eq!(find("paid in", true).await.unwrap(), vec![1]);
     }
@@ -924,7 +1012,11 @@ mod tests {
     #[test]
     fn queries() {
         let mut p = vec![Value::Text("acct".into())];
-        let q = parse_query(r#"from:Åsa has:attachment "kvartals rapport" -nyhetsbrev after:2026-01-01 in:sent is:bogus label:"Big client""#, &mut p, false);
+        let q = parse_query(
+            r#"from:Åsa has:attachment "kvartals rapport" -nyhetsbrev after:2026-01-01 in:sent is:bogus label:"Big client""#,
+            &mut p,
+            false,
+        );
         assert_eq!(q.free_terms, vec!["kvartals rapport"]);
         assert!(q.has_in);
         assert_eq!(q.notes, vec!["Unknown is:bogus"]);
@@ -966,7 +1058,9 @@ mod older {
             k.imap.deliver_dated("INBOX", &mail("ann@example.test", &format!("Note {n}")), &["\\Seen"], old);
         }
         for (n, text) in ["figures", "pineapple", "more figures"].iter().enumerate() {
-            let raw = format!("From: Carol <carol@example.test>\r\nTo: me@example.test\r\nSubject: Budget {n}\r\nDate: Mon, 1 Jan 2001 10:00:00 +0000\r\n\r\nThe {text}.\r\n");
+            let raw = format!(
+                "From: Carol <carol@example.test>\r\nTo: me@example.test\r\nSubject: Budget {n}\r\nDate: Mon, 1 Jan 2001 10:00:00 +0000\r\n\r\nThe {text}.\r\n"
+            );
             k.imap.deliver_dated("INBOX", raw.as_bytes(), &[], old);
         }
         k.imap.deliver("INBOX", &mail("ann@example.test", "Recent one"), &[]);
@@ -1043,7 +1137,11 @@ mod older {
         let k = big_inbox().await;
         let r = found(&k, SearchQuery { text: Some("1".into()), ..query("pineapple") }).await;
         assert_eq!(subjects(&r), ["Budget 1"]);
-        assert!(k.imap.commands().iter().any(|c| c.starts_with("UID SEARCH CHARSET UTF-8 TEXT pineapple")), "{:?}", k.imap.commands());
+        assert!(
+            k.imap.commands().iter().any(|c| c.starts_with("UID SEARCH CHARSET UTF-8 TEXT pineapple")),
+            "{:?}",
+            k.imap.commands()
+        );
     }
 
     /// The server refusing the search leaves the results to the mirror, and says so.

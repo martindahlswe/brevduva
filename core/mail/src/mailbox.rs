@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroU64};
 
+use imap_next::imap_types::IntoStatic;
 use imap_next::imap_types::body::BodyStructure;
 use imap_next::imap_types::command::{CommandBody, FetchModifier, SelectParameter};
 use imap_next::imap_types::core::{AString, IString, Vec1};
@@ -12,7 +13,6 @@ use imap_next::imap_types::flag::{Flag, FlagFetch, FlagNameAttribute, StoreRespo
 use imap_next::imap_types::mailbox::{ListMailbox, Mailbox};
 use imap_next::imap_types::response::{Code, Data};
 use imap_next::imap_types::search::SearchKey;
-use imap_next::imap_types::IntoStatic;
 use imap_next::imap_types::sequence::SequenceSet;
 use imap_next::imap_types::status::{StatusDataItem, StatusDataItemName};
 
@@ -111,8 +111,12 @@ pub fn plain_name(path: &str) -> String {
 
 /// A folder path as a command's mailbox. A name that can't be sent (a NUL in it) is an error, never the Inbox.
 fn mailbox(path: &str) -> Result<Mailbox<'static>, ImapError> {
-    Mailbox::try_from(utf7::encode(path))
-        .map_err(|_| ImapError::Refused(format!("The folder name \"{}\" can't be sent to the mail server. Nothing was changed.", utf7::display(path).replace('\0', ""))))
+    Mailbox::try_from(utf7::encode(path)).map_err(|_| {
+        ImapError::Refused(format!(
+            "The folder name \"{}\" can't be sent to the mail server. Nothing was changed.",
+            utf7::display(path).replace('\0', "")
+        ))
+    })
 }
 
 fn mailbox_path(m: &Mailbox<'_>) -> String {
@@ -205,32 +209,36 @@ impl Session {
                 path,
                 name,
                 flags,
-                depth: delim.as_ref().map_or(0, |d| path.strip_prefix(d.as_str()).unwrap_or(path).matches(d.as_str()).count()),
+                depth: delim
+                    .as_ref()
+                    .map_or(0, |d| path.strip_prefix(d.as_str()).unwrap_or(path).matches(d.as_str()).count()),
             })
             .collect();
         // XLIST (Gmail's forerunner) is not SPECIAL-USE: its roles come only in answer to an XLIST command, never
         // sent here, so a plain LIST carries none of them
         let ext = self.has("SPECIAL-USE");
         let roles = special_use::resolve(ext, &entries);
-        Ok((rows
-            .into_iter()
-            .zip(roles)
-            .map(|((path, name, delimiter, flags), role)| {
-                let has = |f: &str| flags.iter().any(|x| x.eq_ignore_ascii_case(f));
-                let selectable = !has("\\Noselect") && !has("\\NonExistent");
-                let namespace = namespace_of(&namespaces, &path);
-                // someone else's folders never act as your Inbox, Sent, Trash...
-                let special_use = if namespace != Namespace::Personal {
-                    None
-                } else if path.eq_ignore_ascii_case("INBOX") {
-                    Some("\\Inbox")
-                } else {
-                    role
-                };
-                let flagged = special_use::flagged(ext, &flags);
-                Listed { path, name, delimiter, selectable, special_use, namespace, flagged }
-            })
-            .collect(), own_prefix))
+        Ok((
+            rows.into_iter()
+                .zip(roles)
+                .map(|((path, name, delimiter, flags), role)| {
+                    let has = |f: &str| flags.iter().any(|x| x.eq_ignore_ascii_case(f));
+                    let selectable = !has("\\Noselect") && !has("\\NonExistent");
+                    let namespace = namespace_of(&namespaces, &path);
+                    // someone else's folders never act as your Inbox, Sent, Trash...
+                    let special_use = if namespace != Namespace::Personal {
+                        None
+                    } else if path.eq_ignore_ascii_case("INBOX") {
+                        Some("\\Inbox")
+                    } else {
+                        role
+                    };
+                    let flagged = special_use::flagged(ext, &flags);
+                    Listed { path, name, delimiter, selectable, special_use, namespace, flagged }
+                })
+                .collect(),
+            own_prefix,
+        ))
     }
 
     /// Each folder's counts, asked all at once (pipelined STATUS). A folder the server refuses is left out.
@@ -239,7 +247,10 @@ impl Session {
         let bodies = paths
             .iter()
             .filter_map(|p| mailbox(p).ok())
-            .map(|mailbox| CommandBody::Status { mailbox, item_names: vec![StatusDataItemName::Messages, StatusDataItemName::Unseen].into() })
+            .map(|mailbox| CommandBody::Status {
+                mailbox,
+                item_names: vec![StatusDataItemName::Messages, StatusDataItemName::Unseen].into(),
+            })
             .collect();
         let mut out = HashMap::new();
         for answer in self.run_many(bodies).await? {
@@ -285,7 +296,11 @@ impl Session {
         Ok(sel)
     }
 
-    async fn open_folder(&mut self, path: &str, parameters: Vec<SelectParameter>) -> Result<(Selected, Vec<Data<'static>>), ImapError> {
+    async fn open_folder(
+        &mut self,
+        path: &str,
+        parameters: Vec<SelectParameter>,
+    ) -> Result<(Selected, Vec<Data<'static>>), ImapError> {
         self.untagged_codes.clear();
         let (data, ok) = self.run(CommandBody::Select { mailbox: mailbox(path)?, parameters }).await?;
         Ok((self.selected_of(&data, ok.code.as_ref()), data))
@@ -321,7 +336,9 @@ impl Session {
         if self.qresync_on || !self.has("QRESYNC") {
             return self.qresync_on;
         }
-        let Ok(cap) = imap_next::imap_types::extensions::enable::CapabilityEnable::try_from("QRESYNC") else { return false };
+        let Ok(cap) = imap_next::imap_types::extensions::enable::CapabilityEnable::try_from("QRESYNC") else {
+            return false;
+        };
         if let Ok((data, _)) = self.run(CommandBody::Enable { capabilities: Vec1::from(cap.into_static()) }).await {
             self.qresync_on = data.iter().any(|d| {
                 matches!(d, Data::Enabled { capabilities } if capabilities.iter().any(|c| c.to_string().eq_ignore_ascii_case("QRESYNC")))
@@ -353,7 +370,12 @@ impl Session {
         // (only those among the known UIDs are kept, below)
         let set = compact(known);
         let known_uids = if set.len() > KNOWN_UIDS_CAP { None } else { SequenceSet::try_from(set.as_str()).ok() };
-        let parameters = vec![SelectParameter::QResync { uid_validity: uv, mod_sequence_value: ms, known_uids, seq_match_data: None }];
+        let parameters = vec![SelectParameter::QResync {
+            uid_validity: uv,
+            mod_sequence_value: ms,
+            known_uids,
+            seq_match_data: None,
+        }];
         let (sel, data) = match self.open_folder(path, parameters).await {
             Ok(v) => v,
             // refused (BAD or NO): opened the older way, which refuses again if it is the folder that can't be opened
@@ -392,7 +414,8 @@ impl Session {
     /// UID SEARCH with text in any language (CHARSET UTF-8).
     pub async fn uid_search_utf8(&mut self, key: SearchKey<'static>) -> Result<Vec<u32>, ImapError> {
         let charset = imap_next::imap_types::core::Charset::try_from("UTF-8").expect("a charset");
-        let (data, _) = self.run(CommandBody::Search { charset: Some(charset), criteria: Vec1::from(key), uid: true }).await?;
+        let (data, _) =
+            self.run(CommandBody::Search { charset: Some(charset), criteria: Vec1::from(key), uid: true }).await?;
         let mut out = Vec::new();
         for d in data {
             if let Data::Search(uids, ..) = d {
@@ -417,7 +440,8 @@ impl Session {
         if uids.is_empty() {
             return Ok(Vec::new());
         }
-        let fields: Vec<AString<'static>> = FIELDS.iter().map(|f| AString::try_from(*f).expect("a header name")).collect();
+        let fields: Vec<AString<'static>> =
+            FIELDS.iter().map(|f| AString::try_from(*f).expect("a header name")).collect();
         let items = vec![
             MessageDataItemName::Uid,
             MessageDataItemName::Flags,
@@ -442,7 +466,8 @@ impl Session {
         let mut rows: Vec<Row> = Vec::new();
         for d in data {
             if let Data::Fetch { items, .. } = d {
-                let (mut uid, mut flags, mut size, mut att, mut invite, mut date, mut block) = (0, None, 0, false, false, None, None);
+                let (mut uid, mut flags, mut size, mut att, mut invite, mut date, mut block) =
+                    (0, None, 0, false, false, None, None);
                 let mut encrypted = false;
                 for i in items.into_iter() {
                     match i {
@@ -455,7 +480,9 @@ impl Session {
                             encrypted = is_encrypted(&b);
                         }
                         MessageDataItem::InternalDate(d) => date = Some(d.as_ref().timestamp_millis()),
-                        MessageDataItem::BodyExt { data, .. } => block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
+                        MessageDataItem::BodyExt { data, .. } => {
+                            block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default())
+                        }
                         _ => {}
                     }
                 }
@@ -465,7 +492,15 @@ impl Session {
                 match (asked.contains(&uid), block) {
                     // what was asked for, about a message asked for (a later answer about it replaces an earlier one)
                     (true, Some(block)) => {
-                        let mut row = to_row(Fetched { uid, flags: flags.unwrap_or_default(), size, has_attachments: att, invite, internal_date: date, header_block: &block });
+                        let mut row = to_row(Fetched {
+                            uid,
+                            flags: flags.unwrap_or_default(),
+                            size,
+                            has_attachments: att,
+                            invite,
+                            internal_date: date,
+                            header_block: &block,
+                        });
                         row.encrypted = encrypted;
                         rows.retain(|r| r.uid != uid);
                         rows.push(row);
@@ -502,8 +537,10 @@ impl Session {
         if uids.is_empty() {
             return Ok(Vec::new());
         }
-        let fields: Vec<AString<'static>> =
-            std::iter::once(&"FROM").chain(CATEGORY_FIELDS).map(|f| AString::try_from(*f).expect("a header name")).collect();
+        let fields: Vec<AString<'static>> = std::iter::once(&"FROM")
+            .chain(CATEGORY_FIELDS)
+            .map(|f| AString::try_from(*f).expect("a header name"))
+            .collect();
         let items = vec![
             MessageDataItemName::Uid,
             MessageDataItemName::BodyExt {
@@ -528,12 +565,22 @@ impl Session {
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => uid = u.get(),
-                        MessageDataItem::BodyExt { data, .. } => block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
+                        MessageDataItem::BodyExt { data, .. } => {
+                            block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default())
+                        }
                         _ => {}
                     }
                 }
                 if let (true, Some(block)) = (asked.contains(&uid), block) {
-                    let row = to_row(Fetched { uid, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: Some(0), header_block: &block });
+                    let row = to_row(Fetched {
+                        uid,
+                        flags: Vec::new(),
+                        size: 0,
+                        has_attachments: false,
+                        invite: false,
+                        internal_date: Some(0),
+                        header_block: &block,
+                    });
                     out.push((uid, row.category));
                 }
             }
@@ -543,11 +590,16 @@ impl Session {
 
     /// These header fields of each message (without marking it read), as one header block per UID. Messages no longer
     /// in the folder are left out, and so are FETCH responses the server sent unasked.
-    pub async fn fetch_header_fields(&mut self, uids: &[u32], fields: &[&str]) -> Result<Vec<(u32, Vec<u8>)>, ImapError> {
+    pub async fn fetch_header_fields(
+        &mut self,
+        uids: &[u32],
+        fields: &[&str],
+    ) -> Result<Vec<(u32, Vec<u8>)>, ImapError> {
         if uids.is_empty() || fields.is_empty() {
             return Ok(Vec::new());
         }
-        let fields: Vec<AString<'static>> = fields.iter().map(|f| AString::try_from(f.to_string()).expect("a header name")).collect();
+        let fields: Vec<AString<'static>> =
+            fields.iter().map(|f| AString::try_from(f.to_string()).expect("a header name")).collect();
         let items = vec![
             MessageDataItemName::Uid,
             MessageDataItemName::BodyExt {
@@ -572,7 +624,9 @@ impl Session {
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => uid = u.get(),
-                        MessageDataItem::BodyExt { data, .. } => block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
+                        MessageDataItem::BodyExt { data, .. } => {
+                            block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default())
+                        }
                         _ => {}
                     }
                 }
@@ -592,7 +646,15 @@ impl Session {
         Ok(blocks
             .into_iter()
             .map(|(uid, block)| {
-                let row = to_row(Fetched { uid, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: Some(0), header_block: &block });
+                let row = to_row(Fetched {
+                    uid,
+                    flags: Vec::new(),
+                    size: 0,
+                    has_attachments: false,
+                    invite: false,
+                    internal_date: Some(0),
+                    header_block: &block,
+                });
                 (uid, row.message_id)
             })
             .collect())
@@ -626,7 +688,9 @@ impl Session {
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => got = u.get(),
-                        MessageDataItem::BodyExt { section: None, data, .. } => body = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
+                        MessageDataItem::BodyExt { section: None, data, .. } => {
+                            body = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default())
+                        }
                         _ => {}
                     }
                 }
@@ -642,21 +706,31 @@ impl Session {
     /// Adds and removes flags (system flags like "\\Seen", or keywords) on one message, in the open folder.
     pub async fn store_flags(&mut self, uid: u32, add: &[&str], remove: &[&str]) -> Result<(), ImapError> {
         for (kind, names) in [(StoreType::Add, add), (StoreType::Remove, remove)] {
-            let flags: Vec<Flag<'static>> = names.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+            let flags: Vec<Flag<'static>> =
+                names.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
             if flags.is_empty() {
                 continue;
             }
-            self.run(CommandBody::Store { sequence_set: uid_set(&[uid])?, kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() })
-                .await?;
+            self.run(CommandBody::Store {
+                sequence_set: uid_set(&[uid])?,
+                kind,
+                response: StoreResponse::Silent,
+                flags,
+                uid: true,
+                modifiers: Vec::new(),
+            })
+            .await?;
         }
         Ok(())
     }
 
     /// Adds a message to `path` with `flags`; its new UID when the server says (UIDPLUS), else None.
     pub async fn append(&mut self, path: &str, flags: &[&str], raw: &[u8]) -> Result<Option<u32>, ImapError> {
-        let flags: Vec<Flag<'static>> = flags.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
-        let body = CommandBody::append(mailbox(path)?, flags, None, raw.to_vec())
-            .map_err(|_| ImapError::Refused("The message could not be saved on the mail server (it isn't valid mail).".into()))?;
+        let flags: Vec<Flag<'static>> =
+            flags.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+        let body = CommandBody::append(mailbox(path)?, flags, None, raw.to_vec()).map_err(|_| {
+            ImapError::Refused("The message could not be saved on the mail server (it isn't valid mail).".into())
+        })?;
         let (_, status) = self.run(body.into_static()).await?;
         Ok(match status.code {
             Some(Code::AppendUid { uid, .. }) => Some(uid.get()),
@@ -674,11 +748,20 @@ impl Session {
     pub async fn store_flags_many(&mut self, uids: &[u32], add: &[&str], remove: &[&str]) -> Result<(), ImapError> {
         for part in uids.chunks(500) {
             for (kind, names) in [(StoreType::Add, add), (StoreType::Remove, remove)] {
-                let flags: Vec<Flag<'static>> = names.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+                let flags: Vec<Flag<'static>> =
+                    names.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
                 if flags.is_empty() {
                     continue;
                 }
-                self.run(CommandBody::Store { sequence_set: uid_set(part)?, kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() }).await?;
+                self.run(CommandBody::Store {
+                    sequence_set: uid_set(part)?,
+                    kind,
+                    response: StoreResponse::Silent,
+                    flags,
+                    uid: true,
+                    modifiers: Vec::new(),
+                })
+                .await?;
             }
         }
         Ok(())
@@ -733,7 +816,9 @@ impl Session {
         let mut out = Vec::new();
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
-            let (_, status) = self.run(CommandBody::Copy { sequence_set: uid_set(part)?, mailbox: mailbox(dest)?, uid: true }).await?;
+            let (_, status) = self
+                .run(CommandBody::Copy { sequence_set: uid_set(part)?, mailbox: mailbox(dest)?, uid: true })
+                .await?;
             out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
@@ -750,7 +835,9 @@ impl Session {
         let mut out = Vec::new();
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
-            let (_, status) = self.run(CommandBody::Move { sequence_set: uid_set(part)?, mailbox: mailbox(dest)?, uid: true }).await?;
+            let (_, status) = self
+                .run(CommandBody::Move { sequence_set: uid_set(part)?, mailbox: mailbox(dest)?, uid: true })
+                .await?;
             out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
@@ -975,7 +1062,9 @@ fn has_attachment(b: &BodyStructure<'_>) -> bool {
         d.and_then(|d| d.disposition.as_ref()).is_some_and(|(kind, _)| istr(kind).eq_ignore_ascii_case("attachment"))
     };
     match b {
-        BodyStructure::Single { extension_data, .. } => attachment(extension_data.as_ref().and_then(|e| e.tail.as_ref())),
+        BodyStructure::Single { extension_data, .. } => {
+            attachment(extension_data.as_ref().and_then(|e| e.tail.as_ref()))
+        }
         BodyStructure::Multi { bodies, .. } => bodies.as_ref().iter().any(has_attachment),
     }
 }
@@ -988,7 +1077,8 @@ fn is_encrypted(b: &BodyStructure<'_>) -> bool {
         BodyStructure::Multi { subtype, .. } => istr(subtype).eq_ignore_ascii_case("encrypted"),
         BodyStructure::Single { body, .. } => match &body.specific {
             SpecificFields::Basic { r#type, subtype } => {
-                istr(r#type).eq_ignore_ascii_case("application") && matches!(istr(subtype).to_ascii_lowercase().as_str(), "pkcs7-mime" | "x-pkcs7-mime")
+                istr(r#type).eq_ignore_ascii_case("application")
+                    && matches!(istr(subtype).to_ascii_lowercase().as_str(), "pkcs7-mime" | "x-pkcs7-mime")
             }
             _ => false,
         },
@@ -1007,7 +1097,11 @@ fn has_invite(b: &BodyStructure<'_>) -> bool {
                 SpecificFields::Text { subtype, .. } => format!("text/{}", istr(subtype)),
             };
             let param = |list: &[(IString<'_>, IString<'_>)], key: &str| -> Option<String> {
-                let mut parts: Vec<(String, String)> = list.iter().map(|(k, v)| (istr(k).to_ascii_lowercase(), istr(v))).filter(|(k, _)| k == key || k.starts_with(&format!("{key}*"))).collect();
+                let mut parts: Vec<(String, String)> = list
+                    .iter()
+                    .map(|(k, v)| (istr(k).to_ascii_lowercase(), istr(v)))
+                    .filter(|(k, _)| k == key || k.starts_with(&format!("{key}*")))
+                    .collect();
                 if parts.is_empty() {
                     return None;
                 }
@@ -1016,8 +1110,12 @@ fn has_invite(b: &BodyStructure<'_>) -> bool {
                 let joined: String = parts.into_iter().map(|(_, v)| v).collect();
                 Some(joined.split_once("''").map(|(_, rest)| rest.to_string()).unwrap_or(joined))
             };
-            let disposition = extension_data.as_ref().and_then(|e| e.tail.as_ref()).and_then(|d| d.disposition.as_ref());
-            let name = disposition.and_then(|(_, ps)| param(ps, "filename")).or_else(|| param(&body.basic.parameter_list, "name")).unwrap_or_default();
+            let disposition =
+                extension_data.as_ref().and_then(|e| e.tail.as_ref()).and_then(|d| d.disposition.as_ref());
+            let name = disposition
+                .and_then(|(_, ps)| param(ps, "filename"))
+                .or_else(|| param(&body.basic.parameter_list, "name"))
+                .unwrap_or_default();
             if crate::invite::may_hold_invite(&ty.to_ascii_lowercase(), &name) {
                 return true;
             }
@@ -1048,7 +1146,9 @@ fn namespace_of(namespaces: &[(String, Option<char>, Namespace)], path: &str) ->
         Some((prefix, delim, Namespace::Other(_))) => {
             let rest = path.get(prefix.len()..).unwrap_or("");
             let d = delim.unwrap_or('/');
-            Namespace::Other(rest.split(d).next().filter(|s| !s.is_empty() && path.len() > prefix.len()).map(str::to_string))
+            Namespace::Other(
+                rest.split(d).next().filter(|s| !s.is_empty() && path.len() > prefix.len()).map(str::to_string),
+            )
         }
         Some((_, _, ns)) => ns.clone(),
     }
@@ -1073,7 +1173,10 @@ mod tests {
     fn vanished_ranges_are_cut_to_the_known_uids() {
         assert_eq!(expand(&SequenceSet::try_from("1:20,40").unwrap(), &[2, 5, 30, 40]), vec![2, 5, 40]);
         let t = std::time::Instant::now();
-        assert_eq!(expand(&SequenceSet::try_from("1:4000000000").unwrap(), &[3, 3_999_999_999]), vec![3, 3_999_999_999]);
+        assert_eq!(
+            expand(&SequenceSet::try_from("1:4000000000").unwrap(), &[3, 3_999_999_999]),
+            vec![3, 3_999_999_999]
+        );
         assert!(t.elapsed() < std::time::Duration::from_secs(1));
     }
 
@@ -1085,7 +1188,13 @@ mod tests {
             ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
             (
                 "SELECT QTest (QRESYNC (1796982001 11))",
-                vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "* VANISHED (EARLIER) 1:4000000000", "{tag} OK done"],
+                vec![
+                    "* 8 EXISTS",
+                    "* OK [UIDVALIDITY 1796982001] ok",
+                    "* OK [HIGHESTMODSEQ 16] ok",
+                    "* VANISHED (EARLIER) 1:4000000000",
+                    "{tag} OK done",
+                ],
             ),
         ]))
         .await;
@@ -1111,7 +1220,10 @@ mod tests {
         .await;
         let mut s = Session::open(&server(port)).await.unwrap();
         let rows = s.fetch_rows(&[7, 8, 9]).await.unwrap();
-        assert_eq!(rows.iter().map(|r| (r.uid, r.encrypted)).collect::<Vec<_>>(), vec![(7, true), (8, true), (9, false)]);
+        assert_eq!(
+            rows.iter().map(|r| (r.uid, r.encrypted)).collect::<Vec<_>>(),
+            vec![(7, true), (8, true), (9, false)]
+        );
     }
 
     /// A refused QRESYNC open (Dovecot: BAD "Too long argument") is followed by the older one, not by an error.
@@ -1119,8 +1231,14 @@ mod tests {
     async fn a_refused_qresync_open_falls_back() {
         let port = scripted(script(vec![
             ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
-            ("SELECT QTest (QRESYNC (1796982001 11 1:2))", vec!["{tag} BAD Error in IMAP command SELECT: Too long argument"]),
-            ("SELECT QTest (CONDSTORE)", vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "{tag} OK done"]),
+            (
+                "SELECT QTest (QRESYNC (1796982001 11 1:2))",
+                vec!["{tag} BAD Error in IMAP command SELECT: Too long argument"],
+            ),
+            (
+                "SELECT QTest (CONDSTORE)",
+                vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "{tag} OK done"],
+            ),
         ]))
         .await;
         let mut s = Session::open(&server(port)).await.unwrap();
@@ -1235,7 +1353,13 @@ mod tests {
         assert_eq!(prefix, "INBOX.");
         let get = |p: &str| list.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} in {list:?}"));
         assert_eq!(get("INBOX").special_use, Some("\\Inbox"));
-        for (path, role) in [("INBOX.Drafts", "\\Drafts"), ("INBOX.Sent", "\\Sent"), ("INBOX.Trash", "\\Trash"), ("INBOX.Junk", "\\Junk"), ("INBOX.Archive", "\\Archive")] {
+        for (path, role) in [
+            ("INBOX.Drafts", "\\Drafts"),
+            ("INBOX.Sent", "\\Sent"),
+            ("INBOX.Trash", "\\Trash"),
+            ("INBOX.Junk", "\\Junk"),
+            ("INBOX.Archive", "\\Archive"),
+        ] {
             assert_eq!(get(path).special_use, Some(role), "{path}");
             assert_eq!(get(path).namespace, Namespace::Personal);
         }
@@ -1273,7 +1397,10 @@ mod tests {
         assert_eq!((sel.exists, sel.uid_next, sel.highest_modseq), (8, 11, Some(16)));
         let r = r.expect("resynced");
         assert_eq!(r.vanished, vec![2, 3]);
-        assert_eq!(r.flags, vec![(5, vec!["\\Seen".to_string()]), (7, vec!["\\Flagged".to_string(), "$Work".to_string()])]);
+        assert_eq!(
+            r.flags,
+            vec![(5, vec!["\\Seen".to_string()]), (7, vec!["\\Flagged".to_string(), "$Work".to_string()])]
+        );
     }
 
     /// Opening a folder while another is open (no UNSELECT): what the server says of the folder left, before CLOSED,
@@ -1282,7 +1409,10 @@ mod tests {
     #[tokio::test]
     async fn what_came_before_closed_is_about_the_folder_left() {
         let port = scripted(script(vec![
-            ("SELECT Other (CONDSTORE)", vec!["* 30 EXISTS", "* OK [UIDVALIDITY 5] ok", "* OK [HIGHESTMODSEQ 70] ok", "{tag} OK done"]),
+            (
+                "SELECT Other (CONDSTORE)",
+                vec!["* 30 EXISTS", "* OK [UIDVALIDITY 5] ok", "* OK [HIGHESTMODSEQ 70] ok", "{tag} OK done"],
+            ),
             ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
             (
                 "SELECT QTest (QRESYNC (1796982001 11 1:10))",
@@ -1301,7 +1431,16 @@ mod tests {
                     "{tag} OK [READ-WRITE] Select completed",
                 ],
             ),
-            ("SELECT Third (QRESYNC (1796982001 16 1:10))", vec!["* VANISHED 9", "* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 17] ok", "{tag} OK done"]),
+            (
+                "SELECT Third (QRESYNC (1796982001 16 1:10))",
+                vec![
+                    "* VANISHED 9",
+                    "* 8 EXISTS",
+                    "* OK [UIDVALIDITY 1796982001] ok",
+                    "* OK [HIGHESTMODSEQ 17] ok",
+                    "{tag} OK done",
+                ],
+            ),
         ]))
         .await;
         let mut s = Session::open(&server(port)).await.unwrap();
@@ -1322,7 +1461,13 @@ mod tests {
             ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
             (
                 "SELECT QTest (QRESYNC (1796982001 11 1:10))",
-                vec!["* 4 EXISTS", "* OK [UIDVALIDITY 1800000000] UIDs valid", "* OK [UIDNEXT 5] next", "* OK [HIGHESTMODSEQ 3] Highest", "{tag} OK Select completed"],
+                vec![
+                    "* 4 EXISTS",
+                    "* OK [UIDVALIDITY 1800000000] UIDs valid",
+                    "* OK [UIDNEXT 5] next",
+                    "* OK [HIGHESTMODSEQ 3] Highest",
+                    "{tag} OK Select completed",
+                ],
             ),
         ]))
         .await;
@@ -1356,10 +1501,14 @@ mod tests {
         .await;
         let mut s = Session::open(&server(port)).await.unwrap();
         let rows = s.fetch_rows(&[7, 8]).await.unwrap();
-        let got: Vec<(u32, String, Vec<String>, u32)> = rows.iter().map(|r| (r.uid, r.subject.clone(), r.flags.clone(), r.size)).collect();
+        let got: Vec<(u32, String, Vec<String>, u32)> =
+            rows.iter().map(|r| (r.uid, r.subject.clone(), r.flags.clone(), r.size)).collect();
         assert_eq!(
             got,
-            vec![(7, "a".to_string(), vec!["\\Seen".to_string(), "\\Answered".to_string()], 100), (8, "b".to_string(), vec![], 50)]
+            vec![
+                (7, "a".to_string(), vec!["\\Seen".to_string(), "\\Answered".to_string()], 100),
+                (8, "b".to_string(), vec![], 50)
+            ]
         );
         assert_eq!(s.take_flag_updates(), vec![(20, vec!["\\Seen".to_string()])]);
         assert!(s.take_flag_updates().is_empty());
@@ -1392,7 +1541,8 @@ mod tests {
         assert_eq!(raws.iter().map(|r| r.0).collect::<Vec<_>>(), vec![7]);
     }
 
-    const SIGN_IN_PLAIN: [(&str, &[&str]); 2] = [("LOGIN", &["{tag} OK in"]), ("CAPABILITY", &["* CAPABILITY IMAP4rev1", "{tag} OK done"])];
+    const SIGN_IN_PLAIN: [(&str, &[&str]); 2] =
+        [("LOGIN", &["{tag} OK in"]), ("CAPABILITY", &["* CAPABILITY IMAP4rev1", "{tag} OK done"])];
 
     fn plain_script(rest: Vec<(&'static str, Vec<&'static str>)>) -> Vec<(&'static str, Vec<&'static str>)> {
         SIGN_IN_PLAIN.iter().map(|(c, a)| (*c, a.to_vec())).chain(rest).collect()
@@ -1485,12 +1635,19 @@ mod tests {
     async fn a_folder_without_uidvalidity_opens_but_proves_nothing() {
         let port = scripted(script(vec![
             ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDNEXT 4] ok", "{tag} OK done"]),
-            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 0] ok", "* OK [UIDNEXT 4] ok", "{tag} OK done"]),
+            (
+                "SELECT Box (CONDSTORE)",
+                vec!["* 3 EXISTS", "* OK [UIDVALIDITY 0] ok", "* OK [UIDNEXT 4] ok", "{tag} OK done"],
+            ),
             ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 0] ok", "{tag} OK [READ-WRITE] done"]),
             ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 7] ok", "{tag} OK done"]),
             (
                 "UID FETCH 1:2 (UID BODY.PEEK[HEADER.FIELDS (Message-ID)])",
-                vec!["* 1 FETCH (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {21}\r\nMessage-ID: <a@b>\r\n\r\n)", "* 2 FETCH (UID 2 BODY[HEADER.FIELDS (MESSAGE-ID)] {2}\r\n\r\n)", "{tag} OK done"],
+                vec![
+                    "* 1 FETCH (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {21}\r\nMessage-ID: <a@b>\r\n\r\n)",
+                    "* 2 FETCH (UID 2 BODY[HEADER.FIELDS (MESSAGE-ID)] {2}\r\n\r\n)",
+                    "{tag} OK done",
+                ],
             ),
         ]))
         .await;
@@ -1509,7 +1666,10 @@ mod tests {
     async fn refused_enable_falls_back_to_condstore() {
         let port = scripted(script(vec![
             ("ENABLE QRESYNC", vec!["{tag} NO not now"]),
-            ("SELECT QTest (CONDSTORE)", vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "{tag} OK done"]),
+            (
+                "SELECT QTest (CONDSTORE)",
+                vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "{tag} OK done"],
+            ),
         ]))
         .await;
         let mut s = Session::open(&server(port)).await.unwrap();

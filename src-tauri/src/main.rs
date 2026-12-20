@@ -13,13 +13,13 @@
 
 mod accent;
 mod certstore;
-mod menubar;
-mod notify;
-mod pagemove;
 mod keystore;
 mod lang;
 mod leftovers;
+mod menubar;
+mod notify;
 mod oldfolder;
+mod pagemove;
 mod pagestore;
 mod quick;
 mod safestorage;
@@ -197,7 +197,9 @@ fn main_window_again(app: &AppHandle) {
             match build_window(&app) {
                 Ok(()) => {
                     let origin = app.state::<Shared>().origin.lock().unwrap().clone();
-                    if let (Some(w), Some(url)) = (app.get_webview_window(MAIN), origin.and_then(|o| Url::parse(&format!("{o}/")).ok())) {
+                    if let (Some(w), Some(url)) =
+                        (app.get_webview_window(MAIN), origin.and_then(|o| Url::parse(&format!("{o}/")).ok()))
+                    {
                         let _ = w.navigate(url);
                         let _ = w.set_focus();
                     }
@@ -335,7 +337,8 @@ fn spike_buttons(webview: tauri::WebviewWindow) -> Option<(f64, f64)> {
         let content = win.contentView()?;
         let r = button.convertRect_toView(button.bounds(), Some(&content));
         let h = content.frame().size.height;
-        let y = if content.isFlipped() { r.origin.y + r.size.height / 2.0 } else { h - (r.origin.y + r.size.height / 2.0) };
+        let y =
+            if content.isFlipped() { r.origin.y + r.size.height / 2.0 } else { h - (r.origin.y + r.size.height / 2.0) };
         Some((r.origin.x + r.size.width / 2.0, y))
     }
     #[cfg(not(target_os = "macos"))]
@@ -352,7 +355,11 @@ fn spike_theme(app: AppHandle, scheme: String) {
     if !cfg!(any(debug_assertions, feature = "bench")) {
         return;
     }
-    let theme = match scheme.as_str() { "dark" => Some(tauri::Theme::Dark), "light" => Some(tauri::Theme::Light), _ => None };
+    let theme = match scheme.as_str() {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
     for w in app.webview_windows().values() {
         let _ = w.set_theme(theme);
     }
@@ -538,7 +545,6 @@ fn utc_now() -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
-
 async fn start(app: AppHandle) {
     // a data folder from 0.x that no 1.x moved yet: the screen pointing to 1.2.9, and nothing in the folder touched
     // (oldfolder.rs); "Start fresh instead" comes back here
@@ -571,7 +577,8 @@ async fn start(app: AppHandle) {
         Err(e) => {
             eprintln!("[spike] could not start: {e}");
             if let Some(w) = app.get_webview_window(MAIN) {
-                let msg = serde_json::to_string(&lang::trf("Brevduva could not start: {0}", &[&e.to_string()])).unwrap();
+                let msg =
+                    serde_json::to_string(&lang::trf("Brevduva could not start: {0}", &[&e.to_string()])).unwrap();
                 let _ = w.eval(format!("document.getElementById('t').textContent = {msg}"));
             }
         }
@@ -635,11 +642,16 @@ fn make_default(app: &AppHandle) {
     // NSString and CFString are the same object (toll-free bridged)
     let scheme = NSString::from_str("mailto");
     let handler = NSString::from_str(&app.config().identifier);
-    let status = unsafe { LSSetDefaultHandlerForURLScheme(Retained::as_ptr(&scheme).cast(), Retained::as_ptr(&handler).cast()) };
+    let status =
+        unsafe { LSSetDefaultHandlerForURLScheme(Retained::as_ptr(&scheme).cast(), Retained::as_ptr(&handler).cast()) };
     if status != 0 {
         eprintln!("[shell] could not become the default mail app (status {status})");
     }
-    default_said(status == 0, OPENS_LINKS, "Clicking an email address in a browser or another app starts a new message here.");
+    default_said(
+        status == 0,
+        OPENS_LINKS,
+        "Clicking an email address in a browser or another app starts a new message here.",
+    );
 }
 
 /// Windows: registers the app, for this user, as a mail app that can open mailto: links (its link type, its entry
@@ -662,18 +674,32 @@ fn make_default(_app: &AppHandle) {
         (format!(r"{link}\DefaultIcon"), "", "REG_SZ", icon.clone()),
         (format!(r"{link}\shell\open\command"), "", "REG_SZ", command),
         (caps.into(), "ApplicationName", "REG_SZ", APP_NAME.into()),
-        (caps.into(), "ApplicationDescription", "REG_SZ", "Mail, calendar and contacts for Nextcloud and any IMAP server".into()),
+        (
+            caps.into(),
+            "ApplicationDescription",
+            "REG_SZ",
+            "Mail, calendar and contacts for Nextcloud and any IMAP server".into(),
+        ),
         (caps.into(), "ApplicationIcon", "REG_SZ", icon),
         (format!(r"{caps}\URLAssociations"), "mailto", "REG_SZ", "Brevduva.mailto".into()),
         (format!(r"{client}\shell\open\command"), "", "REG_SZ", format!("\"{}\"", exe.display())),
-        (r"HKCU\Software\RegisteredApplications".into(), APP_NAME, "REG_SZ", r"Software\Clients\Mail\Brevduva\Capabilities".into()),
+        (
+            r"HKCU\Software\RegisteredApplications".into(),
+            APP_NAME,
+            "REG_SZ",
+            r"Software\Clients\Mail\Brevduva\Capabilities".into(),
+        ),
         (r"HKCU\Software\Classes\mailto\OpenWithProgids".into(), "Brevduva.mailto", "REG_NONE", String::new()),
     ];
     let mut ok = true;
     for (key, name, kind, value) in &keys {
         let mut cmd = std::process::Command::new("reg");
         cmd.args(["add", key]);
-        if name.is_empty() { cmd.arg("/ve"); } else { cmd.args(["/v", name]); }
+        if name.is_empty() {
+            cmd.arg("/ve");
+        } else {
+            cmd.args(["/v", name]);
+        }
         cmd.args(["/t", kind]);
         if *kind != "REG_NONE" {
             cmd.args(["/d", value]);
@@ -682,7 +708,10 @@ fn make_default(_app: &AppHandle) {
         ok &= cmd.output().map(|o| o.status.success()).unwrap_or(false);
     }
     // what an earlier build registered instead
-    let _ = std::process::Command::new("reg").args(["delete", r"HKCU\Software\Brevduva", "/f"]).creation_flags(0x0800_0000).output();
+    let _ = std::process::Command::new("reg")
+        .args(["delete", r"HKCU\Software\Brevduva", "/f"])
+        .creation_flags(0x0800_0000)
+        .output();
     // without this, Settings may go on with what it read before
     unsafe {
         use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
@@ -691,7 +720,11 @@ fn make_default(_app: &AppHandle) {
     if ok {
         let _ = open::that_detached("ms-settings:defaultapps?registeredAppUser=Brevduva");
     }
-    default_said(ok, "Choose Brevduva in Settings.", "Windows lets only you choose it: in the Settings window that opened, choose Brevduva for MAILTO.");
+    default_said(
+        ok,
+        "Choose Brevduva in Settings.",
+        "Windows lets only you choose it: in the Settings window that opened, choose Brevduva for MAILTO.",
+    );
 }
 
 /// Linux: makes the app's desktop file the one for mailto: links (xdg-mime); the .deb's and the .rpm's list mailto:
@@ -726,11 +759,7 @@ fn default_said(ok: bool, title: &'static str, how: &'static str) {
     rfd::MessageDialog::new()
         .set_level(if ok { rfd::MessageLevel::Info } else { rfd::MessageLevel::Warning })
         .set_title(lang::tr(if ok { title } else { "Brevduva could not be made the default mail app." }))
-        .set_description(lang::tr(if ok {
-            how
-        } else {
-            "Choose it in your system's default apps settings instead."
-        }))
+        .set_description(lang::tr(if ok { how } else { "Choose it in your system's default apps settings instead." }))
         .show();
 }
 
@@ -827,7 +856,12 @@ fn may_download(own: bool, url: &Url) -> bool {
 /// opener's webview settings, as WebKit's own window.open does, shared the main window's channel too: a drag in the
 /// composer moved the main window.) Same site, same storage: it shares localStorage and BroadcastChannel with the main
 /// window, which popout.ts hands the message over through.
-fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f64)>) -> tauri::Result<tauri::WebviewWindow> {
+fn build_app_window(
+    app: &AppHandle,
+    url: Url,
+    name: &str,
+    size: Option<(f64, f64)>,
+) -> tauri::Result<tauri::WebviewWindow> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let label = format!("window-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let handle = app.clone();
@@ -869,9 +903,7 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
         }
     }
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     let window = builder.build()?;
     quick::window_made(&window);
     traffic_lights_for(&window.as_ref().window());
@@ -889,7 +921,13 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
 /// name brought to the front. Async: on Windows a window built in a synchronous command never draws (WebView2 waits
 /// for the main thread the command holds), and stays white.
 #[tauri::command]
-async fn open_app_window(app: AppHandle, url: String, name: String, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
+async fn open_app_window(
+    app: AppHandle,
+    url: String,
+    name: String,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
     let url = Url::parse(&url).map_err(|e| e.to_string())?;
     if !is_own(&app, &url) {
         return Err("not one of the app's pages".into());
@@ -921,7 +959,8 @@ async fn print_document(app: AppHandle, html: String, title: String) -> Result<(
         use base64::Engine;
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let label = format!("print-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        let url = format!("data:text/html;charset=utf-8;base64,{}", base64::engine::general_purpose::STANDARD.encode(html));
+        let url =
+            format!("data:text/html;charset=utf-8;base64,{}", base64::engine::general_purpose::STANDARD.encode(html));
         let url = Url::parse(&url).map_err(|e| e.to_string())?;
         let printed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
@@ -932,7 +971,9 @@ async fn print_document(app: AppHandle, html: String, title: String) -> Result<(
             .on_navigation(|u| u.scheme() == "data")
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
             .on_page_load(move |webview, payload| {
-                if payload.event() == tauri::webview::PageLoadEvent::Finished && !printed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if payload.event() == tauri::webview::PageLoadEvent::Finished
+                    && !printed.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
                     // a moment for its pictures to be laid out
                     let webview = webview.clone();
                     tauri::async_runtime::spawn(async move {
@@ -974,7 +1015,11 @@ fn close_window(window: tauri::WebviewWindow) {
 
 /// `window.open` that reached the webview itself (bridge.js sends the app's own pages to open_app_window): the app's own
 /// address still gets a proper window of its own, anything else opens in the browser.
-fn open_window(app: &AppHandle, url: Url, _features: tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+fn open_window(
+    app: &AppHandle,
+    url: Url,
+    _features: tauri::webview::NewWindowFeatures,
+) -> tauri::webview::NewWindowResponse<tauri::Wry> {
     if is_own(app, &url) {
         // not inside WebView2's own callback, which would hold it up (see open_app_window)
         let app = app.clone();
@@ -1001,7 +1046,8 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview:
                 eprintln!("[spike] refused a download from {url}");
                 return false;
             }
-            let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
+            let name =
+                destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
             #[cfg(any(debug_assertions, feature = "bench"))]
             if let Some(dir) = std::env::var_os("BREVDUVA_SPIKE_DOWNLOADS") {
                 *destination = PathBuf::from(dir).join(&name);
@@ -1037,7 +1083,11 @@ fn read_config(app: &AppHandle) -> Value {
 }
 
 fn read_config_at(path: &std::path::Path) -> Value {
-    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }
 
 fn write_config(app: &AppHandle, key: &str, value: Value) {
@@ -1065,7 +1115,8 @@ fn update_config_at(path: &std::path::Path, change: impl FnOnce(&mut Value) -> b
     }
     // written whole, then put in place: a reader never sees half a file
     let tmp = path.with_extension("json.tmp");
-    let written = std::fs::write(&tmp, serde_json::to_string_pretty(&config).unwrap()).and_then(|()| std::fs::rename(&tmp, path));
+    let written =
+        std::fs::write(&tmp, serde_json::to_string_pretty(&config).unwrap()).and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {
         eprintln!("[spike] could not save settings: {e}");
     }
@@ -1084,7 +1135,12 @@ fn apply_look(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
         use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
         let result = if want_look(app) {
-            apply_vibrancy(&w, NSVisualEffectMaterial::Sidebar, Some(NSVisualEffectState::FollowsWindowActiveState), None)
+            apply_vibrancy(
+                &w,
+                NSVisualEffectMaterial::Sidebar,
+                Some(NSVisualEffectState::FollowsWindowActiveState),
+                None,
+            )
         } else {
             clear_vibrancy(&w).map(|_| ())
         };
@@ -1134,7 +1190,12 @@ fn saved_bounds(app: &AppHandle) -> Bounds {
         .iter()
         .map(|m| {
             let s = m.scale_factor();
-            (m.position().x as f64 / s, m.position().y as f64 / s, m.size().width as f64 / s, m.size().height as f64 / s)
+            (
+                m.position().x as f64 / s,
+                m.position().y as f64 / s,
+                m.size().width as f64 / s,
+                m.size().height as f64 / s,
+            )
         })
         .collect();
     bounds_from(&read_config(app)["bounds"], &screens)
@@ -1247,10 +1308,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         builder = builder.maximized(true);
     }
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .transparent(true);
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true).transparent(true);
     let window = builder.build()?;
     traffic_lights_for(&window.as_ref().window());
     let_page_open_windows(&window);
@@ -1283,8 +1341,22 @@ fn let_page_open_windows(window: &tauri::WebviewWindow) {
 /// WebView2's names for the browser's own right-click items (Windows): these go, anything else (spelling, editing, Copy
 /// Link) stays.
 const BROWSER_ITEMS: &[&str] = &[
-    "back", "forward", "reload", "saveAs", "print", "createQrCode", "inspectElement", "share", "webCapture",
-    "openLinkInNewWindow", "saveLinkAs", "saveImageAs", "copyImageLocation", "copyLinkToHighlight", "other", "magnify",
+    "back",
+    "forward",
+    "reload",
+    "saveAs",
+    "print",
+    "createQrCode",
+    "inspectElement",
+    "share",
+    "webCapture",
+    "openLinkInNewWindow",
+    "saveLinkAs",
+    "saveImageAs",
+    "copyImageLocation",
+    "copyLinkToHighlight",
+    "other",
+    "magnify",
 ];
 
 /// A right-click item of WebView2's that is the browser's, not the page's (Windows).
@@ -1356,8 +1428,17 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
                 let keep = item.is_separator()
                     || matches!(
                         item.stock_action(),
-                        A::SpellingGuess | A::NoGuessesFound | A::IgnoreSpelling | A::LearnSpelling | A::CopyLinkToClipboard
-                            | A::CopyImageToClipboard | A::Cut | A::Copy | A::Paste | A::Delete | A::SelectAll
+                        A::SpellingGuess
+                            | A::NoGuessesFound
+                            | A::IgnoreSpelling
+                            | A::LearnSpelling
+                            | A::CopyLinkToClipboard
+                            | A::CopyImageToClipboard
+                            | A::Cut
+                            | A::Copy
+                            | A::Paste
+                            | A::Delete
+                            | A::SelectAll
                     );
                 if !keep {
                     menu.remove(&item);
@@ -1378,7 +1459,7 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
     });
     #[cfg(windows)]
     let _ = window.with_webview(|pw| unsafe {
-        use webview2_com::{Microsoft::Web::WebView2::Win32::*, ContextMenuRequestedEventHandler};
+        use webview2_com::{ContextMenuRequestedEventHandler, Microsoft::Web::WebView2::Win32::*};
         use windows::core::{Interface, PWSTR};
         let Ok(core) = pw.controller().CoreWebView2() else { return };
         let Ok(core) = core.cast::<ICoreWebView2_11>() else { return };
@@ -1425,13 +1506,24 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let mac = cfg!(target_os = "macos");
-    let item = |id: &str, label: &'static str, accel: Option<&str>| MenuItem::with_id(app, id, lang::tr(label), true, accel);
+    let item =
+        |id: &str, label: &'static str, accel: Option<&str>| MenuItem::with_id(app, id, lang::tr(label), true, accel);
     // the standard items: the system's names in English, the app's own in Swedish (lang.rs)
     let sys = lang::system;
     let settings = item("settings", if mac { "Settings…" } else { "Settings" }, Some("CmdOrCtrl+,"))?;
     // ⌘N / Ctrl+N makes a new one of what the window shows (set_view)
     let new_message = item(NEW_ITEM, new_label(), Some("CmdOrCtrl+N"))?;
-    let file = Submenu::with_id_and_items(app, FILE_MENU, lang::tr("File"), true, &[&new_message, &PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::close_window(app, sys("Close Window"))?])?;
+    let file = Submenu::with_id_and_items(
+        app,
+        FILE_MENU,
+        lang::tr("File"),
+        true,
+        &[
+            &new_message,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, sys("Close Window"))?,
+        ],
+    )?;
     let edit = Submenu::with_items(
         app,
         lang::tr("Edit"),
@@ -1472,7 +1564,13 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     if !mac {
         view.insert(&menu_bar, 4)?;
     }
-    let window = Submenu::with_id_and_items(app, "window-menu", lang::tr("Window"), true, &[&PredefinedMenuItem::minimize(app, sys("Minimize"))?, &PredefinedMenuItem::maximize(app, sys("Maximize"))?])?;
+    let window = Submenu::with_id_and_items(
+        app,
+        "window-menu",
+        lang::tr("Window"),
+        true,
+        &[&PredefinedMenuItem::minimize(app, sys("Minimize"))?, &PredefinedMenuItem::maximize(app, sys("Maximize"))?],
+    )?;
     let (update_action, update_auto) = updater::menu_items(app)?;
     // as src/main.ts: the logs and the data folder, for when something needs looking into
     let help = Submenu::with_id_and_items(
@@ -1623,7 +1721,11 @@ fn set_view(app: AppHandle, view: String) {
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let item = handle.menu().and_then(|m| m.get(FILE_MENU)).and_then(|f| f.as_submenu().and_then(|s| s.get(NEW_ITEM))).and_then(|i| i.as_menuitem().cloned());
+        let item = handle
+            .menu()
+            .and_then(|m| m.get(FILE_MENU))
+            .and_then(|f| f.as_submenu().and_then(|s| s.get(NEW_ITEM)))
+            .and_then(|i| i.as_menuitem().cloned());
         if let Some(item) = item {
             let _ = item.set_text(lang::tr(new_label()));
         }
@@ -1703,7 +1805,11 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         MenuAct::DevTools => {
             if let Some(w) = app.get_webview_window(MAIN) {
-                if w.is_devtools_open() { w.close_devtools() } else { w.open_devtools() }
+                if w.is_devtools_open() {
+                    w.close_devtools()
+                } else {
+                    w.open_devtools()
+                }
             }
         }
         MenuAct::Nothing => {}
@@ -1744,9 +1850,41 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
         // the system-wide New Message shortcut (quick.rs), registered once the service is up
         .plugin(quick::plugin())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_language, set_view, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, oldfolder::old_folder, oldfolder::old_folder_start_fresh, quick::quick_compose, smart::pick_model_file])
+        .invoke_handler(tauri::generate_handler![
+            bridge_ready,
+            focus_window,
+            open_app_window,
+            close_app_window,
+            close_window,
+            print_document,
+            updater::update_notice,
+            updater::update_notice_action,
+            open_talk,
+            talk_apps,
+            set_talk_app,
+            set_language,
+            set_view,
+            set_native_look,
+            set_menubar,
+            toggle_menu,
+            spike_log,
+            spike_menu,
+            spike_notify,
+            spike_delivered,
+            spike_snapshot,
+            spike_buttons,
+            spike_theme,
+            service::events,
+            pagemove::page_memory,
+            oldfolder::old_folder,
+            oldfolder::old_folder_start_fresh,
+            quick::quick_compose,
+            smart::pick_model_file
+        ])
         // the core's routes, for the page on the app's own scheme (adapters/tauri)
-        .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| service::answer(ctx.app_handle(), req, responder))
+        .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| {
+            service::answer(ctx.app_handle(), req, responder)
+        })
         .menu(|app| {
             // the language the page last chose, so the menus are in it from the start (lang.rs)
             lang::set_swedish(lang::is_swedish(read_config(app)["language"].as_str().unwrap_or("")));
@@ -1755,7 +1893,13 @@ fn main() {
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
             // AppKit puts the traffic lights back where it wants them on these
-            if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::ThemeChanged(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            if matches!(
+                event,
+                WindowEvent::Resized(_)
+                    | WindowEvent::Focused(_)
+                    | WindowEvent::ThemeChanged(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+            ) {
                 traffic_lights_for(window);
             }
             if let WindowEvent::Destroyed = event {
@@ -1772,7 +1916,8 @@ fn main() {
                     let app = window.app_handle();
                     let shared = app.state::<Shared>();
                     let mut named = shared.named.lock().unwrap();
-                    let gone: Vec<String> = named.iter().filter(|(_, l)| l.as_str() == window.label()).map(|(n, _)| n.clone()).collect();
+                    let gone: Vec<String> =
+                        named.iter().filter(|(_, l)| l.as_str() == window.label()).map(|(n, _)| n.clone()).collect();
                     for n in gone {
                         named.remove(&n);
                         let _ = app.emit("brevduva:window-closed", json!({ "name": n }));
@@ -1871,7 +2016,11 @@ mod tests {
     }
 
     fn tempfile_dir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("brevduva-config-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!(
+            "brevduva-config-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -1881,7 +2030,9 @@ mod tests {
     #[test]
     fn capabilities_grant_only_what_each_page_needs() {
         let read = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
-        let perms = |v: &serde_json::Value| v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let perms = |v: &serde_json::Value| {
+            v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
         let main = read(include_str!("../capabilities/default.json"));
         assert!(main.get("remote").is_none(), "the app's windows' commands are for their own pages only");
         assert!(perms(&main).iter().all(|p| !p.starts_with("allow-spike-") && p != "allow-page-memory"), "{main}");
@@ -1914,7 +2065,10 @@ mod tests {
         let mut inner = (1280.0, 820.0);
         for _ in 0..3 {
             let kept = super::bounds_to_note(serde_json::Value::Null, false, Some((100.4, 80.6, inner.0, inner.1)));
-            assert_eq!(kept, serde_json::json!({ "x": 100.0, "y": 81.0, "width": 1280.0, "height": 820.0, "maximized": false }));
+            assert_eq!(
+                kept,
+                serde_json::json!({ "x": 100.0, "y": 81.0, "width": 1280.0, "height": 820.0, "maximized": false })
+            );
             // the next start: build_window's inner_size
             inner = (kept["width"].as_f64().unwrap(), kept["height"].as_f64().unwrap());
         }
@@ -1958,7 +2112,10 @@ mod tests {
     #[test]
     fn plain_paths() {
         use std::path::PathBuf;
-        assert_eq!(super::plain_path(PathBuf::from(r"\\?\C:\Users\a\AppData\Local\Brevduva")), PathBuf::from(r"C:\Users\a\AppData\Local\Brevduva"));
+        assert_eq!(
+            super::plain_path(PathBuf::from(r"\\?\C:\Users\a\AppData\Local\Brevduva")),
+            PathBuf::from(r"C:\Users\a\AppData\Local\Brevduva")
+        );
         assert_eq!(super::plain_path(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\?\UNC\server\share"));
         assert_eq!(super::plain_path(PathBuf::from("/usr/lib/Brevduva")), PathBuf::from("/usr/lib/Brevduva"));
     }
@@ -2048,7 +2205,10 @@ mod tests {
             m("mailto:a@example.com,%20b@example.com?to=c@example.com&Subject=Hi%20there&subject=no&BODY=Line%0Atwo"),
             json!({ "compose": "a@example.com, b@example.com, c@example.com", "subject": "Hi there", "body": "Line\ntwo" })
         );
-        assert_eq!(m("mailto:?to=x@example.com&cc=y@example.com"), json!({ "compose": "x@example.com", "subject": "", "body": "" }));
+        assert_eq!(
+            m("mailto:?to=x@example.com&cc=y@example.com"),
+            json!({ "compose": "x@example.com", "subject": "", "body": "" })
+        );
         assert_eq!(m("mailto:j%C3%B6rg@example.com")["compose"], "jörg@example.com");
         // the same limits as Electron's
         let long = format!("mailto:a@example.com?subject={}", "x".repeat(2000));
@@ -2089,12 +2249,21 @@ mod tests {
         assert_eq!(b, Bounds { position: Some((100.0, 50.0)), width: 1000.0, height: 700.0, maximized: true });
         // the screen it was on has gone
         assert_eq!(bounds_from(&json!({ "x": 2000, "y": 50 }), &screen).position, None);
-        assert_eq!(bounds_from(&json!({ "x": 2000, "y": 50 }), &[screen[0], (1440.0, 0.0, 1920.0, 1080.0)]).position, Some((2000.0, 50.0)));
+        assert_eq!(
+            bounds_from(&json!({ "x": 2000, "y": 50 }), &[screen[0], (1440.0, 0.0, 1920.0, 1080.0)]).position,
+            Some((2000.0, 50.0))
+        );
         // the title bar above the screen
         assert_eq!(bounds_from(&json!({ "x": 100, "y": -20 }), &screen).position, None);
         // too small, or nothing saved: the default size, no place
-        assert_eq!(bounds_from(&json!({ "width": 300, "height": 200 }), &screen), Bounds { position: None, width: 1280.0, height: 820.0, maximized: false });
-        assert_eq!(bounds_from(&serde_json::Value::Null, &[]), Bounds { position: None, width: 1280.0, height: 820.0, maximized: false });
+        assert_eq!(
+            bounds_from(&json!({ "width": 300, "height": 200 }), &screen),
+            Bounds { position: None, width: 1280.0, height: 820.0, maximized: false }
+        );
+        assert_eq!(
+            bounds_from(&serde_json::Value::Null, &[]),
+            Bounds { position: None, width: 1280.0, height: 820.0, maximized: false }
+        );
     }
 
     /// A maximized window keeps the size it had before; otherwise its place and size now are noted.
@@ -2107,7 +2276,10 @@ mod tests {
             note(before.clone(), false, Some((1.4, 2.6, 1000.2, 700.0))),
             json!({ "x": 1.0, "y": 3.0, "width": 1000.0, "height": 700.0, "maximized": false })
         );
-        assert_eq!(note(before, true, Some((0.0, 0.0, 1440.0, 900.0))), json!({ "x": 10.0, "y": 20.0, "width": 900.0, "height": 600.0, "maximized": true }));
+        assert_eq!(
+            note(before, true, Some((0.0, 0.0, 1440.0, 900.0))),
+            json!({ "x": 10.0, "y": 20.0, "width": 900.0, "height": 600.0, "maximized": true })
+        );
         assert_eq!(note(json!("junk"), true, None), json!({ "maximized": true }));
     }
 

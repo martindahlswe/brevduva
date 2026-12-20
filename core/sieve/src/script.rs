@@ -13,7 +13,8 @@ pub const SCRIPT_NAME: &str = "ncmail";
 const FIELDS: [&str; 8] = ["from", "to", "cc", "subject", "list-id", "size", "header", "body"];
 /// "address-is": the address in the field is exactly the value (any case), not the whole header: `from` "bo@x.test"
 /// doesn't match jumbo@x.test or "bo@x.test.evil".
-const OPS: [&str; 10] = ["contains", "is", "not-contains", "starts-with", "ends-with", "matches", "exists", "over", "under", "address-is"];
+const OPS: [&str; 10] =
+    ["contains", "is", "not-contains", "starts-with", "ends-with", "matches", "exists", "over", "under", "address-is"];
 /// The fields that hold addresses, for "address-is" (on another field it is "is").
 const ADDRESS_FIELDS: [&str; 3] = ["from", "to", "cc"];
 /// The longest header name a condition may test.
@@ -118,7 +119,15 @@ impl Check {
         p
     }
     /// A string (absent: `default`, or "Required" without one), at most `max` long, at least `min`.
-    fn string(&mut self, o: &Map<String, Value>, path: &[String], k: &str, default: Option<&str>, min: usize, max: usize) -> String {
+    fn string(
+        &mut self,
+        o: &Map<String, Value>,
+        path: &[String],
+        k: &str,
+        default: Option<&str>,
+        min: usize,
+        max: usize,
+    ) -> String {
         let p = Self::at(path, k);
         match o.get(k) {
             None => match default {
@@ -153,7 +162,14 @@ impl Check {
             }
         }
     }
-    fn choice(&mut self, o: &Map<String, Value>, path: &[String], k: &str, default: Option<&str>, options: &[&str]) -> String {
+    fn choice(
+        &mut self,
+        o: &Map<String, Value>,
+        path: &[String],
+        k: &str,
+        default: Option<&str>,
+        options: &[&str],
+    ) -> String {
         let p = Self::at(path, k);
         match o.get(k) {
             None => match default {
@@ -180,7 +196,15 @@ impl Check {
         }
     }
     /// An array of `min`..=`max` items (absent: `default`).
-    fn array<'a>(&mut self, o: &'a Map<String, Value>, path: &[String], k: &str, default: bool, min: usize, max: usize) -> Option<&'a Vec<Value>> {
+    fn array<'a>(
+        &mut self,
+        o: &'a Map<String, Value>,
+        path: &[String],
+        k: &str,
+        default: bool,
+        min: usize,
+        max: usize,
+    ) -> Option<&'a Vec<Value>> {
         let p = Self::at(path, k);
         match o.get(k) {
             None => {
@@ -207,12 +231,18 @@ impl Check {
 }
 
 fn one_of(options: &[&str]) -> String {
-    format!("Invalid option: expected one of {}", options.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join("|"))
+    format!(
+        "Invalid option: expected one of {}",
+        options.iter().map(|o| format!("\"{o}\"")).collect::<Vec<_>>().join("|")
+    )
 }
 
 fn is_day(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 /// The settings as sent (NCMail's configSchema): unknown keys left out, defaults filled in.
@@ -241,7 +271,9 @@ pub fn parse_config(v: &Value) -> Result<Config, Vec<Issue>> {
                         cfg.vacation.days = f as i64;
                     }
                 }
-                Some(v) => c.issue(&Check::at(&p, "days"), format!("Invalid input: expected number, received {}", js_type(v))),
+                Some(v) => {
+                    c.issue(&Check::at(&p, "days"), format!("Invalid input: expected number, received {}", js_type(v)))
+                }
             }
             for k in ["from", "to"] {
                 match vo.get(k) {
@@ -253,8 +285,12 @@ pub fn parse_config(v: &Value) -> Result<Config, Vec<Issue>> {
                             cfg.vacation.to = Some(s.clone());
                         }
                     }
-                    Some(Value::String(_)) => c.issue(&Check::at(&p, k), "Invalid string: must match pattern /^\\d{4}-\\d{2}-\\d{2}$/"),
-                    Some(v) => c.issue(&Check::at(&p, k), format!("Invalid input: expected string, received {}", js_type(v))),
+                    Some(Value::String(_)) => {
+                        c.issue(&Check::at(&p, k), "Invalid string: must match pattern /^\\d{4}-\\d{2}-\\d{2}$/")
+                    }
+                    Some(v) => {
+                        c.issue(&Check::at(&p, k), format!("Invalid input: expected string, received {}", js_type(v)))
+                    }
                 }
             }
         }
@@ -278,7 +314,14 @@ pub fn parse_config(v: &Value) -> Result<Config, Vec<Issue>> {
                     let field = c.choice(co, &cp, "field", None, &FIELDS);
                     let op = c.choice(co, &cp, "op", None, &OPS);
                     // "exists" needs no text
-                    let value = c.string(co, &cp, "value", if op == "exists" { Some("") } else { None }, if op == "exists" { 0 } else { 1 }, 200);
+                    let value = c.string(
+                        co,
+                        &cp,
+                        "value",
+                        if op == "exists" { Some("") } else { None },
+                        if op == "exists" { 0 } else { 1 },
+                        200,
+                    );
                     let header = if field == "header" {
                         let h = c.string(co, &cp, "header", None, 1, MAX_HEADER);
                         if !h.is_empty() && !is_header_name(&h) {
@@ -347,7 +390,8 @@ fn lit(s: &str) -> String {
 
 fn text_block(s: &str) -> String {
     let crlf = s.replace("\r\n", "\n").replace('\n', "\r\n");
-    let lines: Vec<String> = crlf.split("\r\n").map(|l| if l.starts_with('.') { format!(".{l}") } else { l.to_string() }).collect();
+    let lines: Vec<String> =
+        crlf.split("\r\n").map(|l| if l.starts_with('.') { format!(".{l}") } else { l.to_string() }).collect();
     format!("text:\r\n{}\r\n.\r\n", lines.join("\r\n"))
 }
 
@@ -370,7 +414,8 @@ fn parse_int(s: &str) -> Option<f64> {
 /// A size condition's value as a number and Sieve's unit: "5" (MB), "500K", "2M"; at least 1.
 fn size_of(value: &str) -> (f64, char) {
     let n = parse_int(value).filter(|n| *n != 0.0).unwrap_or(1.0).max(1.0);
-    let rest = value.trim().trim_start_matches(['+', '-']).trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
+    let rest =
+        value.trim().trim_start_matches(['+', '-']).trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
     let unit = match rest.chars().next().map(|c| c.to_ascii_uppercase()) {
         Some('K') => 'K',
         Some('G') => 'G',
@@ -415,9 +460,15 @@ pub fn unsupported(script: &str, server: &[String]) -> Option<String> {
         }
         let sentence = match need.as_str() {
             "vacation" => "Your mail server doesn't support automatic replies in filters.".to_string(),
-            "date" | "relational" => "Your mail server doesn't support start and end dates for automatic replies.".to_string(),
-            "fileinto" | "mailbox" => "Your mail server doesn't support filters that move messages to folders.".to_string(),
-            "imap4flags" => "Your mail server doesn't support filters that mark messages as read, starred or labelled.".to_string(),
+            "date" | "relational" => {
+                "Your mail server doesn't support start and end dates for automatic replies.".to_string()
+            }
+            "fileinto" | "mailbox" => {
+                "Your mail server doesn't support filters that move messages to folders.".to_string()
+            }
+            "imap4flags" => {
+                "Your mail server doesn't support filters that mark messages as read, starred or labelled.".to_string()
+            }
             "copy" => "Your mail server doesn't support filters that forward a copy.".to_string(),
             "body" => "Your mail server's filters can't look at the message text.".to_string(),
             other => format!("Your mail server doesn't support the Sieve extension \"{other}\"."),
@@ -445,8 +496,13 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
     let v = &cfg.vacation;
     if v.enabled && !js_trim(&v.body).is_empty() {
         add(&mut need, "vacation");
-        let addrs = if own_addresses.is_empty() { String::new() } else { format!(" :addresses [{}]", own_addresses.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")) };
-        let subject = if js_trim(&v.subject).is_empty() { String::new() } else { format!(" :subject {}", q(&v.subject)) };
+        let addrs = if own_addresses.is_empty() {
+            String::new()
+        } else {
+            format!(" :addresses [{}]", own_addresses.iter().map(|a| q(a)).collect::<Vec<_>>().join(", "))
+        };
+        let subject =
+            if js_trim(&v.subject).is_empty() { String::new() } else { format!(" :subject {}", q(&v.subject)) };
         let call = format!("vacation :days {}{subject}{addrs} {};", v.days, text_block(&v.body));
         if v.from.is_some() || v.to.is_some() {
             add(&mut need, "date");
@@ -484,7 +540,9 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
                     ("header", format!(" {}", q(if c.field == "header" { &c.header } else { &c.field })))
                 };
                 match c.op.as_str() {
-                    "address-is" if ADDRESS_FIELDS.contains(&c.field.as_str()) => format!("address :is :all{h} {}", q(&c.value)),
+                    "address-is" if ADDRESS_FIELDS.contains(&c.field.as_str()) => {
+                        format!("address :is :all{h} {}", q(&c.value))
+                    }
                     "exists" => format!("exists{h}"),
                     "not-contains" => format!("not {test} :contains{h} {}", q(&c.value)),
                     "is" | "address-is" => format!("{test} :is{h} {}", q(&c.value)),
@@ -516,7 +574,11 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
             }
         }
         let mut acts: Vec<String> = Vec::new();
-        let fl = if flags.is_empty() { String::new() } else { format!(" :flags [{}]", flags.iter().map(|f| q(f)).collect::<Vec<_>>().join(", ")) };
+        let fl = if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" :flags [{}]", flags.iter().map(|f| q(f)).collect::<Vec<_>>().join(", "))
+        };
         if !flags.is_empty() {
             add(&mut need, "imap4flags");
         }
@@ -537,14 +599,26 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
                 acts.push("stop;".into());
             }
         }
-        let cond = if tests.len() == 1 { tests[0].clone() } else { format!("{}({})", if r.matching == "all" { "allof" } else { "anyof" }, tests.join(", ")) };
+        let cond = if tests.len() == 1 {
+            tests[0].clone()
+        } else {
+            format!("{}({})", if r.matching == "all" { "allof" } else { "anyof" }, tests.join(", "))
+        };
         let name = r.name.replace(['\r', '\n'], " ");
-        body.push(format!("# {}\r\nif {cond} {{\r\n  {}\r\n}}", if name.is_empty() { "Rule" } else { &name }, acts.join("\r\n  ")));
+        body.push(format!(
+            "# {}\r\nif {cond} {{\r\n  {}\r\n}}",
+            if name.is_empty() { "Rule" } else { &name },
+            acts.join("\r\n  ")
+        ));
     }
 
     need.sort_unstable();
-    let embedded = base64::engine::general_purpose::STANDARD.encode(serde_json::to_string(cfg).expect("settings serialise"));
-    let mut parts = vec!["# Managed by Mail. Change these rules in the app; edits made here are overwritten.".to_string(), format!("# ncmail:config:{embedded}")];
+    let embedded =
+        base64::engine::general_purpose::STANDARD.encode(serde_json::to_string(cfg).expect("settings serialise"));
+    let mut parts = vec![
+        "# Managed by Mail. Change these rules in the app; edits made here are overwritten.".to_string(),
+        format!("# ncmail:config:{embedded}"),
+    ];
     if !need.is_empty() {
         parts.push(format!("require [{}];", need.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ")));
     }
@@ -562,12 +636,15 @@ pub fn read_config(script: Option<&str>) -> Option<Config> {
 fn stored_config(script: &str) -> Option<Config> {
     let b64 = script.split('\n').find_map(|l| {
         let rest = l.strip_prefix("# ncmail:config:")?;
-        let run: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')).collect();
+        let run: String =
+            rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')).collect();
         (!run.is_empty()).then_some(run)
     })?;
     let lenient = base64::engine::GeneralPurpose::new(
         &base64::alphabet::STANDARD,
-        base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true).with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
     );
     let clean: String = b64.split('=').next().unwrap_or_default().to_string();
     let bytes = lenient.decode(clean.as_bytes()).ok()?;
@@ -583,29 +660,44 @@ mod tests {
     fn extensions_the_server_lacks_are_said_plainly() {
         let ext = |l: &str| l.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         let script = "# Managed by Mail.\r\n# ncmail:config:e30=\r\nrequire [\"copy\", \"date\", \"fileinto\", \"imap4flags\", \"mailbox\", \"relational\", \"vacation\"];\r\nvacation \"x\";\r\n";
-        assert_eq!(crate::parse::required(script), ["copy", "date", "fileinto", "imap4flags", "mailbox", "relational", "vacation"]);
+        assert_eq!(
+            crate::parse::required(script),
+            ["copy", "date", "fileinto", "imap4flags", "mailbox", "relational", "vacation"]
+        );
         // all there, or the server didn't list them: nothing said (the server checks the script itself)
         assert_eq!(unsupported(script, &ext("copy date fileinto imap4flags mailbox relational vacation body")), None);
         assert_eq!(unsupported(script, &[]), None);
         // one sentence per thing, in the script's order, each once
         assert_eq!(
             unsupported(script, &ext("fileinto imap4flags copy date vacation")).as_deref(),
-            Some("Your mail server doesn't support filters that move messages to folders. Your mail server doesn't support start and end dates for automatic replies. Change those settings and save again.")
+            Some(
+                "Your mail server doesn't support filters that move messages to folders. Your mail server doesn't support start and end dates for automatic replies. Change those settings and save again."
+            )
         );
         assert_eq!(
-            unsupported("require \"body\";\r\nif body :text :contains \"x\" { keep; }\r\n", &ext("fileinto")).as_deref(),
+            unsupported("require \"body\";\r\nif body :text :contains \"x\" { keep; }\r\n", &ext("fileinto"))
+                .as_deref(),
             Some("Your mail server's filters can't look at the message text. Change those settings and save again.")
         );
-        assert_eq!(unsupported("require [\"Foo\"];", &ext("fileinto")).as_deref(), Some("Your mail server doesn't support the Sieve extension \"foo\". Change those settings and save again."));
+        assert_eq!(
+            unsupported("require [\"Foo\"];", &ext("fileinto")).as_deref(),
+            Some("Your mail server doesn't support the Sieve extension \"foo\". Change those settings and save again.")
+        );
         // the server's list is read without regard to case
         assert_eq!(unsupported("require \"copy\";", &ext("COPY")), None);
         // only require commands count, also when there are several
         let two = "require \"vacation\"; # \"copy\"\r\nif header :is \"x\" \"require\" { keep; }\r\nrequire [\"imap4flags\"];";
         assert_eq!(crate::parse::required(two), ["vacation", "imap4flags"]);
         // what the app builds is checked from its own require line
-        let cfg = parse_config(&serde_json::json!({ "vacation": { "enabled": true, "body": "Away" }, "rules": [] })).unwrap();
+        let cfg =
+            parse_config(&serde_json::json!({ "vacation": { "enabled": true, "body": "Away" }, "rules": [] })).unwrap();
         let built = build_script(&cfg, &[]);
-        assert_eq!(unsupported(&built, &ext("fileinto")).as_deref(), Some("Your mail server doesn't support automatic replies in filters. Change those settings and save again."));
+        assert_eq!(
+            unsupported(&built, &ext("fileinto")).as_deref(),
+            Some(
+                "Your mail server doesn't support automatic replies in filters. Change those settings and save again."
+            )
+        );
     }
     use serde_json::json;
 
@@ -618,12 +710,18 @@ mod tests {
         }))
         .unwrap();
         let s = build_script(&cfg, &["me@x.test".into()]);
-        assert!(s.contains("require [\"date\", \"fileinto\", \"imap4flags\", \"mailbox\", \"relational\", \"vacation\"];"), "{s}");
+        assert!(
+            s.contains("require [\"date\", \"fileinto\", \"imap4flags\", \"mailbox\", \"relational\", \"vacation\"];"),
+            "{s}"
+        );
         assert!(s.contains("header :matches \"from\" \"news\\\\**\""), "{s}");
         assert!(s.contains("text:\r\nHej\r\n..punkt\r\n.\r\n"), "{s}");
         assert!(s.contains("fileinto :create :flags [\"\\\\Seen\"] \"Nyheter\";\r\n  stop;"), "{s}");
         assert_eq!(read_config(Some(&s)), Some(cfg));
-        assert!(parse_config(&json!({ "rules": [{ "id": "x", "conditions": [], "actions": [{ "type": "read" }] }] })).is_err());
+        assert!(
+            parse_config(&json!({ "rules": [{ "id": "x", "conditions": [], "actions": [{ "type": "read" }] }] }))
+                .is_err()
+        );
         assert_eq!(js_int(1e22), "1e+22");
         assert_eq!(js_int(12345678901234567890.0), "12345678901234567000");
     }
@@ -656,7 +754,10 @@ mod tests {
         }))
         .unwrap();
         let s = build_script(&cfg, &[]);
-        assert!(s.contains("if address :is :all \"from\" \"bo@x.test\" {\r\n  fileinto :create \"Junk\";\r\n  stop;\r\n}"), "{s}");
+        assert!(
+            s.contains("if address :is :all \"from\" \"bo@x.test\" {\r\n  fileinto :create \"Junk\";\r\n  stop;\r\n}"),
+            "{s}"
+        );
         assert!(!s.contains("header :contains \"from\""), "{s}");
         // only address fields hold an address: elsewhere it is the whole header
         assert!(s.contains("if header :is \"subject\" \"Hi\""), "{s}");
@@ -703,7 +804,9 @@ mod tests {
 
     #[test]
     fn refuses_bad_headers() {
-        let bad = |h: &str| parse_config(&json!({ "rules": [{ "id": "r", "conditions": [{ "field": "header", "header": h, "op": "contains", "value": "x" }], "actions": [{ "type": "read" }] }] })).is_err();
+        let bad = |h: &str| {
+            parse_config(&json!({ "rules": [{ "id": "r", "conditions": [{ "field": "header", "header": h, "op": "contains", "value": "x" }], "actions": [{ "type": "read" }] }] })).is_err()
+        };
         assert!(bad(""));
         assert!(bad("X-Bad: header"));
         assert!(bad("Spaced name"));
@@ -713,14 +816,27 @@ mod tests {
         assert!(parse_config(&json!({ "rules": [{ "id": "r", "conditions": [{ "field": "to", "op": "contains", "value": "" }], "actions": [{ "type": "read" }] }] })).is_err());
         assert!(parse_config(&json!({ "rules": [{ "id": "r", "conditions": [{ "field": "list-id", "op": "exists" }], "actions": [{ "type": "read" }] }] })).is_ok());
         // no body test, no body extension
-        let plain = Config { rules: vec![rule(vec![Condition::new("from", "contains", "a")], vec![Action { kind: "read".into(), value: String::new() }])], ..Default::default() };
+        let plain = Config {
+            rules: vec![rule(
+                vec![Condition::new("from", "contains", "a")],
+                vec![Action { kind: "read".into(), value: String::new() }],
+            )],
+            ..Default::default()
+        };
         assert!(!build_script(&plain, &[]).contains("\"body\""));
     }
 
     #[test]
     fn reads_rules_back_without_the_settings_comment() {
         let cfg = Config {
-            vacation: Vacation { enabled: true, subject: "Away \"now\"".into(), body: "Back soon.\n.\n..dots".into(), days: 3, from: Some("2027-01-01".into()), to: Some("2027-01-09".into()) },
+            vacation: Vacation {
+                enabled: true,
+                subject: "Away \"now\"".into(),
+                body: "Back soon.\n.\n..dots".into(),
+                days: 3,
+                from: Some("2027-01-01".into()),
+                to: Some("2027-01-09".into()),
+            },
             rules: vec![
                 Rule {
                     id: "rule-1".into(),
@@ -729,7 +845,12 @@ mod tests {
                     matching: "any".into(),
                     conditions: vec![
                         Condition::new("list-id", "exists", ""),
-                        Condition { field: "header".into(), header: "X-Priority".into(), op: "starts-with".into(), value: "1*".into() },
+                        Condition {
+                            field: "header".into(),
+                            header: "X-Priority".into(),
+                            op: "starts-with".into(),
+                            value: "1*".into(),
+                        },
                         Condition::new("from", "ends-with", "@news.example"),
                         Condition::new("subject", "matches", "*[ad]*"),
                         Condition::new("cc", "not-contains", "me"),
@@ -745,16 +866,37 @@ mod tests {
                         Action { kind: "forward".into(), value: "me@example.org".into() },
                     ],
                 },
-                rule(vec![Condition::new("to", "is", "a@b.c")], vec![Action { kind: "star".into(), value: String::new() }, Action { kind: "stop".into(), value: String::new() }]),
-                Rule { id: "rule-3".into(), name: String::new(), ..rule(vec![Condition::new("subject", "contains", "spam")], vec![Action { kind: "discard".into(), value: String::new() }]) },
+                rule(
+                    vec![Condition::new("to", "is", "a@b.c")],
+                    vec![
+                        Action { kind: "star".into(), value: String::new() },
+                        Action { kind: "stop".into(), value: String::new() },
+                    ],
+                ),
+                Rule {
+                    id: "rule-3".into(),
+                    name: String::new(),
+                    ..rule(
+                        vec![Condition::new("subject", "contains", "spam")],
+                        vec![Action { kind: "discard".into(), value: String::new() }],
+                    )
+                },
             ],
         };
         let full = build_script(&cfg, &["me@x.test".into()]);
-        let bare: String = full.split("\r\n").filter(|l| !l.starts_with("# ncmail:config:")).collect::<Vec<_>>().join("\r\n");
+        let bare: String =
+            full.split("\r\n").filter(|l| !l.starts_with("# ncmail:config:")).collect::<Vec<_>>().join("\r\n");
         // the Screener's exact address reads back too
         let screened = parse_config(&json!({ "rules": [{ "id": "rule-1", "name": "Screener", "conditions": [{ "field": "from", "op": "address-is", "value": "bo@x.test" }], "actions": [{ "type": "move", "value": "Junk" }, { "type": "stop" }] }] })).unwrap();
-        let bare_screened: String = build_script(&screened, &[]).split("\r\n").filter(|l| !l.starts_with("# ncmail:config:")).collect::<Vec<_>>().join("\r\n");
-        assert_eq!(crate::parse::parse_script(&bare_screened).unwrap().rules[0].conditions, screened.rules[0].conditions);
+        let bare_screened: String = build_script(&screened, &[])
+            .split("\r\n")
+            .filter(|l| !l.starts_with("# ncmail:config:"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        assert_eq!(
+            crate::parse::parse_script(&bare_screened).unwrap().rules[0].conditions,
+            screened.rules[0].conditions
+        );
         let mut want = cfg.clone();
         want.rules[1].id = "rule-2".into();
         assert_eq!(crate::parse::parse_script(&bare), Some(want.clone()));
@@ -765,7 +907,10 @@ mod tests {
         let bare = build_script(&off, &[]).replace("# ncmail:config:", "# was:");
         assert_eq!(crate::parse::parse_script(&bare).unwrap().rules.len(), 2);
         // a script the app didn't write is not taken for its rules
-        assert_eq!(read_config(Some("require \"reject\";\r\nif header :contains \"from\" \"x\" { reject \"no\"; }\r\n")), None);
+        assert_eq!(
+            read_config(Some("require \"reject\";\r\nif header :contains \"from\" \"x\" { reject \"no\"; }\r\n")),
+            None
+        );
         assert_eq!(read_config(Some("if true { keep; } else { discard; }")), None);
         assert_eq!(read_config(Some("if header :contains \"from\" \"x\" { fileinto \"A\"; ")), None);
         assert_eq!(read_config(Some("")), Some(Config::default()));

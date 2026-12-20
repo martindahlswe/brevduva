@@ -201,7 +201,9 @@ pub fn tail(path: &Path, n: usize) -> Vec<String> {
 fn name_key(name: &str) -> (String, u32) {
     let stem = name.strip_prefix("crash-").and_then(|n| n.strip_suffix(".txt")).unwrap_or(name);
     match stem.rsplit_once('-') {
-        Some((stamp, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => (stamp.to_owned(), n.parse().unwrap_or(u32::MAX)),
+        Some((stamp, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
+            (stamp.to_owned(), n.parse().unwrap_or(u32::MAX))
+        }
         _ => (stem.to_owned(), 0),
     }
 }
@@ -237,7 +239,8 @@ fn prune(dir: &Path) {
 /// The reports handled, of those in `names`.
 fn handled_of(dir: &Path, names: &[String]) -> std::collections::HashSet<String> {
     let list = std::fs::read_to_string(dir.join(HANDLED)).unwrap_or_default();
-    let mut done: std::collections::HashSet<String> = list.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    let mut done: std::collections::HashSet<String> =
+        list.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
     let before = std::fs::read_to_string(dir.join(HANDLED_BEFORE)).unwrap_or_default();
     let before = before.trim();
     if !before.is_empty() {
@@ -301,7 +304,14 @@ pub fn format(r: &Report) -> String {
         Kind::Background => "A background task in Brevduva stopped unexpectedly.",
         Kind::Page => "A Brevduva window showed \"Something went wrong\".",
     };
-    let mut out = format!("{title}\n\nVersion: {}\nSystem: {} {}\nTime: {}\nKind: {}", r.version, r.os, r.arch, r.time, r.kind.word());
+    let mut out = format!(
+        "{title}\n\nVersion: {}\nSystem: {} {}\nTime: {}\nKind: {}",
+        r.version,
+        r.os,
+        r.arch,
+        r.time,
+        r.kind.word()
+    );
     if let Some(t) = &r.thread {
         out.push_str(&format!(" (thread '{}')", redact(t)));
     }
@@ -369,8 +379,35 @@ fn patterns() -> &'static Patterns {
 
 /// Endings that make a word a file, not a server ("service.log").
 const FILE_ENDINGS: &[&str] = &[
-    "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "log", "txt", "toml", "lock", "html", "css", "dylib", "dll", "exe", "pem",
-    "db", "sqlite", "plist", "framework", "wasm", "map", "eml", "ics", "vcf", "png", "jpg", "svg",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "tsx",
+    "jsx",
+    "json",
+    "log",
+    "txt",
+    "toml",
+    "lock",
+    "html",
+    "css",
+    "dylib",
+    "dll",
+    "exe",
+    "pem",
+    "db",
+    "sqlite",
+    "plist",
+    "framework",
+    "wasm",
+    "map",
+    "eml",
+    "ics",
+    "vcf",
+    "png",
+    "jpg",
+    "svg",
 ];
 /// Endings that are also real top-level domains (Serbia, Somalia, Google's .app): a file only in a path ("src/sync.rs",
 /// "/usr/lib/libssl.so") or with a line number ("sync.rs:12"); otherwise a server.
@@ -386,7 +423,8 @@ const CODE_MAX: usize = 40;
 pub fn redact(s: &str) -> String {
     let p = patterns();
     let mut out = s.to_owned();
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).and_then(|h| h.into_string().ok())
+    if let Some(home) =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).and_then(|h| h.into_string().ok())
         && home.len() > 1
     {
         out = out.replace(&home, "~");
@@ -415,8 +453,10 @@ pub fn redact(s: &str) -> String {
         .replace_all(&src, |c: &regex::Captures| {
             let m = c.get(0).unwrap();
             let word = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == ':';
-            let alone = !src[..m.start()].chars().next_back().is_some_and(word) && !src[m.end()..].chars().next().is_some_and(word);
-            let address = m.as_str().chars().any(|ch| ch.is_ascii_digit()) && (m.as_str().contains("::") || m.as_str().matches(':').count() == 7);
+            let alone = !src[..m.start()].chars().next_back().is_some_and(word)
+                && !src[m.end()..].chars().next().is_some_and(word);
+            let address = m.as_str().chars().any(|ch| ch.is_ascii_digit())
+                && (m.as_str().contains("::") || m.as_str().matches(':').count() == 7);
             if alone && address { "<server>".to_owned() } else { m.as_str().to_owned() }
         })
         .into_owned();
@@ -496,7 +536,8 @@ pub fn github_url(text: &str) -> String {
 fn lines_for(over: usize, lines: &[&str], from_end: bool) -> usize {
     let mut saved = 0;
     let mut n = 0;
-    let iter: Box<dyn Iterator<Item = &&str>> = if from_end { Box::new(lines.iter().rev()) } else { Box::new(lines.iter()) };
+    let iter: Box<dyn Iterator<Item = &&str>> =
+        if from_end { Box::new(lines.iter().rev()) } else { Box::new(lines.iter()) };
     for l in iter {
         saved += enc(l).len() + 3; // its line break, encoded
         n += 1;
@@ -556,14 +597,26 @@ mod tests {
         let r = redact(
             "2026-12-12T10:00:00Z background sync failed: connecting to imap.example.com:993 for Anna <anna.b@mail.example.org>: timed out",
         );
-        assert_eq!(r, "2026-12-12T10:00:00Z background sync failed: connecting to <server>:993 for <address>: timed out");
-        assert_eq!(redact("queued message 12 \"Lunch on Friday?\" could not be sent"), "queued message 12 \"…\" could not be sent");
+        assert_eq!(
+            r,
+            "2026-12-12T10:00:00Z background sync failed: connecting to <server>:993 for <address>: timed out"
+        );
+        assert_eq!(
+            redact("queued message 12 \"Lunch on Friday?\" could not be sent"),
+            "queued message 12 \"…\" could not be sent"
+        );
         assert_eq!(redact("Subject: Salary review 2027"), "Subject: <removed>");
         assert_eq!(redact("the event “Dentist” was moved"), "the event “…” was moved");
-        assert_eq!(redact("reminders of https://cloud.example.com/remote.php/dav/calendars/anna/ skipped"), "reminders of <link> skipped");
+        assert_eq!(
+            redact("reminders of https://cloud.example.com/remote.php/dav/calendars/anna/ skipped"),
+            "reminders of <link> skipped"
+        );
         assert_eq!(redact("smtp to 192.168.1.20 refused"), "smtp to <server> refused");
         // files and code stay readable
-        assert_eq!(redact("at core/src/sync.rs:12:5 in brevduva_core::sync::run"), "at core/src/sync.rs:12:5 in brevduva_core::sync::run");
+        assert_eq!(
+            redact("at core/src/sync.rs:12:5 in brevduva_core::sync::run"),
+            "at core/src/sync.rs:12:5 in brevduva_core::sync::run"
+        );
         assert_eq!(redact("logs/service.log is 10 MB"), "logs/service.log is 10 MB");
         if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
             assert_eq!(redact(&format!("{home}/Library/x.rs")), "~/Library/x.rs");
@@ -577,7 +630,10 @@ mod tests {
         assert_eq!(redact(m), "byte index 7 is not a char boundary; it is inside 'å' (bytes 6..8) of `…`");
         assert_eq!(redact("of `Lönesamtal`"), "of `…`");
         assert_eq!(redact(&format!("of `{}`", "x".repeat(41))), "of `…`");
-        assert_eq!(redact("called `Option::unwrap()` on a `None` value"), "called `Option::unwrap()` on a `None` value");
+        assert_eq!(
+            redact("called `Option::unwrap()` on a `None` value"),
+            "called `Option::unwrap()` on a `None` value"
+        );
     }
 
     #[test]
@@ -596,7 +652,10 @@ mod tests {
         assert_eq!(redact("connect to fe80::1%en0 failed"), "connect to <server> failed");
         assert_eq!(redact("listening on ::1 port 3000"), "listening on <server> port 3000");
         assert_eq!(redact("peer 2001:0db8:0000:0000:0000:ff00:0042:8329"), "peer <server>");
-        assert_eq!(redact("at 10:00:00.000Z in f64::NAN and Bad::Thing"), "at 10:00:00.000Z in f64::NAN and Bad::Thing");
+        assert_eq!(
+            redact("at 10:00:00.000Z in f64::NAN and Bad::Thing"),
+            "at 10:00:00.000Z in f64::NAN and Bad::Thing"
+        );
     }
 
     #[test]
@@ -617,12 +676,18 @@ mod tests {
         assert_eq!(redact("token: abc123"), "token: <removed>");
         assert_eq!(redact("C: a1 LOGIN anna hunter2"), "C: a1 LOGIN <removed>");
         assert_eq!(redact("a1 login \"anna\" \"hunter 2\""), "a1 login <removed>");
-        assert_eq!(redact("Login failed: the server did not accept the LOGIN"), "Login failed: the server did not accept the LOGIN");
+        assert_eq!(
+            redact("Login failed: the server did not accept the LOGIN"),
+            "Login failed: the server did not accept the LOGIN"
+        );
     }
 
     #[test]
     fn a_report_says_what_where_and_when_and_is_redacted() {
-        let text = format(&report(vec!["2026 sync failed for bob@example.net on mail.example.net".into()], "   0: brevduva::main\n   1: std::rt::lang_start".into()));
+        let text = format(&report(
+            vec!["2026 sync failed for bob@example.net on mail.example.net".into()],
+            "   0: brevduva::main\n   1: std::rt::lang_start".into(),
+        ));
         assert!(text.starts_with("Brevduva closed unexpectedly.\n\nVersion: 1.2.0\nSystem: macos aarch64\nTime: 2026-12-12T10:00:00.000Z\nKind: crash (thread 'main')\nWhere: src-tauri/src/main.rs:12:5\n"), "{text}");
         assert!(text.contains("Message: called `Option::unwrap()` on a `None` value for <address>\n"), "{text}");
         assert!(text.contains("\nBacktrace:\n   0: brevduva::main\n   1: std::rt::lang_start\n"), "{text}");
@@ -641,8 +706,12 @@ mod tests {
         assert!(url.contains("one+line") && url.contains("0%3A+main"));
         assert!(!url.contains("example.com"));
 
-        let log: Vec<String> = (0..LOG_LINES).map(|i| format!("2026-12-12T10:00:{i:02}Z line number {i} of the log, with some words")).collect();
-        let bt: String = (0..20).map(|i| format!("  {i:3}: some::module::function_{i}\n             at ./src/file_{i}.rs:{i}:5\n")).collect();
+        let log: Vec<String> = (0..LOG_LINES)
+            .map(|i| format!("2026-12-12T10:00:{i:02}Z line number {i} of the log, with some words"))
+            .collect();
+        let bt: String = (0..20)
+            .map(|i| format!("  {i:3}: some::module::function_{i}\n             at ./src/file_{i}.rs:{i}:5\n"))
+            .collect();
         let long = format(&report(log, bt));
         let url = github_url(&long);
         assert!(url.len() <= URL_MAX, "{}", url.len());
@@ -654,7 +723,12 @@ mod tests {
         // a huge backtrace: the log is gone entirely, the backtrace cut from its end
         let bt: String = (0..2000).map(|i| format!("  {i}: frame_{i}\n")).collect();
         let url = github_url(&format(&report(vec!["only line".into()], bt)));
-        assert!(url.len() <= URL_MAX && url.contains("frame_0%0A") && !url.contains("frame_1999") && !url.contains("only+line"));
+        assert!(
+            url.len() <= URL_MAX
+                && url.contains("frame_0%0A")
+                && !url.contains("frame_1999")
+                && !url.contains("only+line")
+        );
 
         // and a message too long for any link still gives one
         let mut r = report(vec![], String::new());
@@ -694,11 +768,18 @@ mod tests {
     #[test]
     fn a_second_report_in_the_same_millisecond_is_the_newer() {
         let d = tempfile::tempdir().unwrap();
-        for (name, at) in [("crash-20261212T100000000Z.txt", 1_000), ("crash-20261212T100000000Z-1.txt", 1_000), ("crash-20261212T100000000Z-2.txt", 1_000)] {
+        for (name, at) in [
+            ("crash-20261212T100000000Z.txt", 1_000),
+            ("crash-20261212T100000000Z-1.txt", 1_000),
+            ("crash-20261212T100000000Z-2.txt", 1_000),
+        ] {
             std::fs::write(d.path().join(name), "x").unwrap();
             written_at(&d.path().join(name), at);
         }
-        assert_eq!(reports(d.path()), ["crash-20261212T100000000Z.txt", "crash-20261212T100000000Z-1.txt", "crash-20261212T100000000Z-2.txt"]);
+        assert_eq!(
+            reports(d.path()),
+            ["crash-20261212T100000000Z.txt", "crash-20261212T100000000Z-1.txt", "crash-20261212T100000000Z-2.txt"]
+        );
         assert_eq!(pending_in(d.path()).unwrap().name, "crash-20261212T100000000Z-2.txt");
         handled_in(d.path(), "crash-20261212T100000000Z-2.txt");
         assert!(pending_in(d.path()).is_none(), "and every one before it");
@@ -723,7 +804,11 @@ mod tests {
     #[test]
     fn what_an_earlier_version_marked_handled_stays_handled() {
         let d = tempfile::tempdir().unwrap();
-        for (i, name) in ["crash-20261211T100000000Z.txt", "crash-20261212T100000000Z.txt", "crash-20261213T100000000Z.txt"].iter().enumerate() {
+        for (i, name) in
+            ["crash-20261211T100000000Z.txt", "crash-20261212T100000000Z.txt", "crash-20261213T100000000Z.txt"]
+                .iter()
+                .enumerate()
+        {
             std::fs::write(d.path().join(name), "x").unwrap();
             written_at(&d.path().join(name), 1_000 + i as u64);
         }
@@ -752,7 +837,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         set_dir(d.path().to_path_buf());
         install("9.9.9");
-        let _ = std::thread::Builder::new().name("worker".into()).spawn(|| panic!("sync of ann@example.com broke")).unwrap().join();
+        let _ = std::thread::Builder::new()
+            .name("worker".into())
+            .spawn(|| panic!("sync of ann@example.com broke"))
+            .unwrap()
+            .join();
         let _ = std::panic::take_hook(); // the default hook again for the other tests
         *DIR.lock().unwrap() = None;
         let p = pending_in(d.path()).expect("a report");

@@ -29,7 +29,11 @@ fn local_host(h: &str) -> bool {
     let ip4 = octets.len() == 4 && h.split('.').count() == 4;
     h == "localhost"
         || h == "[::1]"
-        || (ip4 && (octets[0] == 127 || octets[0] == 10 || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && (16..=31).contains(&octets[1]))))
+        || (ip4
+            && (octets[0] == 127
+                || octets[0] == 10
+                || (octets[0] == 192 && octets[1] == 168)
+                || (octets[0] == 172 && (16..=31).contains(&octets[1]))))
         || h.ends_with(".local")
         || h.ends_with(".lan")
         || h.ends_with(".home.arpa")
@@ -56,11 +60,15 @@ pub fn address(input: &str) -> Result<String, BadAddress> {
         return Err(bad("Enter an https:// address."));
     }
     if !u.username().is_empty() || u.password().is_some() {
-        return Err(bad("Leave your user name and password out of the address: you sign in to Nextcloud in the next step."));
+        return Err(bad(
+            "Leave your user name and password out of the address: you sign in to Nextcloud in the next step.",
+        ));
     }
     let host = u.host_str().unwrap_or_default();
     if u.scheme() == "http" && !local_host(host) {
-        return Err(bad("Use https:// for a Nextcloud on the internet: over plain http your password would travel unencrypted."));
+        return Err(bad(
+            "Use https:// for a Nextcloud on the internet: over plain http your password would travel unencrypted.",
+        ));
     }
     let mut path = u.path().to_string();
     let lower = path.to_ascii_lowercase();

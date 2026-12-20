@@ -30,7 +30,8 @@ pub fn is_calendar_part(ty: &str, name: &str) -> bool {
 }
 
 pub fn is_tnef_part(ty: &str, name: &str) -> bool {
-    matches!(bare(ty).as_str(), "application/ms-tnef" | "application/vnd.ms-tnef") || name.trim().eq_ignore_ascii_case("winmail.dat")
+    matches!(bare(ty).as_str(), "application/ms-tnef" | "application/vnd.ms-tnef")
+        || name.trim().eq_ignore_ascii_case("winmail.dat")
 }
 
 /// A part that may hold an invitation (a winmail.dat only may: it's read to find out).
@@ -44,7 +45,12 @@ mod tests {
 
     #[test]
     fn parts() {
-        assert!(may_hold_invite("text/calendar; method=REQUEST", "") && may_hold_invite("application/octet-stream", "invite.ICS"));
-        assert!(!may_hold_invite("application/pdf", "x.pdf") && is_tnef_part("application/octet-stream", "WINMAIL.DAT"));
+        assert!(
+            may_hold_invite("text/calendar; method=REQUEST", "")
+                && may_hold_invite("application/octet-stream", "invite.ICS")
+        );
+        assert!(
+            !may_hold_invite("application/pdf", "x.pdf") && is_tnef_part("application/octet-stream", "WINMAIL.DAT")
+        );
     }
 }

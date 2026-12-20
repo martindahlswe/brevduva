@@ -95,10 +95,39 @@ pub struct QuickCompose {
 /// Keys a system-wide shortcut can end in, by their place on the keyboard (the browser's `KeyboardEvent.code`, which
 /// the shortcut plugin also reads): letters and digits are `KeyA`…`KeyZ` and `Digit0`…`Digit9`.
 pub const QUICK_NAMED_KEYS: &[&str] = &[
-    "Backquote", "Backslash", "BracketLeft", "BracketRight", "Comma", "Equal", "Minus", "Period", "Quote", "Semicolon", "Slash",
-    "Space", "Enter", "Backspace", "Tab", "Delete", "End", "Home", "Insert", "PageDown", "PageUp", "ArrowDown", "ArrowLeft",
-    "ArrowRight", "ArrowUp", "Escape", "NumpadAdd", "NumpadDecimal", "NumpadDivide", "NumpadEnter", "NumpadEqual",
-    "NumpadMultiply", "NumpadSubtract",
+    "Backquote",
+    "Backslash",
+    "BracketLeft",
+    "BracketRight",
+    "Comma",
+    "Equal",
+    "Minus",
+    "Period",
+    "Quote",
+    "Semicolon",
+    "Slash",
+    "Space",
+    "Enter",
+    "Backspace",
+    "Tab",
+    "Delete",
+    "End",
+    "Home",
+    "Insert",
+    "PageDown",
+    "PageUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "Escape",
+    "NumpadAdd",
+    "NumpadDecimal",
+    "NumpadDivide",
+    "NumpadEnter",
+    "NumpadEqual",
+    "NumpadMultiply",
+    "NumpadSubtract",
 ];
 
 /// A system-wide shortcut in its one written form, or None when it isn't one: modifiers in the order Ctrl, Alt, Shift,
@@ -129,7 +158,9 @@ pub fn quick_combination(s: &str) -> Option<String> {
         key.strip_prefix(prefix).filter(|r| r.chars().count() == 1 && r.chars().all(ok)).is_some()
     };
     let numbered = |prefix: &str, most: u32| {
-        key.strip_prefix(prefix).and_then(|n| if n.starts_with('0') { None } else { n.parse::<u32>().ok() }).is_some_and(|n| (1..=most).contains(&n))
+        key.strip_prefix(prefix)
+            .and_then(|n| if n.starts_with('0') { None } else { n.parse::<u32>().ok() })
+            .is_some_and(|n| (1..=most).contains(&n))
     };
     let known = one("Key", &|c| c.is_ascii_uppercase())
         || one("Digit", &|c| c.is_ascii_digit())
@@ -219,7 +250,9 @@ impl Core {
             }
             l.recent.push(Instant::now());
         }
-        let found = discover(&domain, Some(&email), true).await.map_err(|e| Error::Refused(Refusal::BadInput, e.to_string()))?;
+        let found = discover(&domain, Some(&email), true)
+            .await
+            .map_err(|e| Error::Refused(Refusal::BadInput, e.to_string()))?;
         let mut l = self.lookups.lock().unwrap_or_else(|p| p.into_inner());
         if l.found.len() > 5000 {
             l.found.retain(|_, (at, _)| at.elapsed() < KEEP_FOUND);
@@ -279,7 +312,11 @@ impl Core {
     /// and its keys. Keys kept by an older version that are no longer understood count as the default.
     pub async fn quick_compose(&self) -> Result<QuickCompose, Error> {
         let enabled = self.setting(QUICK_ON).await?.as_deref() != Some("false");
-        let shortcut = self.setting(QUICK_KEYS).await?.and_then(|s| quick_combination(&s)).unwrap_or_else(|| QUICK_COMPOSE_DEFAULT.into());
+        let shortcut = self
+            .setting(QUICK_KEYS)
+            .await?
+            .and_then(|s| quick_combination(&s))
+            .unwrap_or_else(|| QUICK_COMPOSE_DEFAULT.into());
         Ok(QuickCompose { enabled, shortcut })
     }
 
@@ -385,7 +422,9 @@ mod tests {
         core.set_prefs(PrefsPatch { read_receipts: Some("never".into()), ..Default::default() }).await.unwrap();
         let p = core.set_prefs(PrefsPatch { notify_new_mail: Some(false), ..Default::default() }).await.unwrap();
         assert_eq!(p, Prefs { notify_new_mail: false, read_receipts: "never".into() });
-        assert!(core.set_prefs(PrefsPatch { read_receipts: Some("always".into()), ..Default::default() }).await.is_err());
+        assert!(
+            core.set_prefs(PrefsPatch { read_receipts: Some("always".into()), ..Default::default() }).await.is_err()
+        );
         assert!(matches!(core.lookup_servers("no-at-sign").await, Err(Error::Refused(Refusal::BadInput, _))));
     }
 
@@ -424,8 +463,14 @@ mod tests {
         assert_eq!(q, QuickCompose { enabled: true, shortcut: "Ctrl+Alt+Shift+KeyM".into() });
         let q = core.set_quick_compose(serde_json::json!({ "enabled": false })).await.unwrap();
         assert_eq!(q, QuickCompose { enabled: false, shortcut: "Ctrl+Alt+Shift+KeyM".into() });
-        assert!(matches!(core.set_quick_compose(serde_json::json!({ "shortcut": "KeyM" })).await, Err(Error::Invalid(_))));
-        assert!(matches!(core.set_quick_compose(serde_json::json!({ "enabled": "yes" })).await, Err(Error::Invalid(_))));
+        assert!(matches!(
+            core.set_quick_compose(serde_json::json!({ "shortcut": "KeyM" })).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            core.set_quick_compose(serde_json::json!({ "enabled": "yes" })).await,
+            Err(Error::Invalid(_))
+        ));
         assert_eq!(core.quick_compose().await.unwrap().shortcut, "Ctrl+Alt+Shift+KeyM");
         let q = core.set_quick_compose(serde_json::json!({ "enabled": true, "shortcut": null })).await.unwrap();
         assert_eq!(q, default);

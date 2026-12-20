@@ -66,14 +66,19 @@ impl PrivateKey {
     /// From a PKCS#1 RSAPrivateKey.
     pub fn from_pkcs1(der_bytes: &[u8]) -> Result<PrivateKey, KeyError> {
         rsa_public(der_bytes)?;
-        let p8 = der::seq(&[der::small_int(0), der::algorithm("1.2.840.113549.1.1.1", None), der::octet_string(der_bytes)]);
+        let p8 =
+            der::seq(&[der::small_int(0), der::algorithm("1.2.840.113549.1.1.1", None), der::octet_string(der_bytes)]);
         PrivateKey::from_pkcs8(&p8)
     }
 
     /// From a SEC1 ECPrivateKey (its curve named inside).
     pub fn from_sec1(der_bytes: &[u8]) -> Result<PrivateKey, KeyError> {
         let (curve, _) = sec1_public(der_bytes, None)?;
-        let p8 = der::seq(&[der::small_int(0), der::seq(&[der::oid("1.2.840.10045.2.1"), der::oid(&curve)]), der::octet_string(der_bytes)]);
+        let p8 = der::seq(&[
+            der::small_int(0),
+            der::seq(&[der::oid("1.2.840.10045.2.1"), der::oid(&curve)]),
+            der::octet_string(der_bytes),
+        ]);
         PrivateKey::from_pkcs8(&p8)
     }
 
@@ -102,9 +107,24 @@ fn sec1_public(sec1: &[u8], curve: Option<String>) -> Result<(String, Vec<u8>), 
         .ok_or(KeyError::Unreadable)?;
     use p256::elliptic_curve::sec1::ToSec1Point;
     let point = match curve.as_str() {
-        P256 => p256::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_sec1_point(false).as_bytes().to_vec(),
-        P384 => p384::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_sec1_point(false).as_bytes().to_vec(),
-        P521 => p521::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_sec1_point(false).as_bytes().to_vec(),
+        P256 => p256::SecretKey::from_slice(d)
+            .map_err(|_| KeyError::Unreadable)?
+            .public_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec(),
+        P384 => p384::SecretKey::from_slice(d)
+            .map_err(|_| KeyError::Unreadable)?
+            .public_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec(),
+        P521 => p521::SecretKey::from_slice(d)
+            .map_err(|_| KeyError::Unreadable)?
+            .public_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec(),
         _ => c
             .iter()
             .find(|x| x.is_context(1))
@@ -312,8 +332,13 @@ pub fn key_from_pem(block: &str, label: &str, body: &[u8], password: Option<&str
         let info = block.lines().find_map(|l| l.strip_prefix("DEK-Info:")).ok_or(KeyError::Unreadable)?;
         let (alg, iv_hex) = info.trim().split_once(',').ok_or(KeyError::Unreadable)?;
         // by bytes, not by slicing the text: a letter outside ASCII would put a slice boundary inside it (a panic)
-        let iv: Vec<u8> =
-            iv_hex.as_bytes().as_chunks::<2>().0.iter().filter_map(|p| std::str::from_utf8(p).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+        let iv: Vec<u8> = iv_hex
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|p| std::str::from_utf8(p).ok().and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .collect();
         let (cipher, len) = match alg {
             "AES-128-CBC" => ("aes128", 16),
             "AES-192-CBC" => ("aes192", 24),
@@ -417,7 +442,8 @@ pub fn read_pkcs12(data: &[u8], password: &str) -> Result<(Vec<PrivateKey>, Vec<
                 let ed = ci.child(1).and_then(|c| c.child(0)).map_err(bad)?;
                 let eci = ed.child(1).map_err(bad)?;
                 let alg = eci.child(1).map_err(bad)?;
-                let enc = eci.children().map_err(bad)?.into_iter().find(|x| x.is_context(0)).ok_or(P12Error::Unreadable)?;
+                let enc =
+                    eci.children().map_err(bad)?.into_iter().find(|x| x.is_context(0)).ok_or(P12Error::Unreadable)?;
                 let enc = enc.octets().map_err(bad)?;
                 pbe_decrypt(alg, password, &enc)?.ok_or(P12Error::Unreadable)?
             }
@@ -480,7 +506,8 @@ mod tests {
 
     /// The first private key block of a PEM file, read with `password`.
     fn read_pem(text: &str, password: Option<&str>) -> Result<PrivateKey, KeyError> {
-        let (label, body, block) = pem_blocks(text).into_iter().find(|b| b.0.contains("PRIVATE KEY")).expect("a key block");
+        let (label, body, block) =
+            pem_blocks(text).into_iter().find(|b| b.0.contains("PRIVATE KEY")).expect("a key block");
         key_from_pem(&block, &label, &body, password)
     }
 
@@ -496,11 +523,17 @@ mod tests {
     fn pkcs12_kdf_matches_the_published_vectors() {
         let smeg = bmp_password("smeg");
         let salt = hex("0A58CF64530D823F");
-        assert_eq!(pkcs12_kdf::<Sha1>(64, &smeg, &salt, 1, 1, 24), hex("8AAAE6297B6CB04642AB5B077851284EB7128F1A2A7FBCA3"));
+        assert_eq!(
+            pkcs12_kdf::<Sha1>(64, &smeg, &salt, 1, 1, 24),
+            hex("8AAAE6297B6CB04642AB5B077851284EB7128F1A2A7FBCA3")
+        );
         assert_eq!(pkcs12_kdf::<Sha1>(64, &smeg, &salt, 2, 1, 8), hex("79993DFE048D3B76"));
         let queeg = bmp_password("queeg");
         let salt = hex("1682C0FC5B3F7EC5");
-        assert_eq!(pkcs12_kdf::<Sha1>(64, &queeg, &salt, 1, 1000, 24), hex("483DD6E919D7DE2E8E648BA8F862F3FBFBDC2BCB2C02957F"));
+        assert_eq!(
+            pkcs12_kdf::<Sha1>(64, &queeg, &salt, 1, 1000, 24),
+            hex("483DD6E919D7DE2E8E648BA8F862F3FBFBDC2BCB2C02957F")
+        );
         assert_eq!(pkcs12_kdf::<Sha1>(64, &queeg, &salt, 2, 1000, 8), hex("9D461D1B00355C50"));
     }
 
@@ -557,7 +590,9 @@ mod tests {
     /// 40-bit RC2 around the certificates (Windows XP, old Firefox), with the key under 3DES or under RC2 as well.
     #[test]
     fn pkcs12_with_40_bit_rc2_reads() {
-        for p12 in [&include_bytes!("../testdata/import-rc2-40.p12")[..], include_bytes!("../testdata/import-rc2-40-key.p12")] {
+        for p12 in
+            [&include_bytes!("../testdata/import-rc2-40.p12")[..], include_bytes!("../testdata/import-rc2-40-key.p12")]
+        {
             let (keys, certs) = read_pkcs12(p12, PW).unwrap();
             assert_eq!((keys.len(), certs.len()), (1, 1));
             assert!(keys[0].public.same_as(&certs[0].key));
@@ -570,7 +605,10 @@ mod tests {
         let (keys, certs) = read_pkcs12(include_bytes!("../testdata/import-aes256-nomac.p12"), PW).unwrap();
         assert_eq!((keys.len(), certs.len()), (1, 2));
         // with no MAC to catch it, the wrong password shows when the key bag won't open
-        assert!(matches!(read_pkcs12(include_bytes!("../testdata/import-aes256-nomac.p12"), "wrong"), Err(P12Error::Password)));
+        assert!(matches!(
+            read_pkcs12(include_bytes!("../testdata/import-aes256-nomac.p12"), "wrong"),
+            Err(P12Error::Password)
+        ));
     }
 
     /// The wrong password, or none, is reported as a password problem for every kind, never as an unreadable file.
@@ -600,7 +638,10 @@ mod tests {
         assert!(matches!(read_pkcs12(&changed, PW), Err(P12Error::Password)));
         assert!(matches!(read_pkcs12(&good[..good.len() - 10], PW), Err(P12Error::Unreadable)));
         assert!(matches!(read_pkcs12(b"", PW), Err(P12Error::Unreadable)));
-        assert!(matches!(read_pkcs12(include_str!("../testdata/import-erin.pem").as_bytes(), PW), Err(P12Error::Unreadable)));
+        assert!(matches!(
+            read_pkcs12(include_str!("../testdata/import-erin.pem").as_bytes(), PW),
+            Err(P12Error::Unreadable)
+        ));
         // a DER certificate is a SEQUENCE too, but not a PFX
         assert!(matches!(read_pkcs12(&erin().raw, PW), Err(P12Error::Unreadable)));
     }
@@ -628,7 +669,10 @@ mod tests {
     /// byte (bit 0 in byte 0, bit 1 in byte 1, …) so lengths, tags and contents all get hit within a few seconds.
     #[test]
     fn damaged_pkcs12_never_panics() {
-        for p12 in [&include_bytes!("../testdata/import-aes256-nomac.p12")[..], include_bytes!("../testdata/import-rc2-40-iter1.p12")] {
+        for p12 in [
+            &include_bytes!("../testdata/import-aes256-nomac.p12")[..],
+            include_bytes!("../testdata/import-rc2-40-iter1.p12"),
+        ] {
             assert!(read_pkcs12(p12, PW).is_ok());
             for n in 0..p12.len() {
                 let _ = read_pkcs12(&p12[..n], PW);
@@ -689,7 +733,10 @@ mod tests {
     fn traditional_openssl_keys_read() {
         let rsa = read_pem(include_str!("../testdata/import-key-rsa-pkcs1.pem"), None).unwrap();
         assert!(rsa.public.same_as(&erin().key));
-        for pem in [include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem"), include_str!("../testdata/import-key-rsa-pkcs1-des3.pem")] {
+        for pem in [
+            include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem"),
+            include_str!("../testdata/import-key-rsa-pkcs1-des3.pem"),
+        ] {
             assert!(pem.contains("Proc-Type: 4,ENCRYPTED"));
             assert_eq!(read_pem(pem, Some(PW)).unwrap().pkcs8, rsa.pkcs8);
             assert_eq!(read_pem(pem, None).unwrap_err(), KeyError::NeedsPassword);
@@ -700,7 +747,10 @@ mod tests {
         assert_eq!(ec.public, ec_pkcs8.public);
         let ec_enc = read_pem(include_str!("../testdata/import-key-ec-sec1-aes128.pem"), Some(PW)).unwrap();
         assert_eq!(ec_enc.public, ec.public);
-        assert_eq!(read_pem(include_str!("../testdata/import-key-ec-sec1-aes128.pem"), Some("wrong")).unwrap_err(), KeyError::WrongPassword);
+        assert_eq!(
+            read_pem(include_str!("../testdata/import-key-ec-sec1-aes128.pem"), Some("wrong")).unwrap_err(),
+            KeyError::WrongPassword
+        );
     }
 
     /// Old-style encryption with a cipher this program doesn't know, or with the DEK-Info line missing, is unreadable.
@@ -722,7 +772,9 @@ mod tests {
     fn traditional_key_with_a_non_ascii_iv_is_refused() {
         let pem = include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem");
         let (_, iv) = pem.lines().find_map(|l| l.strip_prefix("DEK-Info: ")).unwrap().split_once(',').unwrap();
-        for odd in [format!("0\u{e9}{}", &iv[3..]), format!("\u{e9}{}", &iv[2..]), format!("{}\u{20ac}", &iv[..iv.len() - 3])] {
+        for odd in
+            [format!("0\u{e9}{}", &iv[3..]), format!("\u{e9}{}", &iv[2..]), format!("{}\u{20ac}", &iv[..iv.len() - 3])]
+        {
             let damaged = pem.replace(iv, &odd);
             assert!(read_pem(&damaged, Some(PW)).is_err());
             assert_eq!(read_pem(&damaged, None).unwrap_err(), KeyError::NeedsPassword);
@@ -749,7 +801,10 @@ mod tests {
             der::seq(&[
                 der::oid("1.2.840.113549.1.5.13"),
                 der::seq(&[
-                    der::seq(&[der::oid(kdf), der::seq(&[der::octet_string(b"saltsalt"), der::small_int(1), der::algorithm(prf, None)])]),
+                    der::seq(&[
+                        der::oid(kdf),
+                        der::seq(&[der::octet_string(b"saltsalt"), der::small_int(1), der::algorithm(prf, None)]),
+                    ]),
                     der::seq(&[der::oid(cipher), der::octet_string(&[0; 16])]),
                 ]),
             ])
@@ -759,13 +814,25 @@ mod tests {
         assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.42")), Ok(None));
         assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.840.113549.2.11", "2.16.840.1.101.3.4.1.2")), Ok(None));
         // scrypt instead of PBKDF2
-        assert_eq!(run(&params("1.3.6.1.4.1.11591.4.11", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.42")), Err(KeyError::Unreadable));
+        assert_eq!(
+            run(&params("1.3.6.1.4.1.11591.4.11", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.42")),
+            Err(KeyError::Unreadable)
+        );
         // an unknown PRF
-        assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.3.4", "2.16.840.1.101.3.4.1.42")), Err(KeyError::Unreadable));
+        assert_eq!(
+            run(&params("1.2.840.113549.1.5.12", "1.2.3.4", "2.16.840.1.101.3.4.1.42")),
+            Err(KeyError::Unreadable)
+        );
         // an unknown cipher (AES-256-GCM)
-        assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.46")), Err(KeyError::Unreadable));
+        assert_eq!(
+            run(&params("1.2.840.113549.1.5.12", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.46")),
+            Err(KeyError::Unreadable)
+        );
         // PKCS#5 v1.5 MD5 with DES, long retired
-        let old = der::seq(&[der::oid("1.2.840.113549.1.5.3"), der::seq(&[der::octet_string(b"saltsalt"), der::small_int(1)])]);
+        let old = der::seq(&[
+            der::oid("1.2.840.113549.1.5.3"),
+            der::seq(&[der::octet_string(b"saltsalt"), der::small_int(1)]),
+        ]);
         assert_eq!(run(&old), Err(KeyError::Unreadable));
     }
 

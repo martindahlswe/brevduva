@@ -225,7 +225,15 @@ fn header_values(lines: &[(String, String)], key: &str) -> Vec<String> {
     lines
         .iter()
         .filter(|(k, _)| k == key)
-        .map(|(_, l)| l[l.find(':').map_or(0, |i| i + 1)..].replace("\r\n ", " ").replace("\r\n\t", " ").replace("\n ", " ").replace("\n\t", " ").trim().to_string())
+        .map(|(_, l)| {
+            l[l.find(':').map_or(0, |i| i + 1)..]
+                .replace("\r\n ", " ")
+                .replace("\r\n\t", " ")
+                .replace("\n ", " ")
+                .replace("\n\t", " ")
+                .trim()
+                .to_string()
+        })
         .collect()
 }
 
@@ -300,7 +308,11 @@ fn wrap_id(s: &str) -> String {
 /// The name an attachment without one is shown under: a calendar part (an invitation sent the Outlook way, as one of
 /// the message's alternatives) as "invite.ics", which is what it is, anything else as "attachment-N".
 pub fn given_name(content_type: &str, idx: usize) -> String {
-    if content_type.eq_ignore_ascii_case("text/calendar") { "invite.ics".to_string() } else { format!("attachment-{}", idx + 1) }
+    if content_type.eq_ignore_ascii_case("text/calendar") {
+        "invite.ics".to_string()
+    } else {
+        format!("attachment-{}", idx + 1)
+    }
 }
 
 /// Parses a message's source into what the reader shows.
@@ -321,7 +333,11 @@ pub fn parse(raw: &[u8]) -> Body {
     let has_text = leaves.iter().any(|l| !l.attachment && l.content_type == "text/plain");
     let (mut text, mut html) = (Vec::<String>::new(), Vec::<String>::new());
     for l in leaves.iter().filter(|l| !l.attachment) {
-        let content = l.part.text().map(|c| c.into_owned()).unwrap_or_else(|| String::from_utf8_lossy(&l.part.decoded()).into_owned());
+        let content = l
+            .part
+            .text()
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|| String::from_utf8_lossy(&l.part.decoded()).into_owned());
         if content.is_empty() {
             continue;
         }
@@ -351,14 +367,21 @@ pub fn parse(raw: &[u8]) -> Body {
         let filename = filename_of(&l.part);
         let content_type = guess_type(&l.content_type, filename.as_deref());
         let size = l.part.decoded_len();
-        let cid = l.part.content_id().map(|c| c.trim().trim_start_matches('<').trim_end_matches('>').to_string()).filter(|c| !c.is_empty());
+        let cid = l
+            .part
+            .content_id()
+            .map(|c| c.trim().trim_start_matches('<').trim_end_matches('>').to_string())
+            .filter(|c| !c.is_empty());
         let mut inline = cid.is_some() && l.related;
         if let Some(cid) = &cid {
             let reference = format!("cid:{cid}");
             if html.contains(&reference) {
                 inline = true;
                 use base64::Engine;
-                let data = format!("data:{content_type};base64,{}", base64::engine::general_purpose::STANDARD.encode(l.part.decoded()));
+                let data = format!(
+                    "data:{content_type};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(l.part.decoded())
+                );
                 let cost = html.matches(&reference).count() * data.len();
                 if content_type.starts_with("image/") && size <= INLINE_MAX && cost <= budget {
                     html = html.replace(&reference, &data);
@@ -399,7 +422,14 @@ pub fn parse(raw: &[u8]) -> Body {
     }
     let reply_to = rh
         .reply_to()
-        .map(|l| l.mailboxes().map(|a| Address { name: a.name().unwrap_or("").to_string(), address: a.address().unwrap_or("").to_string() }).collect())
+        .map(|l| {
+            l.mailboxes()
+                .map(|a| Address {
+                    name: a.name().unwrap_or("").to_string(),
+                    address: a.address().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let references = rh.references().map(|t| t.iter().map(wrap_id).collect()).unwrap_or_default();
     let received_spf = header_values(&lines, "received-spf").into_iter().next();
@@ -437,8 +467,19 @@ pub fn attachments(raw: &[u8], which: Option<usize>) -> Option<Vec<Attachment>> 
         };
         if wanted {
             let meta = &metas[idx];
-            let method = l.part.content_type().and_then(|ct| ct.attribute("method")).map(|m| m.trim().to_ascii_uppercase()).unwrap_or_default();
-            out.push(Attachment { idx, filename: meta.filename.clone(), content_type: meta.content_type.clone(), method, content: content_of(&l.part) });
+            let method = l
+                .part
+                .content_type()
+                .and_then(|ct| ct.attribute("method"))
+                .map(|m| m.trim().to_ascii_uppercase())
+                .unwrap_or_default();
+            out.push(Attachment {
+                idx,
+                filename: meta.filename.clone(),
+                content_type: meta.content_type.clone(),
+                method,
+                content: content_of(&l.part),
+            });
         }
     }
     Some(out)
@@ -449,7 +490,14 @@ mod tests {
     use super::*;
 
     fn forwarded(head: &str) -> Option<String> {
-        parse(format!("{head}From: Erik Holm <erik@corp.example>\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nHello\r\n").as_bytes()).headers.forwarded_for
+        parse(
+            format!(
+                "{head}From: Erik Holm <erik@corp.example>\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nHello\r\n"
+            )
+            .as_bytes(),
+        )
+        .headers
+        .forwarded_for
     }
 
     #[test]
@@ -460,20 +508,34 @@ mod tests {
             x-ms-exchange-generated-message-source: Mailbox Rules Agent\r\n";
         assert_eq!(forwarded(exchange).as_deref(), Some("anna@corp.example"));
         // only the rule's own header
-        assert_eq!(forwarded("X-MS-Exchange-Inbox-Rules-Loop: anna@corp.example\r\n").as_deref(), Some("anna@corp.example"));
+        assert_eq!(
+            forwarded("X-MS-Exchange-Inbox-Rules-Loop: anna@corp.example\r\n").as_deref(),
+            Some("anna@corp.example")
+        );
         // a generic server (Gmail-style): the original destination first
         assert_eq!(forwarded("X-Forwarded-To: me@example.test\r\nX-Forwarded-For: jonas@old.example me@example.test\r\nTo: jonas@old.example\r\n").as_deref(), Some("jonas@old.example"));
         // forwarded twice: the newest Resent-From (the topmost) is the hop that reached you
-        assert_eq!(forwarded("Resent-From: second@b.example\r\nResent-From: first@a.example\r\n").as_deref(), Some("second@b.example"));
+        assert_eq!(
+            forwarded("Resent-From: second@b.example\r\nResent-From: first@a.example\r\n").as_deref(),
+            Some("second@b.example")
+        );
     }
 
     #[test]
     fn lists_and_plain_copies_are_not_forwards() {
         // a mailing list passes mail on too, and says so
-        assert_eq!(forwarded("Resent-From: <dev@lists.example>\r\nList-Id: Developers <dev.lists.example>\r\nTo: dev@lists.example\r\n"), None);
+        assert_eq!(
+            forwarded(
+                "Resent-From: <dev@lists.example>\r\nList-Id: Developers <dev.lists.example>\r\nTo: dev@lists.example\r\n"
+            ),
+            None
+        );
         // a Bcc (or an alias, a Sieve redirect) leaves no forwarding mark
         assert_eq!(forwarded("Delivered-To: me@example.test\r\nTo: orders@shop.example\r\n"), None);
-        assert_eq!(forwarded("Return-Path: <SRS0=abc=XY=corp.example=erik@fwd.example>\r\nTo: other@corp.example\r\n"), None);
+        assert_eq!(
+            forwarded("Return-Path: <SRS0=abc=XY=corp.example=erik@fwd.example>\r\nTo: other@corp.example\r\n"),
+            None
+        );
     }
 
     #[test]

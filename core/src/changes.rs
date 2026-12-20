@@ -57,7 +57,9 @@ tokio::task_local! {
 /// One server command, as lost when it stalls past [`stall_limit`]. The connection, cut off mid-command, is not
 /// handed to another job (`Session::reusable`).
 async fn stall_guard<T>(command: impl Future<Output = Result<T, ImapError>>) -> Result<T, ImapError> {
-    tokio::time::timeout(stall_limit(), command).await.unwrap_or_else(|_| Err(ImapError::Lost("The mail server stopped answering.".into())))
+    tokio::time::timeout(stall_limit(), command)
+        .await
+        .unwrap_or_else(|_| Err(ImapError::Lost("The mail server stopped answering.".into())))
 }
 
 /// Where moved messages landed, to move them back.
@@ -115,7 +117,11 @@ fn json_list(v: &[String]) -> String {
 
 /// Adds and removes flags on a mirror row (seen and flagged kept with them).
 fn apply_flags(c: &rusqlite::Connection, id: i64, add: &[String], remove: &[String]) -> rusqlite::Result<()> {
-    let Some(flags) = c.query_row("select flags from messages where id = ?1", [id], |r| r.get::<_, String>(0)).optional()? else { return Ok(()) };
+    let Some(flags) =
+        c.query_row("select flags from messages where id = ?1", [id], |r| r.get::<_, String>(0)).optional()?
+    else {
+        return Ok(());
+    };
     let mut flags: Vec<String> = serde_json::from_str(&flags).unwrap_or_default();
     for f in add {
         flags.retain(|x| x != f);
@@ -164,7 +170,15 @@ impl Core {
         self.idle_status().iter().any(|w| {
             w.account_id == account
                 && w.state.starts_with("error")
-                && ["refused the connection", "did not answer in time", "could not be found", "Could not connect", "closed the connection"].iter().any(|p| w.state.contains(p))
+                && [
+                    "refused the connection",
+                    "did not answer in time",
+                    "could not be found",
+                    "Could not connect",
+                    "closed the connection",
+                ]
+                .iter()
+                .any(|p| w.state.contains(p))
         })
     }
 
@@ -199,7 +213,11 @@ impl Core {
 
     /// A connection to the mail server for work that may take long; None when offline changes are on and the server
     /// can't be reached (now, or a moment ago), so the work is queued. Only reaching the server is waited for so long.
-    pub(crate) async fn session_or_down(&self, account: &str, imap: &crate::mail::Server) -> Result<Option<Session>, Error> {
+    pub(crate) async fn session_or_down(
+        &self,
+        account: &str,
+        imap: &crate::mail::Server,
+    ) -> Result<Option<Session>, Error> {
         if !offline_changes() {
             return self.imap_session(imap).await.map(Some).map_err(crate::sync::refused);
         }
@@ -217,7 +235,13 @@ impl Core {
     }
 
     /// Flags added or removed: here now, on the server later.
-    pub(crate) async fn queue_flags(&self, account: &str, rows: Vec<Target>, add: Vec<String>, remove: Vec<String>) -> Result<(), Error> {
+    pub(crate) async fn queue_flags(
+        &self,
+        account: &str,
+        rows: Vec<Target>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    ) -> Result<(), Error> {
         let (a, now) = (account.to_string(), store::now_ms());
         self.read(move |c| {
             let tx = c.transaction()?;
@@ -308,7 +332,14 @@ impl Core {
     /// the one it was made under (RFC 3501 / 9051 §2.3.1.1: its UID may name another message) is given up at once,
     /// without touching the server, and the folder is synced.
     pub(crate) async fn replay_pending(&self, account: &str) -> Result<(), Error> {
-        let lock = self.changes.replaying.lock().unwrap_or_else(|p| p.into_inner()).entry(account.to_string()).or_default().clone();
+        let lock = self
+            .changes
+            .replaying
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(account.to_string())
+            .or_default()
+            .clone();
         let _one = lock.lock().await;
         let a = account.to_string();
         #[allow(clippy::type_complexity)]
@@ -323,12 +354,21 @@ impl Core {
             return Ok(());
         }
         let a = account.to_string();
-        let folders: HashMap<i64, String> =
-            self.read(move |c| c.prepare("select id, path from folders where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
+        let folders: HashMap<i64, String> = self
+            .read(move |c| {
+                c.prepare("select id, path from folders where account_id = ?1")?
+                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .await?;
         let a = account.to_string();
         // what each folder's mirror was synced under: for changes queued before they kept their own
         let uidvalidity: HashMap<i64, Option<i64>> = self
-            .read(move |c| c.prepare("select id, uidvalidity from folders where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .read(move |c| {
+                c.prepare("select id, uidvalidity from folders where account_id = ?1")?
+                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
             .await?;
         let (imap, _) = self.account_servers(account).await?;
         let mut s = match self.imap_session(&imap).await {
@@ -372,7 +412,10 @@ impl Core {
                         self.read(move |c| {
                             let tx = c.transaction()?;
                             tx.execute("delete from pending_changes where id = ?1", [id])?;
-                            tx.execute("insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)", params![a, action, msg, now])?;
+                            tx.execute(
+                                "insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)",
+                                params![a, action, msg, now],
+                            )?;
                             tx.commit()
                         })
                         .await?;
@@ -382,7 +425,9 @@ impl Core {
             }
             // a folder's 0 (kept by versions before 1.3.8 for a server that gives none) is no UIDVALIDITY; a change's own
             // 0 is one set aside when such a folder was found renumbered, never sent
-            let kept = crate::sync::kept_uidvalidity(made_under.or_else(|| uidvalidity.get(&fid).copied().flatten().filter(|v| *v != 0)));
+            let kept = crate::sync::kept_uidvalidity(
+                made_under.or_else(|| uidvalidity.get(&fid).copied().flatten().filter(|v| *v != 0)),
+            );
             let attempt = async {
                 let path = folders.get(&fid).ok_or_else(|| ImapError::Refused("The folder no longer exists".into()))?;
                 let sel = s.select_kept(path, kept).await?;
@@ -392,7 +437,8 @@ impl Core {
                     let same = match checked.get(&fid) {
                         Some(same) => *same,
                         None => {
-                            let moved = self.uids_moved(&mut s, fid).await.map_err(|e| ImapError::Refused(e.to_string()))?;
+                            let moved =
+                                self.uids_moved(&mut s, fid).await.map_err(|e| ImapError::Refused(e.to_string()))?;
                             checked.insert(fid, !moved);
                             !moved
                         }
@@ -414,7 +460,9 @@ impl Core {
                         Ok(None)
                     }
                     "move" => {
-                        let dest = dest.and_then(|d| folders.get(&d)).ok_or_else(|| ImapError::Refused("The target folder no longer exists".into()))?;
+                        let dest = dest
+                            .and_then(|d| folders.get(&d))
+                            .ok_or_else(|| ImapError::Refused("The target folder no longer exists".into()))?;
                         Ok(s.move_many(&[u], dest).await?.first().map(|p| p.1))
                     }
                     _ => {
@@ -431,7 +479,12 @@ impl Core {
                             match new_uid {
                                 // already mirrored there by now: the copy from the sync stays
                                 Some(nu) => {
-                                    if c.execute("update messages set uid = ?2 where id = ?1 and uid < 0", params![mid, nu]).is_err() {
+                                    if c.execute(
+                                        "update messages set uid = ?2 where id = ?1 and uid < 0",
+                                        params![mid, nu],
+                                    )
+                                    .is_err()
+                                    {
                                         c.execute("delete from messages where id = ?1", [mid])?;
                                     }
                                 }
@@ -454,12 +507,17 @@ impl Core {
                 // change is given up (reported once). A move's message is no longer shown where it was going: the
                 // folder's sync, from scratch, shows it where the server has it.
                 Err(ImapError::UidsChanged(msg)) => {
-                    crate::note!("dropped a queued {action} (folder {fid}, UID {uid}): the folder's UIDVALIDITY changed on the server since it was made");
+                    crate::note!(
+                        "dropped a queued {action} (folder {fid}, UID {uid}): the folder's UIDVALIDITY changed on the server since it was made"
+                    );
                     let (now, a) = (store::now_ms(), account.to_string());
                     self.read(move |c| {
                         let tx = c.transaction()?;
                         tx.execute("delete from pending_changes where id = ?1", [id])?;
-                        tx.execute("insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)", params![a, action, msg, now])?;
+                        tx.execute(
+                            "insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)",
+                            params![a, action, msg, now],
+                        )?;
                         if action == "move"
                             && let Some(mid) = message_id
                         {
@@ -471,24 +529,39 @@ impl Core {
                     self.sync_soon(fid);
                 }
                 Err(e) => {
-                    let (attempts, msg, now, a) = (attempts + 1, e.to_string().chars().take(300).collect::<String>(), store::now_ms(), account.to_string());
+                    let (attempts, msg, now, a) = (
+                        attempts + 1,
+                        e.to_string().chars().take(300).collect::<String>(),
+                        store::now_ms(),
+                        account.to_string(),
+                    );
                     let refused_for_good = matches!(&e, ImapError::Refused(m) if m.contains("no longer exists"));
                     let given_up = attempts >= MAX_ATTEMPTS || refused_for_good;
                     let is_move = action == "move";
                     self.read(move |c| {
                         if given_up {
                             c.execute("delete from pending_changes where id = ?1", [id])?;
-                            c.execute("insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)", params![a, action, msg, now])?;
+                            c.execute(
+                                "insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)",
+                                params![a, action, msg, now],
+                            )?;
                             if action == "move"
                                 && let Some(mid) = message_id
-                                && c.execute("update messages set folder_id = ?2, uid = ?3 where id = ?1 and uid < 0", params![mid, folder_id, uid]).is_err()
+                                && c.execute(
+                                    "update messages set folder_id = ?2, uid = ?3 where id = ?1 and uid < 0",
+                                    params![mid, folder_id, uid],
+                                )
+                                .is_err()
                             {
                                 // the folder has that UID mirrored again by now: the placeholder goes, so no copy with a
                                 // made-up UID stays behind (the folder's sync shows the message)
                                 c.execute("delete from messages where id = ?1 and uid < 0", [mid])?;
                             }
                         } else {
-                            c.execute("update pending_changes set attempts = ?2, last_error = ?3 where id = ?1", params![id, attempts, msg])?;
+                            c.execute(
+                                "update pending_changes set attempts = ?2, last_error = ?3 where id = ?1",
+                                params![id, attempts, msg],
+                            )?;
                         }
                         Ok(())
                     })
@@ -548,7 +621,9 @@ impl Core {
                 let n = tx.query_row("select count(*) from pending_changes", [], |r| r.get(0))?;
                 let failed = tx
                     .prepare("select action, error from pending_failures order by at")?
-                    .query_map([], |r| Ok(json!({ "action": r.get::<_, String>(0)?, "error": r.get::<_, String>(1)? })))?
+                    .query_map([], |r| {
+                        Ok(json!({ "action": r.get::<_, String>(0)?, "error": r.get::<_, String>(1)? }))
+                    })?
                     .collect::<Result<Vec<_>, _>>()?;
                 tx.execute("delete from pending_failures", [])?;
                 tx.commit()?;
@@ -563,7 +638,14 @@ impl Core {
         if !offline_changes() {
             return;
         }
-        let Ok(accounts) = self.read(|c| c.prepare("select distinct account_id from pending_changes")?.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()).await else {
+        let Ok(accounts) = self
+            .read(|c| {
+                c.prepare("select distinct account_id from pending_changes")?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await
+        else {
             return;
         };
         for a in accounts {
@@ -611,7 +693,14 @@ impl Core {
     async fn undo_queued(&self, account: &str, moved: Vec<(i64, i64)>, dest: i64) -> Result<Value, Error> {
         let (dropped, made): (usize, Vec<(i64, i64)>) = {
             // not while the queue is being sent: a move half made can't be taken back here
-            let lock = self.changes.replaying.lock().unwrap_or_else(|p| p.into_inner()).entry(account.to_string()).or_default().clone();
+            let lock = self
+                .changes
+                .replaying
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(account.to_string())
+                .or_default()
+                .clone();
             let _one = lock.lock().await;
             self.read(move |c| {
                 let tx = c.transaction()?;
@@ -655,7 +744,10 @@ impl Core {
         for from in sources {
             let ids: Vec<String> = made.iter().filter(|m| m.1 == from).map(|m| m.0.to_string()).collect();
             // (its own Undo isn't offered: this is the Undo)
-            restored += self.bulk(json!({ "action": "move", "messageIds": ids, "targetFolderId": from.to_string() })).await?.affected;
+            restored += self
+                .bulk(json!({ "action": "move", "messageIds": ids, "targetFolderId": from.to_string() }))
+                .await?
+                .affected;
         }
         self.publish(Event::Sync { account_id: account.to_string(), folder_id: None });
         Ok(json!({ "restored": restored }))
@@ -696,7 +788,13 @@ impl Core {
         for e in &entries {
             if e.unsnooze {
                 let (a, uids) = (account.clone(), serde_json::to_string(&e.dest_uids).unwrap_or_default());
-                self.read(move |c| c.execute("delete from snoozes where account_id = ?1 and dest_uid in (select value from json_each(?2))", params![a, uids])).await?;
+                self.read(move |c| {
+                    c.execute(
+                        "delete from snoozes where account_id = ?1 and dest_uid in (select value from json_each(?2))",
+                        params![a, uids],
+                    )
+                })
+                .await?;
             }
             self.sync_soon(e.src_folder_id);
             self.sync_soon(e.dest_folder_id);
@@ -728,7 +826,8 @@ fn bad(m: &str) -> Error {
     Error::Refused(Refusal::BadInput, m.into())
 }
 
-const ACTIONS: [&str; 12] = ["read", "unread", "star", "unstar", "move", "copy", "delete", "spam", "notspam", "snooze", "label", "unlabel"];
+const ACTIONS: [&str; 12] =
+    ["read", "unread", "star", "unstar", "move", "copy", "delete", "spam", "notspam", "snooze", "label", "unlabel"];
 
 impl Core {
     /// `POST /api/messages/bulk`: one connection, one command per folder per few hundred messages.
@@ -741,12 +840,18 @@ impl Core {
             _ => {}
         }
         let until = i.string("until");
-        let until_ms = until.as_deref().map(|s| chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis()));
+        let until_ms = until.as_deref().map(|s| {
+            chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis())
+        });
         if let Some(None) = until_ms {
             i.issue(&["until"], "Invalid datetime");
         }
         let label = i.string("label");
-        if label.as_deref().is_some_and(|l| l.is_empty() || l.len() > 40 || !l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')) {
+        if label.as_deref().is_some_and(|l| {
+            l.is_empty()
+                || l.len() > 40
+                || !l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) {
             i.issue(&["label"], "Invalid");
         }
         let message_ids = i.strings("messageIds");
@@ -773,7 +878,10 @@ impl Core {
         let adding = ["read", "star", "label"].contains(&action.as_str());
 
         // ---- the messages ----
-        let num = |v: &[String]| -> String { serde_json::to_string(&v.iter().filter_map(|s| s.parse::<i64>().ok()).collect::<Vec<_>>()).unwrap_or_default() };
+        let num = |v: &[String]| -> String {
+            serde_json::to_string(&v.iter().filter_map(|s| s.parse::<i64>().ok()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
         let cap = if flag_only { String::new() } else { format!("limit {}", MAX_ROWS + 1) };
         let cols = "m.id, m.uid, m.folder_id, m.flags, f.path, f.account_id, f.special_use, f.uidvalidity";
         let of = |r: &rusqlite::Row| -> rusqlite::Result<Row> {
@@ -806,7 +914,8 @@ impl Core {
             if !thread_ids.is_empty() && folder_id.is_none() {
                 return Err(bad("folderId is required with threadIds"));
             }
-            let (ids, tids, fid) = (num(&message_ids), num(&thread_ids), folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()));
+            let (ids, tids, fid) =
+                (num(&message_ids), num(&thread_ids), folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()));
             self.read(move |c| {
                 let sql = format!(
                     "select {cols} from messages m join folders f on f.id = m.folder_id
@@ -822,7 +931,9 @@ impl Core {
                 "delete" => "deleted",
                 _ => "moved",
             };
-            return Err(bad(&format!("That is more than 20,000 messages, more than can be {verb} at once. Select fewer, and do the rest after.")));
+            return Err(bad(&format!(
+                "That is more than 20,000 messages, more than can be {verb} at once. Select fewer, and do the rest after."
+            )));
         }
         if rows.is_empty() {
             return Ok(Bulk { affected: 0, undo: None, queued: None });
@@ -847,14 +958,30 @@ impl Core {
                     return Err(bad("Bad destination folder"));
                 }
             }
-            "delete" => dest = folder_by("select id, path from folders where account_id = ?1 and special_use = '\\Trash' and ?2 = ?2", String::new()).await?,
+            "delete" => {
+                dest = folder_by(
+                    "select id, path from folders where account_id = ?1 and special_use = '\\Trash' and ?2 = ?2",
+                    String::new(),
+                )
+                .await?
+            }
             "spam" => {
-                dest = folder_by("select id, path from folders where account_id = ?1 and special_use = '\\Junk' and ?2 = ?2", String::new()).await?;
+                dest = folder_by(
+                    "select id, path from folders where account_id = ?1 and special_use = '\\Junk' and ?2 = ?2",
+                    String::new(),
+                )
+                .await?;
                 if dest.is_none() {
                     return Err(bad("This account has no Junk folder"));
                 }
             }
-            "notspam" => dest = folder_by("select id, path from folders where account_id = ?1 and special_use = '\\Inbox' and ?2 = ?2", String::new()).await?,
+            "notspam" => {
+                dest = folder_by(
+                    "select id, path from folders where account_id = ?1 and special_use = '\\Inbox' and ?2 = ?2",
+                    String::new(),
+                )
+                .await?
+            }
             "snooze" => {
                 if !until_ms.is_some_and(|u| u > store::now_ms()) {
                     return Err(bad("Choose a time in the future"));
@@ -870,7 +997,10 @@ impl Core {
                     let _ = self.sync_account(&account).await;
                     dest = folder_by(find, String::new()).await?;
                     if dest.is_none() {
-                        return Err(Error::Refused(Refusal::Unavailable, "Could not create the Snoozed folder on the mail server".into()));
+                        return Err(Error::Refused(
+                            Refusal::Unavailable,
+                            "Could not create the Snoozed folder on the mail server".into(),
+                        ));
                     }
                 }
             }
@@ -894,7 +1024,8 @@ impl Core {
         let queue = async |part: &[&Row]| -> Result<(), Error> {
             let targets: Vec<Target> = part.iter().map(|r| r.t.clone()).collect();
             if flag_only {
-                let (add, remove) = if adding { (vec![flag_name.clone()], vec![]) } else { (vec![], vec![flag_name.clone()]) };
+                let (add, remove) =
+                    if adding { (vec![flag_name.clone()], vec![]) } else { (vec![], vec![flag_name.clone()]) };
                 return self.queue_flags(&account, targets, add, remove).await;
             }
             if action == "copy" || action == "snooze" {
@@ -906,11 +1037,16 @@ impl Core {
             if action == "notspam" {
                 self.queue_flags(&account, targets.clone(), vec!["$NotJunk".into()], vec!["$Junk".into()]).await?;
             }
-            let expunge: Vec<Target> =
-                part.iter().filter(|r| action == "delete" && (dest.is_none() || r.special_use.as_deref() == Some("\\Trash"))).map(|r| r.t.clone()).collect();
+            let expunge: Vec<Target> = part
+                .iter()
+                .filter(|r| action == "delete" && (dest.is_none() || r.special_use.as_deref() == Some("\\Trash")))
+                .map(|r| r.t.clone())
+                .collect();
             let moving: Vec<Target> = part
                 .iter()
-                .filter(|r| !expunge.iter().any(|e| e.id == r.t.id) && dest.as_ref().is_some_and(|d| d.0 != r.t.folder_id))
+                .filter(|r| {
+                    !expunge.iter().any(|e| e.id == r.t.id) && dest.as_ref().is_some_and(|d| d.0 != r.t.folder_id)
+                })
                 .map(|r| r.t.clone())
                 .collect();
             if !expunge.is_empty() {
@@ -1171,17 +1307,28 @@ impl Core {
             if let Err(e) = &woke {
                 crate::note!("could not wake snoozed messages; trying again later: {e}");
             }
-            let (gone, later, rest) = (serde_json::to_string(&done).unwrap_or_default(), store::now_ms() + SNOOZE_RETRY_MS, serde_json::to_string(&rest).unwrap_or_default());
+            let (gone, later, rest) = (
+                serde_json::to_string(&done).unwrap_or_default(),
+                store::now_ms() + SNOOZE_RETRY_MS,
+                serde_json::to_string(&rest).unwrap_or_default(),
+            );
             let _ = self
                 .read(move |c| {
                     c.execute("delete from snoozes where id in (select value from json_each(?1))", [gone])?;
-                    c.execute("update snoozes set until = ?2 where id in (select value from json_each(?1))", params![rest, later])
+                    c.execute(
+                        "update snoozes set until = ?2 where id in (select value from json_each(?1))",
+                        params![rest, later],
+                    )
                 })
                 .await;
             if done.is_empty() {
                 continue;
             }
-            let (a, paths, dests) = (account.clone(), serde_json::to_string(&returned).unwrap_or_default(), serde_json::to_string(&list.iter().map(|r| r.1).collect::<Vec<_>>()).unwrap_or_default());
+            let (a, paths, dests) = (
+                account.clone(),
+                serde_json::to_string(&returned).unwrap_or_default(),
+                serde_json::to_string(&list.iter().map(|r| r.1).collect::<Vec<_>>()).unwrap_or_default(),
+            );
             let folders: Vec<i64> = self
                 .read(move |c| {
                     c.prepare("select id from folders where account_id = ?1 and (path in (select value from json_each(?2)) or id in (select value from json_each(?3)))")?
@@ -1232,9 +1379,13 @@ mod tests {
                         // a slow answer, as a slow server's: "SLEEP <ms>\n" before it
                         let mut out = match answer(&tag, &rest) {
                             Some(a) => a,
-                            None if rest.starts_with("CAPABILITY") => format!("* CAPABILITY {caps}\r\n{tag} OK done\r\n"),
+                            None if rest.starts_with("CAPABILITY") => {
+                                format!("* CAPABILITY {caps}\r\n{tag} OK done\r\n")
+                            }
                             None if rest.starts_with("SELECT") || rest.starts_with("EXAMINE") => {
-                                format!("* 3 EXISTS\r\n* OK [UIDVALIDITY {uidvalidity}] ok\r\n* OK [UIDNEXT 9] ok\r\n{tag} OK done\r\n")
+                                format!(
+                                    "* 3 EXISTS\r\n* OK [UIDVALIDITY {uidvalidity}] ok\r\n* OK [UIDNEXT 9] ok\r\n{tag} OK done\r\n"
+                                )
                             }
                             None if rest.starts_with("LOGOUT") => format!("* BYE\r\n{tag} OK bye\r\n"),
                             None => format!("{tag} OK done\r\n"),
@@ -1306,7 +1457,13 @@ mod tests {
         core.replay_pending("a").await.unwrap();
         assert_eq!(acted(&seen), vec!["UID STORE 8 +FLAGS.SILENT (\\SEEN)".to_string()]);
         let (left, failed): (i64, i64) = core
-            .read(|c| c.query_row("select (select count(*) from pending_changes), (select count(*) from pending_failures)", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .read(|c| {
+                c.query_row(
+                    "select (select count(*) from pending_changes), (select count(*) from pending_failures)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
             .await
             .unwrap();
         assert_eq!((left, failed), (0, 2));
@@ -1316,9 +1473,16 @@ mod tests {
     #[tokio::test]
     async fn queued_changes_keep_their_uidvalidity() {
         let (_dir, core) = core_with_renumbered_folders(1).await;
-        core.queue_flags("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], vec!["\\Seen".into()], vec![]).await.unwrap();
+        core.queue_flags("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], vec!["\\Seen".into()], vec![])
+            .await
+            .unwrap();
         core.queue_expunge("a", vec![Target { id: 12, uid: 7, folder_id: 2 }]).await.unwrap();
-        let kept: Vec<Option<i64>> = core.read(|c| c.prepare("select uidvalidity from pending_changes order by id")?.query_map([], |r| r.get(0))?.collect()).await.unwrap();
+        let kept: Vec<Option<i64>> = core
+            .read(|c| {
+                c.prepare("select uidvalidity from pending_changes order by id")?.query_map([], |r| r.get(0))?.collect()
+            })
+            .await
+            .unwrap();
         assert_eq!(kept, vec![Some(100), Some(100)]);
         // before the mirror is dropped, rows without one get the mirror's
         core.read(|c| {
@@ -1330,7 +1494,13 @@ mod tests {
         .await
         .unwrap();
         let pinned: (Option<i64>, Option<i64>) = core
-            .read(|c| c.query_row("select (select uidvalidity from pending_changes where uid = 9), (select uidvalidity from snoozes)", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .read(|c| {
+                c.query_row(
+                    "select (select uidvalidity from pending_changes where uid = 9), (select uidvalidity from snoozes)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
             .await
             .unwrap();
         assert_eq!(pinned, (Some(100), Some(100)));
@@ -1365,7 +1535,6 @@ mod tests {
         assert_eq!(left, 0);
     }
 
-
     fn count(core: &Core, sql: &'static str) -> impl Future<Output = i64> {
         let core = core.clone();
         async move { core.read(move |c| c.query_row(sql, [], |r| r.get(0))).await.unwrap() }
@@ -1381,7 +1550,9 @@ mod tests {
             } else if rest.starts_with("UID MOVE") && rest.contains("WORK") {
                 Some(format!("{tag} NO [OVERQUOTA] Quota exceeded\r\n"))
             } else if rest.starts_with("LIST") {
-                Some(format!("* LIST () \"/\" INBOX\r\n* LIST () \"/\" Snoozed\r\n* LIST () \"/\" Work\r\n{tag} OK done\r\n"))
+                Some(format!(
+                    "* LIST () \"/\" INBOX\r\n* LIST () \"/\" Snoozed\r\n* LIST () \"/\" Work\r\n{tag} OK done\r\n"
+                ))
             } else {
                 None
             }
@@ -1398,7 +1569,12 @@ mod tests {
         .unwrap();
         core.wake_snoozes().await;
         assert!(acted(&seen).iter().any(|c| c == "UID MOVE 4 INBOX"), "{:?}", acted(&seen));
-        let left: Vec<(i64, i64)> = core.read(|c| c.prepare("select id, until from snoozes")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await.unwrap();
+        let left: Vec<(i64, i64)> = core
+            .read(|c| {
+                c.prepare("select id, until from snoozes")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+            })
+            .await
+            .unwrap();
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(left[0].0, 2);
         assert!(left[0].1 > store::now_ms(), "tried again later");
@@ -1411,7 +1587,10 @@ mod tests {
         let answer: Answer = Arc::new(|tag, rest| {
             let row = |uid: u32, flags: &str, id: &str| {
                 let block = format!("Message-ID: <{id}@x>\r\nSubject: Hi\r\n\r\n");
-                format!("* 1 FETCH (UID {uid} FLAGS ({flags}) BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{block})\r\n{tag} OK done\r\n", block.len())
+                format!(
+                    "* 1 FETCH (UID {uid} FLAGS ({flags}) BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{block})\r\n{tag} OK done\r\n",
+                    block.len()
+                )
             };
             if rest.starts_with("UID STORE") {
                 Some(format!("{tag} NO [CANNOT] Not now\r\n"))
@@ -1425,7 +1604,9 @@ mod tests {
         });
         let (port, _) = server("IMAP4rev1 UIDPLUS MOVE", 100, answer).await;
         let (_dir, core) = core_with_renumbered_folders(port).await;
-        core.queue_flags("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], vec!["\\Flagged".into()], vec![]).await.unwrap();
+        core.queue_flags("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], vec!["\\Flagged".into()], vec![])
+            .await
+            .unwrap();
         core.queue_expunge("a", vec![Target { id: 11, uid: 6, folder_id: 1 }]).await.unwrap();
         assert_eq!(count(&core, "select count(*) from messages where folder_id = 1 and uid = 6").await, 0);
         core.read(|c| c.execute("update pending_changes set attempts = 4", [])).await.unwrap();
@@ -1433,7 +1614,10 @@ mod tests {
         assert_eq!(count(&core, "select count(*) from pending_changes").await, 0);
         assert_eq!(count(&core, "select count(*) from pending_failures").await, 2);
         assert_eq!(count(&core, "select count(*) from messages where folder_id = 1 and uid = 6 and seen").await, 1);
-        assert_eq!(count(&core, "select count(*) from messages where folder_id = 1 and uid = 5 and not flagged").await, 1);
+        assert_eq!(
+            count(&core, "select count(*) from messages where folder_id = 1 and uid = 5 and not flagged").await,
+            1
+        );
     }
 
     /// A move that takes longer than the offline wait, on a server that answers: it is made, not queued, and a snooze
@@ -1442,11 +1626,14 @@ mod tests {
     async fn a_slow_snooze_is_made_and_kept() {
         let wait = offline_wait().as_millis() + 1000;
         let answer: Answer = Arc::new(move |tag, rest| {
-            rest.starts_with("UID MOVE").then(|| format!("SLEEP {wait}\n* OK [COPYUID 100 5:6 1:2] moved\r\n{tag} OK done\r\n"))
+            rest.starts_with("UID MOVE")
+                .then(|| format!("SLEEP {wait}\n* OK [COPYUID 100 5:6 1:2] moved\r\n{tag} OK done\r\n"))
         });
         let (port, seen) = server("IMAP4rev1 UIDPLUS MOVE", 100, answer).await;
         let (_dir, core) = core_with_renumbered_folders(port).await;
-        let until = chrono::DateTime::from_timestamp_millis(store::now_ms() + 3_600_000).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let until = chrono::DateTime::from_timestamp_millis(store::now_ms() + 3_600_000)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let done = core.bulk(json!({ "action": "snooze", "messageIds": ["10", "11"], "until": until })).await.unwrap();
         assert_eq!((done.affected, done.queued), (2, None));
         assert_eq!(acted(&seen).iter().filter(|c| c.starts_with("UID MOVE")).count(), 1);
@@ -1462,16 +1649,21 @@ mod tests {
         let (port, _) = server("IMAP4rev1 MOVE", 100, Arc::new(|_, _| None)).await;
         let (_dir, core) = core_with_renumbered_folders(port).await;
         core.queue_move("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], 2).await.unwrap();
-        core.queue_flags("a", vec![Target { id: 10, uid: -10, folder_id: 2 }], vec!["\\Flagged".into()], vec![]).await.unwrap();
+        core.queue_flags("a", vec![Target { id: 10, uid: -10, folder_id: 2 }], vec!["\\Flagged".into()], vec![])
+            .await
+            .unwrap();
         core.replay_pending("a").await.unwrap();
         assert_eq!(count(&core, "select count(*) from pending_changes").await, 0);
         assert_eq!(count(&core, "select count(*) from pending_failures").await, 1);
 
-        let refuse: Answer = Arc::new(|tag, rest| rest.starts_with("UID MOVE").then(|| format!("{tag} NO [CANNOT] Not now\r\n")));
+        let refuse: Answer =
+            Arc::new(|tag, rest| rest.starts_with("UID MOVE").then(|| format!("{tag} NO [CANNOT] Not now\r\n")));
         let (port, seen) = server("IMAP4rev1 UIDPLUS MOVE", 100, refuse).await;
         let (_dir, core) = core_with_renumbered_folders(port).await;
         core.queue_move("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], 2).await.unwrap();
-        core.queue_flags("a", vec![Target { id: 10, uid: -10, folder_id: 2 }], vec!["\\Flagged".into()], vec![]).await.unwrap();
+        core.queue_flags("a", vec![Target { id: 10, uid: -10, folder_id: 2 }], vec!["\\Flagged".into()], vec![])
+            .await
+            .unwrap();
         core.replay_pending("a").await.unwrap();
         assert_eq!(count(&core, "select count(*) from pending_changes").await, 2);
         assert!(!acted(&seen).iter().any(|c| c.contains("STORE")), "{:?}", acted(&seen));
@@ -1481,7 +1673,8 @@ mod tests {
     /// placeholder row goes instead of staying with its made-up UID.
     #[tokio::test]
     async fn a_move_given_up_leaves_no_placeholder() {
-        let refuse: Answer = Arc::new(|tag, rest| rest.starts_with("UID MOVE").then(|| format!("{tag} NO [CANNOT] Not now\r\n")));
+        let refuse: Answer =
+            Arc::new(|tag, rest| rest.starts_with("UID MOVE").then(|| format!("{tag} NO [CANNOT] Not now\r\n")));
         let (port, _) = server("IMAP4rev1 UIDPLUS MOVE", 100, refuse).await;
         let (_dir, core) = core_with_renumbered_folders(port).await;
         core.queue_move("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], 2).await.unwrap();
@@ -1500,18 +1693,31 @@ mod tests {
     /// already moved stay moved, and only the rest is queued for when it answers again.
     #[tokio::test]
     async fn a_stalled_move_queues_only_the_rest() {
-        let answer: Answer = Arc::new(|tag, rest| rest.starts_with("UID MOVE 8 ").then(|| format!("SLEEP 5000\n{tag} OK done\r\n")));
+        let answer: Answer =
+            Arc::new(|tag, rest| rest.starts_with("UID MOVE 8 ").then(|| format!("SLEEP 5000\n{tag} OK done\r\n")));
         let (port, _) = server("IMAP4rev1 UIDPLUS MOVE", 100, answer).await;
         let (_dir, core) = core_with_renumbered_folders(port).await;
-        core.read(|c| c.execute("insert into messages (id, folder_id, uid, date) values (13, 3, 8, 0)", [])).await.unwrap();
+        core.read(|c| c.execute("insert into messages (id, folder_id, uid, date) values (13, 3, 8, 0)", []))
+            .await
+            .unwrap();
         let started = Instant::now();
-        let done = STALL_MS.scope(300, core.bulk(json!({ "action": "move", "messageIds": ["10", "11", "13"], "targetFolderId": "2" }))).await.unwrap();
+        let done = STALL_MS
+            .scope(300, core.bulk(json!({ "action": "move", "messageIds": ["10", "11", "13"], "targetFolderId": "2" })))
+            .await
+            .unwrap();
         assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
         assert_eq!(done.queued, Some(true));
         assert!(core.is_down("a"));
         // INBOX's two were moved; the one in Snoozed waits, shown in the Trash meanwhile
         assert_eq!(count(&core, "select count(*) from messages where id in (10, 11)").await, 0);
-        assert_eq!(count(&core, "select count(*) from pending_changes where action = 'move' and message_id = 13 and dest_folder_id = 2").await, 1);
+        assert_eq!(
+            count(
+                &core,
+                "select count(*) from pending_changes where action = 'move' and message_id = 13 and dest_folder_id = 2"
+            )
+            .await,
+            1
+        );
         assert_eq!(count(&core, "select count(*) from pending_changes").await, 1);
         assert_eq!(count(&core, "select count(*) from messages where id = 13 and folder_id = 2 and uid < 0").await, 1);
     }
@@ -1538,7 +1744,9 @@ mod offline {
     }
 
     async fn id_of(k: &Kit, subject: &'static str) -> String {
-        k.with(move |c| c.query_row("select id from messages where subject = ?1", [subject], |r| r.get::<_, i64>(0))).await.to_string()
+        k.with(move |c| c.query_row("select id from messages where subject = ?1", [subject], |r| r.get::<_, i64>(0)))
+            .await
+            .to_string()
     }
 
     async fn bulk(k: &Kit, action: &str, subject: &'static str, target: Option<&str>) -> Bulk {
@@ -1587,7 +1795,10 @@ mod offline {
         // the moved row stays the same message, now with the UID the server gave it there
         assert_eq!(id_of(&k, "C").await, c_id);
         assert_eq!(k.mirror("Archive").await, [(1, "C".into(), vec![])]);
-        assert_eq!(k.mirror("INBOX").await, [(1, "A".into(), vec!["\\Seen".into()]), (2, "B".into(), vec!["\\Flagged".into()])]);
+        assert_eq!(
+            k.mirror("INBOX").await,
+            [(1, "A".into(), vec!["\\Seen".into()]), (2, "B".into(), vec!["\\Flagged".into()])]
+        );
         // a sync of the Archive keeps that row, not a copy of it
         k.core.sync_folder(&k.folder("Archive").await.to_string()).await.unwrap();
         assert_eq!(k.mirror("Archive").await.len(), 1);
@@ -1620,7 +1831,8 @@ mod offline {
         k.imap_reachable(false).await;
         let id = id_of(&k, "A").await;
         let archive = k.folder("Archive").await.to_string();
-        let e = k.core.bulk(json!({ "action": "copy", "messageIds": [id], "targetFolderId": archive })).await.unwrap_err();
+        let e =
+            k.core.bulk(json!({ "action": "copy", "messageIds": [id], "targetFolderId": archive })).await.unwrap_err();
         assert!(matches!(e, Error::Refused(Refusal::Offline, _)), "{e:?}");
         assert_eq!(k.number("select count(*) from pending_changes").await, 0);
     }
@@ -1685,7 +1897,10 @@ mod offline {
         bulk(&k, "move", "B", Some("Archive")).await;
         bulk(&k, "move", "B", Some("INBOX")).await;
         assert_eq!(k.number("select count(*) from pending_changes").await, 1);
-        assert_eq!(k.mirror("INBOX").await.iter().map(|m| (m.0, m.1.as_str())).collect::<Vec<_>>(), [(2, "B"), (3, "C"), (4, "D")]);
+        assert_eq!(
+            k.mirror("INBOX").await.iter().map(|m| (m.0, m.1.as_str())).collect::<Vec<_>>(),
+            [(2, "B"), (3, "C"), (4, "D")]
+        );
         k.imap_reachable(true).await;
         k.imap.clear_commands();
         k.core.replay_pending("a").await.unwrap();

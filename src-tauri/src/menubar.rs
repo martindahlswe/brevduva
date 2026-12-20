@@ -37,8 +37,12 @@ pub struct State {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Action {
-    Event { id: String },
-    Join { id: String },
+    Event {
+        id: String,
+    },
+    Join {
+        id: String,
+    },
     Inbox {
         #[serde(rename = "accountId")]
         account_id: String,
@@ -105,7 +109,11 @@ pub fn parse(v: &Value) -> Option<State> {
                 return None;
             }
             let name = text(&m["name"], 80);
-            Some(Inbox { account_id: id, name: if name.is_empty() { "Mail".into() } else { name }, unread: unread.max(0.0).floor() as u64 })
+            Some(Inbox {
+                account_id: id,
+                name: if name.is_empty() { "Mail".into() } else { name },
+                unread: unread.max(0.0).floor() as u64,
+            })
         })
         .collect();
     let events = events
@@ -206,7 +214,11 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
             lines.push(item(place.clone(), None));
         }
         if next.joinable {
-            lines.push(Line::Item { label: tr("Join Meeting").into(), action: Some(Action::Join { id: next.id.clone() }), bold: true });
+            lines.push(Line::Item {
+                label: tr("Join Meeting").into(),
+                action: Some(Action::Join { id: next.id.clone() }),
+                bold: true,
+            });
         }
         // the countdown moves each minute in the last hour; otherwise the view changes when the meeting starts or ends
         if going {
@@ -240,7 +252,8 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
     lines.push(Line::Separator);
     lines.push(item(tr("Mail").into(), None));
     for m in state.map(|s| s.mail.as_slice()).unwrap_or(&[]) {
-        let label = if m.unread > 0 { tr2("{0} — {1} unread", &[&m.name, &m.unread.to_string()]) } else { m.name.clone() };
+        let label =
+            if m.unread > 0 { tr2("{0} — {1} unread", &[&m.name, &m.unread.to_string()]) } else { m.name.clone() };
         lines.push(item(label, Some(Action::Inbox { account_id: m.account_id.clone() })));
     }
     lines.push(item(tr("New Message").into(), Some(Action::Compose)));
@@ -249,13 +262,7 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
     let count = if unread > 0 { unread.to_string() } else { String::new() };
     let unread_text = if unread > 0 { tr2("{0} unread", &[&unread.to_string()]) } else { String::new() };
     let join = |parts: &[&str]| parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-    View {
-        title: join(&[&count, &soon]),
-        tooltip: join(&["Brevduva", &unread_text, &soon]),
-        unread,
-        lines,
-        refresh_at,
-    }
+    View { title: join(&[&count, &soon]), tooltip: join(&["Brevduva", &unread_text, &soon]), unread, lines, refresh_at }
 }
 
 /// The name of the count image for `n` unread (assets/tray/tray-<name>.png), or None for none.
@@ -285,7 +292,14 @@ mod tests {
         local(t).with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }
     fn ev(id: &str, title: &str, s: i64, e: i64, place: Option<&str>, joinable: bool) -> Event {
-        Event { id: id.into(), title: title.into(), start: iso(s), end: iso(e), r#where: place.map(Into::into), joinable }
+        Event {
+            id: id.into(),
+            title: title.into(),
+            start: iso(s),
+            end: iso(e),
+            r#where: place.map(Into::into),
+            joinable,
+        }
     }
     fn state() -> State {
         State {
@@ -321,9 +335,20 @@ mod tests {
         assert_eq!(
             labels(&v),
             [
-                "In 12 min · 10:00–10:30", "Weekly standup", "Microsoft Teams meeting", "Join Meeting",
-                "---", "Later Today", "13:00   Design review", "15:30   1:1 with Ada",
-                "---", "Mail", "Work — 3 unread", "Personal — 1 unread", "New Message", "New Event",
+                "In 12 min · 10:00–10:30",
+                "Weekly standup",
+                "Microsoft Teams meeting",
+                "Join Meeting",
+                "---",
+                "Later Today",
+                "13:00   Design review",
+                "15:30   1:1 with Ada",
+                "---",
+                "Mail",
+                "Work — 3 unread",
+                "Personal — 1 unread",
+                "New Message",
+                "New Event",
             ]
         );
         let join = v.lines.iter().find_map(|l| match l {
@@ -356,13 +381,21 @@ mod tests {
 
     #[test]
     fn no_meetings_no_state_long_names_and_count_images() {
-        let none_state = State { mail: vec![Inbox { account_id: "a1".into(), name: "Work".into(), unread: 0 }], events: vec![] };
+        let none_state =
+            State { mail: vec![Inbox { account_id: "a1".into(), name: "Work".into(), unread: 0 }], events: vec![] };
         let none = view(Some(&none_state), at(9, 0, 8), &clock, None);
         assert_eq!(labels(&none), ["No more meetings today", "---", "Mail", "Work", "New Message", "New Event"]);
         assert_eq!(view(None, at(9, 0, 8), &clock, None).unread, 0);
         let long_state = State {
             mail: vec![],
-            events: vec![ev("x", "Quarterly business review with the whole team", at(9, 30, 8), at(10, 0, 8), None, false)],
+            events: vec![ev(
+                "x",
+                "Quarterly business review with the whole team",
+                at(9, 30, 8),
+                at(10, 0, 8),
+                None,
+                false,
+            )],
         };
         assert_eq!(view(Some(&long_state), at(9, 0, 8), &clock, None).title, "Quarterly business… in 30 min");
         let names: Vec<_> = [0, 1, 9, 10, 250].into_iter().map(count_name).collect();
@@ -398,8 +431,14 @@ mod tests {
 
     #[test]
     fn actions_serialise_as_the_page_expects() {
-        assert_eq!(serde_json::to_value(Action::Inbox { account_id: "a1".into() }).unwrap(), json!({ "kind": "inbox", "accountId": "a1" }));
+        assert_eq!(
+            serde_json::to_value(Action::Inbox { account_id: "a1".into() }).unwrap(),
+            json!({ "kind": "inbox", "accountId": "a1" })
+        );
         assert_eq!(serde_json::to_value(Action::NewEvent).unwrap(), json!({ "kind": "new-event" }));
-        assert_eq!(serde_json::to_value(Action::Join { id: "e1".into() }).unwrap(), json!({ "kind": "join", "id": "e1" }));
+        assert_eq!(
+            serde_json::to_value(Action::Join { id: "e1".into() }).unwrap(),
+            json!({ "kind": "join", "id": "e1" })
+        );
     }
 }

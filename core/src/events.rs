@@ -47,7 +47,10 @@ mod tests {
     #[test]
     fn the_same_json_as_ncmail() {
         let j = |e: Event| serde_json::to_value(e).unwrap();
-        assert_eq!(j(Event::Sync { account_id: "1".into(), folder_id: None }), json!({ "type": "sync", "accountId": "1" }));
+        assert_eq!(
+            j(Event::Sync { account_id: "1".into(), folder_id: None }),
+            json!({ "type": "sync", "accountId": "1" })
+        );
         assert_eq!(
             j(Event::Sync { account_id: "1".into(), folder_id: Some("9".into()) }),
             json!({ "type": "sync", "accountId": "1", "folderId": "9" })
@@ -62,7 +65,14 @@ mod tests {
             json!({ "type": "alert", "accountId": "4", "text": "Maintenance tonight" })
         );
         assert_eq!(
-            j(Event::SentCopy { account_id: "5".into(), folder: "Shared/support/Sent".into(), reason: "rights".into(), saved: true, error: None, draft_kept: false }),
+            j(Event::SentCopy {
+                account_id: "5".into(),
+                folder: "Shared/support/Sent".into(),
+                reason: "rights".into(),
+                saved: true,
+                error: None,
+                draft_kept: false
+            }),
             json!({ "type": "sentCopy", "accountId": "5", "folder": "Shared/support/Sent", "reason": "rights", "saved": true })
         );
         assert_eq!(

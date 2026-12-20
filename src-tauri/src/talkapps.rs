@@ -65,7 +65,12 @@ pub fn talk_url(value: &str) -> Option<Url> {
         return None;
     }
     let u = Url::parse(value).ok()?;
-    if !matches!(u.scheme(), "https" | "http") || !u.host_str().is_some_and(|h| !h.is_empty()) || !u.username().is_empty() || u.password().is_some() || u.query().is_some() {
+    if !matches!(u.scheme(), "https" | "http")
+        || !u.host_str().is_some_and(|h| !h.is_empty())
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+    {
         return None;
     }
     let path = u.path().trim_end_matches('/');
@@ -75,7 +80,10 @@ pub fn talk_url(value: &str) -> Option<Url> {
     }
     match u.fragment() {
         None => Some(u),
-        Some(f) => f.strip_prefix("message_").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map(|_| u.clone()),
+        Some(f) => f
+            .strip_prefix("message_")
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map(|_| u.clone()),
     }
 }
 
@@ -143,7 +151,9 @@ fn hubbub_installed() -> bool {
     use objc2_foundation::{NSString, NSURL};
     #[allow(unused_unsafe)]
     unsafe {
-        let Some(url) = NSURL::URLWithString(&NSString::from_str("hubbub://example.com/call/abcd")) else { return false };
+        let Some(url) = NSURL::URLWithString(&NSString::from_str("hubbub://example.com/call/abcd")) else {
+            return false;
+        };
         NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url).is_some()
     }
 }
@@ -153,7 +163,9 @@ fn talk_installed() -> Option<String> {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::NSString;
     #[allow(unused_unsafe)]
-    let found = unsafe { NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(TALK_MAC_ID)).is_some() };
+    let found = unsafe {
+        NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(TALK_MAC_ID)).is_some()
+    };
     found.then(|| TALK_MAC_ID.to_string())
 }
 
@@ -164,14 +176,27 @@ fn hubbub_installed() -> bool {
     // what Electron's setAsDefaultProtocolClient writes (HKCU\Software\Classes, which HKCR includes): the command's
     // default value, whose size (with its closing nul) says there is one
     let mut size = 0u32;
-    unsafe { RegGetValueW(HKEY_CLASSES_ROOT, w!("hubbub\\shell\\open\\command"), PCWSTR::null(), RRF_RT_REG_SZ, None, None, Some(&mut size as *mut u32)) }.is_ok() && size > 2
+    unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            w!("hubbub\\shell\\open\\command"),
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size as *mut u32),
+        )
+    }
+    .is_ok()
+        && size > 2
 }
 
 #[cfg(windows)]
 fn talk_installed() -> Option<String> {
     use std::path::PathBuf;
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let programs = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    let programs =
+        std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
     // the one-click installer (Squirrel, per user), an older per-user place, and the MSI (for all users)
     let mut places = Vec::new();
     if let Some(l) = &local {
@@ -232,7 +257,15 @@ fn copy(text: &str) -> bool {
         &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])]
     };
     tools.iter().any(|(cmd, args)| {
-        let Ok(mut child) = quiet(&mut Command::new(cmd)).args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+        let Ok(mut child) = quiet(&mut Command::new(cmd))
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
         let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
         wrote && child.wait().is_ok_and(|s| s.success())
     })
@@ -242,7 +275,9 @@ fn copy(text: &str) -> bool {
 /// the link on the clipboard (false: it couldn't be copied, so the page offers to).
 pub fn open_in(app: TalkApp, url: &Url, apps: &Apps) -> Result<Value, String> {
     match app {
-        TalkApp::Hubbub => open::that_detached(hubbub_link(url)).map(|_| json!({ "app": "hubbub" })).map_err(|e| e.to_string()),
+        TalkApp::Hubbub => {
+            open::that_detached(hubbub_link(url)).map(|_| json!({ "app": "hubbub" })).map_err(|e| e.to_string())
+        }
         TalkApp::Talk => {
             let at = apps.talk.as_deref().ok_or("Nextcloud Talk was not found")?;
             let copied = copy(url.as_str());
@@ -259,7 +294,11 @@ mod tests {
 
     #[test]
     fn only_conversation_links_are_opened() {
-        for ok in ["https://cloud.example.org/call/abcd1234", "https://cloud.example.org/nc/index.php/call/AbCd1234/", "http://localhost:8080/call/wxyz#message_12"] {
+        for ok in [
+            "https://cloud.example.org/call/abcd1234",
+            "https://cloud.example.org/nc/index.php/call/AbCd1234/",
+            "http://localhost:8080/call/wxyz#message_12",
+        ] {
             assert!(talk_url(ok).is_some(), "{ok}");
         }
         for bad in [

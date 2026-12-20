@@ -50,7 +50,12 @@ impl Core {
     pub(crate) async fn authserv_of(&self, account_id: &str) -> Result<Option<(String, Vec<String>)>, Error> {
         let a = account_id.to_string();
         let row: Option<(String, Option<String>)> = self
-            .read(move |c| c.query_row("select imap_host, authserv_ids from accounts where id = ?1", [a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+            .read(move |c| {
+                c.query_row("select imap_host, authserv_ids from accounts where id = ?1", [a], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+            })
             .await?;
         Ok(row.map(|(host, saved)| {
             let saved = saved.unwrap_or_default().split(',').map(str::to_string).filter(|s| !s.is_empty()).collect();
@@ -86,7 +91,9 @@ impl Core {
         let ids = auth::parse_authserv_ids(&typed).map_err(|e| Error::Refused(Refusal::BadInput, e.into()))?;
         let stored = (!ids.is_empty()).then(|| ids.join(","));
         let id = account_id.to_string();
-        let changed = self.read(move |c| c.execute("update accounts set authserv_ids = ?2 where id = ?1", params![id, stored])).await?;
+        let changed = self
+            .read(move |c| c.execute("update accounts set authserv_ids = ?2 where id = ?1", params![id, stored]))
+            .await?;
         if changed == 0 {
             return Err(Error::Refused(Refusal::NotFound, "Account not found".into()));
         }
@@ -156,7 +163,10 @@ mod tests {
         let from2 = from.to_string();
         let id: i64 = core
             .read(move |c| {
-                c.execute("insert into messages (folder_id, uid, from_addr, date) values (1, ?1, ?2, ?1)", params![uid, from2])?;
+                c.execute(
+                    "insert into messages (folder_id, uid, from_addr, date) values (1, ?1, ?2, ?1)",
+                    params![uid, from2],
+                )?;
                 Ok(c.last_insert_rowid())
             })
             .await
@@ -183,7 +193,10 @@ mod tests {
         let s = core.authserv("a").await.unwrap();
         assert_eq!(s.suggestion.as_deref(), Some("mx.google.com"));
         assert_eq!((s.ids.clone(), s.trusted.clone()), (Vec::<String>::new(), vec!["imap.gmail.com".to_string()]));
-        assert!(!verdict(&core, "mx.google.com; dmarc=pass header.from=bank.test").await, "not believed before it's saved");
+        assert!(
+            !verdict(&core, "mx.google.com; dmarc=pass header.from=bank.test").await,
+            "not believed before it's saved"
+        );
         assert!(verdict(&core, "imap.gmail.com; dmarc=pass header.from=bank.test").await);
 
         let s = core.set_authserv("a", serde_json::json!({ "ids": "MX.google.com" })).await.unwrap();
@@ -209,7 +222,10 @@ mod tests {
         let e = core.set_authserv("a", serde_json::json!({ "ids": "mx.google.com\r\nX: y" })).await.unwrap_err();
         assert!(matches!(e, Error::Refused(Refusal::BadInput, _)));
         assert!(matches!(core.set_authserv("a", serde_json::json!({})).await, Err(Error::Invalid(_))));
-        assert!(matches!(core.set_authserv("nope", serde_json::json!({ "ids": "mx.test" })).await, Err(Error::Refused(Refusal::NotFound, _))));
+        assert!(matches!(
+            core.set_authserv("nope", serde_json::json!({ "ids": "mx.test" })).await,
+            Err(Error::Refused(Refusal::NotFound, _))
+        ));
         assert!(matches!(core.authserv("nope").await, Err(Error::Refused(Refusal::NotFound, _))));
     }
 }

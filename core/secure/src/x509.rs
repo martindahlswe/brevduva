@@ -61,9 +61,16 @@ impl Hash {
 /// A public key, as far as these checks need it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicKey {
-    Rsa { n: Vec<u8>, e: Vec<u8>, pss: bool },
+    Rsa {
+        n: Vec<u8>,
+        e: Vec<u8>,
+        pss: bool,
+    },
     /// Curve OID and the uncompressed or compressed point.
-    Ec { curve: String, point: Vec<u8> },
+    Ec {
+        curve: String,
+        point: Vec<u8>,
+    },
     Ed25519(Vec<u8>),
     Other(String),
 }
@@ -82,9 +89,15 @@ impl PublicKey {
         Ok(match oid.as_str() {
             "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => {
                 let k = der::parse(key)?;
-                PublicKey::Rsa { n: k.child(0)?.uint().to_vec(), e: k.child(1)?.uint().to_vec(), pss: oid.ends_with(".10") }
+                PublicKey::Rsa {
+                    n: k.child(0)?.uint().to_vec(),
+                    e: k.child(1)?.uint().to_vec(),
+                    pss: oid.ends_with(".10"),
+                }
             }
-            "1.2.840.10045.2.1" => PublicKey::Ec { curve: alg.child(1).and_then(|c| c.oid()).unwrap_or_default(), point: key.to_vec() },
+            "1.2.840.10045.2.1" => {
+                PublicKey::Ec { curve: alg.child(1).and_then(|c| c.oid()).unwrap_or_default(), point: key.to_vec() }
+            }
             "1.3.101.112" => PublicKey::Ed25519(key.to_vec()),
             o => PublicKey::Other(o.to_string()),
         })
@@ -141,7 +154,9 @@ impl PublicKey {
         match self {
             PublicKey::Rsa { n, e, .. } => {
                 // public numbers, so variable time is fine; without DER's leading zero, so the size is the key's
-                let num = |b: &[u8]| rsa::BoxedUint::from_be_slice_vartime(&b[b.iter().position(|&x| x != 0).unwrap_or(b.len())..]);
+                let num = |b: &[u8]| {
+                    rsa::BoxedUint::from_be_slice_vartime(&b[b.iter().position(|&x| x != 0).unwrap_or(b.len())..])
+                };
                 rsa::PublicKey::new(num(n), num(e)).ok()
             }
             _ => None,
@@ -167,15 +182,27 @@ impl PublicKey {
                 let h = hash.digest(data);
                 match curve.as_str() {
                     P256 => {
-                        let (Ok(k), Ok(s)) = (p256::ecdsa::VerifyingKey::from_sec1_bytes(point), p256::ecdsa::Signature::from_der(sig)) else { return false };
+                        let (Ok(k), Ok(s)) =
+                            (p256::ecdsa::VerifyingKey::from_sec1_bytes(point), p256::ecdsa::Signature::from_der(sig))
+                        else {
+                            return false;
+                        };
                         k.verify_prehash(&h, &s).is_ok()
                     }
                     P384 => {
-                        let (Ok(k), Ok(s)) = (p384::ecdsa::VerifyingKey::from_sec1_bytes(point), p384::ecdsa::Signature::from_der(sig)) else { return false };
+                        let (Ok(k), Ok(s)) =
+                            (p384::ecdsa::VerifyingKey::from_sec1_bytes(point), p384::ecdsa::Signature::from_der(sig))
+                        else {
+                            return false;
+                        };
                         k.verify_prehash(&h, &s).is_ok()
                     }
                     P521 => {
-                        let (Ok(k), Ok(s)) = (p521::ecdsa::VerifyingKey::from_sec1_bytes(point), p521::ecdsa::Signature::from_der(sig)) else { return false };
+                        let (Ok(k), Ok(s)) =
+                            (p521::ecdsa::VerifyingKey::from_sec1_bytes(point), p521::ecdsa::Signature::from_der(sig))
+                        else {
+                            return false;
+                        };
                         k.verify_prehash(&h, &s).is_ok()
                     }
                     _ => false,
@@ -197,7 +224,9 @@ impl PublicKey {
     pub fn same_as(&self, other: &PublicKey) -> bool {
         match (self, other) {
             (PublicKey::Rsa { n: a, e: b, .. }, PublicKey::Rsa { n: c, e: d, .. }) => a == c && b == d,
-            (PublicKey::Ec { curve: a, point: p }, PublicKey::Ec { curve: b, point: q }) => a == b && uncompressed(a, p) == uncompressed(b, q),
+            (PublicKey::Ec { curve: a, point: p }, PublicKey::Ec { curve: b, point: q }) => {
+                a == b && uncompressed(a, p) == uncompressed(b, q)
+            }
             (a, b) => a == b,
         }
     }
@@ -306,7 +335,13 @@ impl Name {
             .iter()
             .map(|rdn| {
                 rdn.iter()
-                    .map(|a| format!("{}={}", short_name(&a.oid).map(str::to_string).unwrap_or_else(|| a.oid.clone()), escape(&a.text())))
+                    .map(|a| {
+                        format!(
+                            "{}={}",
+                            short_name(&a.oid).map(str::to_string).unwrap_or_else(|| a.oid.clone()),
+                            escape(&a.text())
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(" + ")
             })
@@ -385,15 +420,29 @@ fn time_of(n: Node<'_>) -> der::Result<i64> {
 
 /// "Sep  1 00:00:00 2009 GMT", as OpenSSL prints a time.
 pub fn time_text(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms).map(|t| t.format("%b %e %H:%M:%S %Y GMT").to_string()).unwrap_or_default()
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.format("%b %e %H:%M:%S %Y GMT").to_string())
+        .unwrap_or_default()
 }
 
 /// The extensions this program reads, or may pass over even when critical: basic constraints, key usage, extended
 /// key usage, subject and issuer alternative names, name constraints, key identifiers, policies and their
 /// constraints, CRL distribution points, authority information access.
 const UNDERSTOOD_EXTENSIONS: &[&str] = &[
-    "2.5.29.19", "2.5.29.15", "2.5.29.37", "2.5.29.17", "2.5.29.18", "2.5.29.30", "2.5.29.14", "2.5.29.35", "2.5.29.32", "2.5.29.33", "2.5.29.36",
-    "2.5.29.54", "2.5.29.31", "1.3.6.1.5.5.7.1.1",
+    "2.5.29.19",
+    "2.5.29.15",
+    "2.5.29.37",
+    "2.5.29.17",
+    "2.5.29.18",
+    "2.5.29.30",
+    "2.5.29.14",
+    "2.5.29.35",
+    "2.5.29.32",
+    "2.5.29.33",
+    "2.5.29.36",
+    "2.5.29.54",
+    "2.5.29.31",
+    "1.3.6.1.5.5.7.1.1",
 ];
 
 /// A CA's name constraints: the ones this program checks are on e-mail addresses (rfc822Name) and on the subject
@@ -427,7 +476,10 @@ pub fn email_within(c: &str, email: &str) -> bool {
 /// Whether `name` lies within the directoryName constraint `base`: it starts with the base's RDNs.
 fn name_within(base: &Name, name: &Name) -> bool {
     let same = |a: &Vec<Atv>, b: &Vec<Atv>| {
-        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.oid == y.oid && x.text().trim().to_lowercase() == y.text().trim().to_lowercase())
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| x.oid == y.oid && x.text().trim().to_lowercase() == y.text().trim().to_lowercase())
     };
     base.rdns.len() <= name.rdns.len() && base.rdns.iter().zip(&name.rdns).all(|(a, b)| same(a, b))
 }
@@ -441,7 +493,8 @@ impl NameConstraints {
             return false;
         }
         let emails_ok = emails.iter().all(|e| {
-            (self.permitted.is_empty() || self.permitted.iter().any(|c| email_within(c, e))) && !self.excluded.iter().any(|c| email_within(c, e))
+            (self.permitted.is_empty() || self.permitted.iter().any(|c| email_within(c, e)))
+                && !self.excluded.iter().any(|c| email_within(c, e))
         });
         let dir_ok = subject.rdns.is_empty()
             || ((self.permitted_dirs.is_empty() || self.permitted_dirs.iter().any(|b| name_within(b, subject)))
@@ -473,7 +526,11 @@ impl Cert {
                 let critical = c.len() == 3 && c[1].body.first().is_some_and(|b| *b != 0);
                 // an empty SEQUENCE has no OID: an error, not a panic (certificates come inside any signed mail)
                 let oid = c.first().ok_or(der::DerError("empty extension"))?.oid()?;
-                extensions.push(Extension { oid, critical, value: c.last().map(|v| v.body.to_vec()).unwrap_or_default() });
+                extensions.push(Extension {
+                    oid,
+                    critical,
+                    value: c.last().map(|v| v.body.to_vec()).unwrap_or_default(),
+                });
             }
         }
         let sig_alg = parts[1];
@@ -556,7 +613,13 @@ impl Cert {
         }
         let h = hex_upper(b);
         let t = h.trim_start_matches('0');
-        if t.is_empty() { "0".into() } else if t.len() % 2 == 1 { format!("0{t}") } else { t.to_string() }
+        if t.is_empty() {
+            "0".into()
+        } else if t.len() % 2 == 1 {
+            format!("0{t}")
+        } else {
+            t.to_string()
+        }
     }
 
     /// The certificate's own addresses: emailAddress attributes of the subject and rfc822Name entries of the subject
@@ -590,7 +653,10 @@ impl Cert {
         out.into_iter()
             .filter(|e| {
                 let Some((local, domain)) = e.split_once('@') else { return false };
-                !local.is_empty() && local.chars().all(ok) && domain.chars().all(ok) && domain.rfind('.').is_some_and(|d| d > 0 && d + 1 < domain.len())
+                !local.is_empty()
+                    && local.chars().all(ok)
+                    && domain.chars().all(ok)
+                    && domain.rfind('.').is_some_and(|d| d > 0 && d + 1 < domain.len())
             })
             .collect()
     }
@@ -613,14 +679,20 @@ impl Cert {
                 continue;
             }
             for subtree in part.children().unwrap_or_default() {
-                let Some(base) = subtree.children().ok().and_then(|c| c.into_iter().next()).filter(|b| b.class == CONTEXT) else {
+                let Some(base) =
+                    subtree.children().ok().and_then(|c| c.into_iter().next()).filter(|b| b.class == CONTEXT)
+                else {
                     out.unreadable = true;
                     continue;
                 };
                 if !out.forms.contains(&base.tag) {
                     out.forms.push(base.tag);
                 }
-                let (emails, dirs) = if excluded { (&mut out.excluded, &mut out.excluded_dirs) } else { (&mut out.permitted, &mut out.permitted_dirs) };
+                let (emails, dirs) = if excluded {
+                    (&mut out.excluded, &mut out.excluded_dirs)
+                } else {
+                    (&mut out.permitted, &mut out.permitted_dirs)
+                };
                 match base.tag {
                     1 => emails.push(String::from_utf8_lossy(base.body).trim().to_lowercase()),
                     4 => match base.child(0).and_then(Name::read) {
@@ -637,7 +709,8 @@ impl Cert {
     /// The kinds of names (GeneralName tags) in the subject alternative name.
     pub fn alt_name_forms(&self) -> Vec<u32> {
         let Some(n) = self.ext("2.5.29.17").and_then(|e| der::parse(&e.value).ok()) else { return Vec::new() };
-        let mut forms: Vec<u32> = n.children().unwrap_or_default().iter().filter(|g| g.class == CONTEXT).map(|g| g.tag).collect();
+        let mut forms: Vec<u32> =
+            n.children().unwrap_or_default().iter().filter(|g| g.class == CONTEXT).map(|g| g.tag).collect();
         forms.dedup();
         forms
     }
@@ -653,7 +726,8 @@ impl Cert {
             && let Ok(c) = n.children()
         {
             if let Some(kid) = c.iter().find(|x| x.is_context(0))
-                && let Some(skid) = issuer.ext("2.5.29.14").and_then(|e| der::parse(&e.value).ok().map(|s| s.body.to_vec()))
+                && let Some(skid) =
+                    issuer.ext("2.5.29.14").and_then(|e| der::parse(&e.value).ok().map(|s| s.body.to_vec()))
                 && kid.body != skid.as_slice()
             {
                 return false;
@@ -740,13 +814,20 @@ pub fn pem_blocks(text: &str) -> Vec<(String, Vec<u8>, String)> {
         let e = le + e;
         let Some(ee) = from[e + 9..].find("-----") else { break };
         let end_label = &from[e + 9..e + 9 + ee];
-        if !end_label.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ') || end_label.is_empty() {
+        if !end_label.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ') || end_label.is_empty()
+        {
             rest = &from[e + 9..];
             continue;
         }
         let whole = &from[..e + 9 + ee + 5];
         let inner = &from[le + 5..e];
-        let b64: String = inner.lines().filter(|l| !l.contains(':')).collect::<String>().chars().filter(|c| !c.is_whitespace()).collect();
+        let b64: String = inner
+            .lines()
+            .filter(|l| !l.contains(':'))
+            .collect::<String>()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         out.push((label.to_string(), crate::mime::node_base64(b64.as_bytes()), whole.to_string()));
         rest = &from[e + 9 + ee + 5..];
     }
@@ -804,8 +885,18 @@ mod tests {
 
     /// Everything a parsed certificate is asked for when it is imported, shown or checked.
     fn use_all_of(c: &Cert, other: &Cert) {
-        let _ = (c.subject.text(), c.issuer.text(), c.emails(), c.eku(), c.is_ca(), c.serial_hex(), c.fingerprint(), c.pem());
-        let _ = (c.name_constraints(), c.alt_name_forms(), c.unknown_critical(), c.issued_by(other), other.issued_by(c));
+        let _ = (
+            c.subject.text(),
+            c.issuer.text(),
+            c.emails(),
+            c.eku(),
+            c.is_ca(),
+            c.serial_hex(),
+            c.fingerprint(),
+            c.pem(),
+        );
+        let _ =
+            (c.name_constraints(), c.alt_name_forms(), c.unknown_critical(), c.issued_by(other), other.issued_by(c));
         let _ = (c.key.describe(), c.key.kind(), c.key.rsa(), time_text(c.not_before), time_text(c.not_after));
         let _ = (0..10).map(|n| c.key_usage_bit(n)).collect::<Vec<_>>();
         let _ = pss_params(&c.sig_params);
@@ -833,7 +924,9 @@ mod tests {
     #[test]
     fn times_are_read_as_rfc_5280_says() {
         let utc = |s: &str| time_of(der::parse(&der::element(UNIVERSAL, false, der::UTC_TIME, s.as_bytes())).unwrap());
-        let general = |s: &str| time_of(der::parse(&der::element(UNIVERSAL, false, der::GENERALIZED_TIME, s.as_bytes())).unwrap());
+        let general = |s: &str| {
+            time_of(der::parse(&der::element(UNIVERSAL, false, der::GENERALIZED_TIME, s.as_bytes())).unwrap())
+        };
         assert_eq!(utc("500101000000Z"), Ok(ms(1950, 1, 1)));
         assert_eq!(utc("491231000000Z"), Ok(ms(2049, 12, 31)));
         assert_eq!(general("20500101000000Z"), Ok(ms(2050, 1, 1)));
@@ -865,13 +958,19 @@ mod tests {
         let mut nine = e.clone();
         nine.extensions.retain(|x| x.oid != "2.5.29.15");
         nine.extensions.push(Extension { oid: "2.5.29.15".into(), critical: true, value: vec![3, 3, 7, 0x80, 0x80] });
-        assert_eq!((nine.key_usage_bit(0), nine.key_usage_bit(8), nine.key_usage_bit(1)), (Some(true), Some(true), Some(false)));
+        assert_eq!(
+            (nine.key_usage_bit(0), nine.key_usage_bit(8), nine.key_usage_bit(1)),
+            (Some(true), Some(true), Some(false))
+        );
     }
 
     #[test]
     fn extended_key_usage_is_read() {
         assert_eq!(erin().eku(), Some(vec![EMAIL_PROTECTION.to_string()]));
-        assert_eq!(cert(include_str!("../testdata/import-erin-web-only.pem")).eku(), Some(vec!["1.3.6.1.5.5.7.3.1".to_string()]));
+        assert_eq!(
+            cert(include_str!("../testdata/import-erin-web-only.pem")).eku(),
+            Some(vec!["1.3.6.1.5.5.7.3.1".to_string()])
+        );
     }
 
     /// The addresses come from the subject's emailAddress and the alternative name, each once, in lower case; a
@@ -948,7 +1047,12 @@ mod tests {
         let c = erin();
         let tbs = der::parse(&c.tbs).unwrap();
         let empty_ext = der::explicit(3, &der::seq(&[der::seq(&[])]));
-        let fields: Vec<Vec<u8>> = tbs.children().unwrap().iter().map(|f| if f.is_context(3) { empty_ext.clone() } else { f.raw.to_vec() }).collect();
+        let fields: Vec<Vec<u8>> = tbs
+            .children()
+            .unwrap()
+            .iter()
+            .map(|f| if f.is_context(3) { empty_ext.clone() } else { f.raw.to_vec() })
+            .collect();
         let top = der::parse(&c.raw).unwrap().children().unwrap();
         let broken = der::seq(&[der::seq(&fields), top[1].raw.to_vec(), top[2].raw.to_vec()]);
         assert!(Cert::from_der(&broken).is_err());
@@ -972,7 +1076,9 @@ mod tests {
     #[test]
     fn serial_numbers_print_as_node_does() {
         let mut c = erin();
-        for (serial, text) in [(vec![0x00, 0xab], "AB"), (vec![0x01, 0x02], "0102"), (vec![0x00], "0"), (vec![0x0f], "0F"), (vec![], "0")] {
+        for (serial, text) in
+            [(vec![0x00, 0xab], "AB"), (vec![0x01, 0x02], "0102"), (vec![0x00], "0"), (vec![0x0f], "0F"), (vec![], "0")]
+        {
             c.serial = serial;
             assert_eq!(c.serial_hex(), text);
         }
@@ -983,7 +1089,10 @@ mod tests {
     fn pss_parameters_are_read() {
         assert_eq!(pss_params(&[]), Some((Hash::Sha1, 20)));
         assert_eq!(pss_params(&der::null()), Some((Hash::Sha1, 20)));
-        let p = der::seq(&[der::explicit(0, &der::algorithm("2.16.840.1.101.3.4.2.1", None)), der::explicit(2, &der::small_int(32))]);
+        let p = der::seq(&[
+            der::explicit(0, &der::algorithm("2.16.840.1.101.3.4.2.1", None)),
+            der::explicit(2, &der::small_int(32)),
+        ]);
         assert_eq!(pss_params(&p), Some((Hash::Sha256, 32)));
         let unknown_hash = der::seq(&[der::explicit(0, &der::algorithm("1.2.3.4", None))]);
         assert_eq!(pss_params(&unknown_hash), None);
@@ -995,7 +1104,8 @@ mod tests {
     #[test]
     fn pem_blocks_are_found() {
         let erin_pem = include_str!("../testdata/import-erin.pem");
-        let text = format!("Erin's certificate\n{erin_pem}\n-----BEGIN lower-----\nAAAA\n-----END lower-----\n{erin_pem}");
+        let text =
+            format!("Erin's certificate\n{erin_pem}\n-----BEGIN lower-----\nAAAA\n-----END lower-----\n{erin_pem}");
         let blocks = pem_blocks(&text);
         assert_eq!(blocks.len(), 2);
         assert!(blocks.iter().all(|b| b.0 == "CERTIFICATE" && b.1 == erin().raw));
@@ -1037,7 +1147,11 @@ mod tests {
     /// Damaged PEM text (cut short anywhere, a character changed, a letter outside ASCII put in) never panics.
     #[test]
     fn damaged_pem_text_never_panics() {
-        let text = format!("{}{}", include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem"), include_str!("../testdata/import-erin.pem"));
+        let text = format!(
+            "{}{}",
+            include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem"),
+            include_str!("../testdata/import-erin.pem")
+        );
         let text = &text[..text.len().min(2400)];
         for n in 0..text.len() {
             let _ = cert_pems(&text[..n]);

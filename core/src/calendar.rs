@@ -74,7 +74,13 @@ const MAX_IMPORT: usize = events::MAX_IMPORT;
 /// Looks like an address mail can go to: one @, something on each side, no spaces or brackets.
 fn email_ok(a: &str) -> bool {
     let Some((l, d)) = a.split_once('@') else { return false };
-    a.len() <= 254 && !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && !d.contains('@') && !a.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\",;:()[]".contains(c))
+    a.len() <= 254
+        && !l.is_empty()
+        && d.contains('.')
+        && !d.starts_with('.')
+        && !d.ends_with('.')
+        && !d.contains('@')
+        && !a.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\",;:()[]".contains(c))
 }
 
 fn people_in(i: &mut In) -> Option<Vec<Person>> {
@@ -91,7 +97,8 @@ fn people_in(i: &mut In) -> Option<Vec<Person>> {
     for (n, v) in list.into_iter().enumerate() {
         let k = n.to_string();
         let email = v.get("email").and_then(Value::as_str).map(str::trim).unwrap_or_default();
-        let name = v.get("name").and_then(Value::as_str).map(|s| s.trim().replace(['\r', '\n'], " ")).unwrap_or_default();
+        let name =
+            v.get("name").and_then(Value::as_str).map(|s| s.trim().replace(['\r', '\n'], " ")).unwrap_or_default();
         if !email_ok(email) {
             i.issue(&["attendees", &k, "email"], &format!("Not an email address: {email}"));
             continue;
@@ -138,7 +145,9 @@ pub(crate) fn dav_unreachable(e: &DavError) -> bool {
 const WAITED: &str = "The server did not answer in time";
 
 /// Waits for the server only so long (offline changes on); past that it counts as not there.
-pub(crate) async fn within_wait<T>(work: impl std::future::Future<Output = Result<T, DavError>>) -> Result<T, DavError> {
+pub(crate) async fn within_wait<T>(
+    work: impl std::future::Future<Output = Result<T, DavError>>,
+) -> Result<T, DavError> {
     if !offline_changes() {
         return work.await;
     }
@@ -189,7 +198,10 @@ fn fields_in(i: &mut In) -> EventFields {
         rrule: text(i, "rrule", 500),
     };
     if f.repeat.as_deref().is_some_and(|r| !REPEATS.contains(&r)) {
-        i.issue(&["repeat"], "Invalid enum value. Expected 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom'");
+        i.issue(
+            &["repeat"],
+            "Invalid enum value. Expected 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom'",
+        );
     }
     f
 }
@@ -243,7 +255,14 @@ impl Core {
                 Err(_) => {
                     // read again at the next sync
                     let (c, u) = (cal_id.to_string(), url.clone());
-                    let _ = self.read(move |db| db.execute("update dav_objects set etag = '' where collection_id = ?1 and url = ?2", params![c, u])).await;
+                    let _ = self
+                        .read(move |db| {
+                            db.execute(
+                                "update dav_objects set etag = '' where collection_id = ?1 and url = ?2",
+                                params![c, u],
+                            )
+                        })
+                        .await;
                 }
             }
         }
@@ -254,7 +273,8 @@ impl Core {
     /// ones are fetched (in batches); objects gone from the server are dropped. A failure leaves the copy as it was and
     /// is remembered on the calendar, so the view shows the copy and says when it was made.
     pub(crate) async fn sync_calendar(&self, cal: &Col) -> Result<(), Error> {
-        let lock = self.cal_syncs.running.lock().unwrap_or_else(|p| p.into_inner()).entry(cal.id.clone()).or_default().clone();
+        let lock =
+            self.cal_syncs.running.lock().unwrap_or_else(|p| p.into_inner()).entry(cal.id.clone()).or_default().clone();
         let Ok(_held) = lock.try_lock() else {
             // one is running: its result is this one's
             let _ = lock.lock().await;
@@ -264,7 +284,11 @@ impl Core {
         if let Err(e) = &r {
             let message: String = e.to_string().chars().take(500).collect();
             let id = cal.id.clone();
-            let _ = self.read(move |db| db.execute("update dav_collections set last_error = ?2 where id = ?1", params![id, message])).await;
+            let _ = self
+                .read(move |db| {
+                    db.execute("update dav_collections set last_error = ?2 where id = ?1", params![id, message])
+                })
+                .await;
         }
         r
     }
@@ -284,16 +308,35 @@ impl Core {
         self.replay_dav(&cal.id, &c).await.map_err(down)?;
         // asked first whether anything changed: a few hundred bytes instead of every event's ETag
         let state = client::collection_state(&c, &cal.url).await.map_err(down)?;
-        let known = self.cal_syncs.states.lock().unwrap_or_else(|p| p.into_inner()).get(&cal.id).filter(|(_, at)| at.elapsed() < FULL_EVERY).map(|(s, _)| s.clone());
+        let known = self
+            .cal_syncs
+            .states
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&cal.id)
+            .filter(|(_, at)| at.elapsed() < FULL_EVERY)
+            .map(|(s, _)| s.clone());
         // an object marked to be read again (a change the server refused, one that didn't decrypt) is read again even
         // when the server's state is the same
         let cid = cal.id.clone();
         let reread: bool = self
-            .read(move |db| db.query_row("select exists(select 1 from dav_objects where collection_id = ?1 and etag = '')", [cid], |r| r.get(0)))
+            .read(move |db| {
+                db.query_row(
+                    "select exists(select 1 from dav_objects where collection_id = ?1 and etag = '')",
+                    [cid],
+                    |r| r.get(0),
+                )
+            })
             .await?;
         if state.is_some() && state == known && !reread {
             let (id, now) = (cal.id.clone(), store::now_ms());
-            self.read(move |db| db.execute("update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1", params![id, now])).await?;
+            self.read(move |db| {
+                db.execute(
+                    "update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1",
+                    params![id, now],
+                )
+            })
+            .await?;
             self.mark_up(&key(&cal.id));
             return Ok(());
         }
@@ -301,13 +344,23 @@ impl Core {
         let id = cal.id.clone();
         let (have, pending): (HashMap<String, String>, HashSet<String>) = self
             .read(move |db| {
-                let have = db.prepare("select url, etag from dav_objects where collection_id = ?1")?.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+                let have = db
+                    .prepare("select url, etag from dav_objects where collection_id = ?1")?
+                    .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
                 // changed here and not sent yet: left as they are here
-                let pending = db.prepare("select distinct url from pending_dav_changes where collection_id = ?1")?.query_map([&id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                let pending = db
+                    .prepare("select distinct url from pending_dav_changes where collection_id = ?1")?
+                    .query_map([&id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
                 Ok((have, pending))
             })
             .await?;
-        let want: Vec<String> = remote.iter().filter(|(u, e)| !pending.contains(u) && (e.is_empty() || have.get(u) != Some(e))).map(|(u, _)| u.clone()).collect();
+        let want: Vec<String> = remote
+            .iter()
+            .filter(|(u, e)| !pending.contains(u) && (e.is_empty() || have.get(u) != Some(e)))
+            .map(|(u, _)| u.clone())
+            .collect();
         for batch in want.chunks(BATCH) {
             let mut objs = client::multiget(&c, &cal.url, batch).await.unwrap_or_default();
             if objs.len() < batch.len() {
@@ -331,7 +384,10 @@ impl Core {
             for u in &gone {
                 tx.execute("delete from dav_objects where collection_id = ?1 and url = ?2", params![id, u])?;
             }
-            tx.execute("update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1", params![id, now])?;
+            tx.execute(
+                "update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1",
+                params![id, now],
+            )?;
             tx.commit()
         })
         .await?;
@@ -351,9 +407,17 @@ impl Core {
     /// Queues a change to one calendar object on top of what's already queued for it: several edits are one, an edit
     /// after creating it is still a creation, removing something created offline removes both, and writing it again
     /// after removing it replaces what the server has (the new data wins over the removal).
-    async fn queue_dav(&self, cal_id: &str, url: &str, kind: &str, data: Option<&str>, base_etag: &str) -> Result<(), Error> {
+    async fn queue_dav(
+        &self,
+        cal_id: &str,
+        url: &str,
+        kind: &str,
+        data: Option<&str>,
+        base_etag: &str,
+    ) -> Result<(), Error> {
         let sealed = data.map(|d| self.secrets.seal_for("davq", d.as_bytes(), url)).transpose()?;
-        let (c, u, k, e, now) = (cal_id.to_string(), url.to_string(), kind.to_string(), base_etag.to_string(), store::now_ms());
+        let (c, u, k, e, now) =
+            (cal_id.to_string(), url.to_string(), kind.to_string(), base_etag.to_string(), store::now_ms());
         self.read(move |db| {
             let prior: Option<(i64, String)> = db
                 .query_row("select id, kind from pending_dav_changes where collection_id = ?1 and url = ?2 order by id desc limit 1", params![c, u], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -385,9 +449,23 @@ impl Core {
 
     /// Writes an object (None: removes it) now, or, when the server can't be reached, here now and on the server at the
     /// next sync. Whether it waits.
-    pub(crate) async fn write_object(&self, cal_id: &str, c: &Creds, url: &str, data: Option<&str>, create: bool, etag: &str) -> Result<bool, Error> {
+    pub(crate) async fn write_object(
+        &self,
+        cal_id: &str,
+        c: &Creds,
+        url: &str,
+        data: Option<&str>,
+        create: bool,
+        etag: &str,
+    ) -> Result<bool, Error> {
         let k = key(cal_id);
-        let kind = if data.is_none() { "delete" } else if create { "create" } else { "update" };
+        let kind = if data.is_none() {
+            "delete"
+        } else if create {
+            "create"
+        } else {
+            "update"
+        };
         if offline_changes() && self.is_down(&k) {
             self.queue_dav(cal_id, url, kind, data, etag).await?;
             return Ok(true);
@@ -400,7 +478,10 @@ impl Core {
         match sent {
             Ok(None) => {
                 let (ci, u) = (cal_id.to_string(), url.to_string());
-                self.read(move |db| db.execute("delete from dav_objects where collection_id = ?1 and url = ?2", params![ci, u])).await?;
+                self.read(move |db| {
+                    db.execute("delete from dav_objects where collection_id = ?1 and url = ?2", params![ci, u])
+                })
+                .await?;
             }
             Ok(Some(new_etag)) => self.store_object(cal_id, url, &new_etag, data.unwrap_or_default()).await?,
             Err(e) => {
@@ -430,7 +511,9 @@ impl Core {
             .await
             .map_err(|e| client::fail(500, e.to_string()))?;
         for (change, url, kind, sealed, base) in rows {
-            let data = sealed.and_then(|s| self.secrets.open_for("davq", &s, &url).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+            let data = sealed
+                .and_then(|s| self.secrets.open_for("davq", &s, &url).ok())
+                .map(|b| String::from_utf8_lossy(&b).into_owned());
             let base_opt = Some(base.as_str()).filter(|b| !b.is_empty());
             // its data can't be read (sealed with a key this device no longer has): never sent as an empty event
             if kind != "delete" && data.is_none() {
@@ -438,9 +521,15 @@ impl Core {
                 let _ = self
                     .read(move |db| {
                         let f = "A change made offline was not saved: its data could not be read on this device.";
-                        db.execute("insert into pending_dav_failures (collection_id, error, at) values (?1, ?2, ?3)", params![ci, f, now])?;
+                        db.execute(
+                            "insert into pending_dav_failures (collection_id, error, at) values (?1, ?2, ?3)",
+                            params![ci, f, now],
+                        )?;
                         // read again at the next sync
-                        db.execute("update dav_objects set etag = '' where collection_id = ?1 and url = ?2", params![ci, url])?;
+                        db.execute(
+                            "update dav_objects set etag = '' where collection_id = ?1 and url = ?2",
+                            params![ci, url],
+                        )?;
                         db.execute("delete from pending_dav_changes where id = ?1", [change])
                     })
                     .await;
@@ -450,7 +539,16 @@ impl Core {
                 client::delete_object(c, &url, base_opt).await.map(|_| None)
             } else {
                 let d = data.clone().unwrap_or_default();
-                client::put_object(c, &url, &d, kind == "create", if kind == "create" { None } else { base_opt }, CALENDAR_TYPE).await.map(Some)
+                client::put_object(
+                    c,
+                    &url,
+                    &d,
+                    kind == "create",
+                    if kind == "create" { None } else { base_opt },
+                    CALENDAR_TYPE,
+                )
+                .await
+                .map(Some)
             };
             let mut failure = None;
             let mut stored = false;
@@ -463,9 +561,15 @@ impl Core {
                 Err(e) if dav_unreachable(&e) => return Err(e),
                 Err(e) => {
                     // the first try, given up on while the server was slow, did arrive after all
-                    let arrived = e.status == 409 && kind != "delete" && already_there(c, &url, data.as_deref().unwrap_or_default()).await;
+                    let arrived = e.status == 409
+                        && kind != "delete"
+                        && already_there(c, &url, data.as_deref().unwrap_or_default()).await;
                     if !arrived {
-                        let what = if e.status == 409 { "it was changed somewhere else meanwhile, so the calendar's version was kept".to_string() } else { e.message.clone() };
+                        let what = if e.status == 409 {
+                            "it was changed somewhere else meanwhile, so the calendar's version was kept".to_string()
+                        } else {
+                            e.message.clone()
+                        };
                         failure = Some(format!("A change made offline was not saved: {what}"));
                     }
                 }
@@ -474,11 +578,17 @@ impl Core {
             let _ = self
                 .read(move |db| {
                     if let Some(f) = &failure {
-                        db.execute("insert into pending_dav_failures (collection_id, error, at) values (?1, ?2, ?3)", params![ci, f, now])?;
+                        db.execute(
+                            "insert into pending_dav_failures (collection_id, error, at) values (?1, ?2, ?3)",
+                            params![ci, f, now],
+                        )?;
                     }
                     if !stored {
                         // read again at the next sync
-                        db.execute("update dav_objects set etag = '' where collection_id = ?1 and url = ?2", params![ci, url])?;
+                        db.execute(
+                            "update dav_objects set etag = '' where collection_id = ?1 and url = ?2",
+                            params![ci, url],
+                        )?;
                     }
                     db.execute("delete from pending_dav_changes where id = ?1", [change])
                 })
@@ -494,7 +604,8 @@ impl Core {
         } else {
             "select distinct p.collection_id from pending_dav_changes p"
         };
-        let ids: Vec<String> = self.read(move |db| db.prepare(sql)?.query_map([], |r| r.get(0))?.collect()).await.unwrap_or_default();
+        let ids: Vec<String> =
+            self.read(move |db| db.prepare(sql)?.query_map([], |r| r.get(0))?.collect()).await.unwrap_or_default();
         for id in ids {
             if let Ok(cal) = self.collection(&id, None).await {
                 let _ = self.sync_calendar(&cal).await;
@@ -529,7 +640,9 @@ impl Core {
         let rows = rows
             .into_iter()
             .map(|(mut v, url)| {
-                let nc = url.and_then(|u| conns.iter().find(|c| crate::cloud::under_link(&u, &c.link.base)).map(|c| c.id.clone()));
+                let nc = url.and_then(|u| {
+                    conns.iter().find(|c| crate::cloud::under_link(&u, &c.link.base)).map(|c| c.id.clone())
+                });
                 v["nextcloudId"] = json!(nc);
                 v
             })
@@ -538,8 +651,15 @@ impl Core {
     }
 
     async fn shown_calendars(&self) -> Result<Vec<Col>, Error> {
-        let ids: Vec<String> =
-            self.read(|db| db.prepare(&format!("select id from dav_collections c where kind = 'calendar' and enabled and {EVENTS} order by rowid"))?.query_map([], |r| r.get(0))?.collect()).await?;
+        let ids: Vec<String> = self
+            .read(|db| {
+                db.prepare(&format!(
+                    "select id from dav_collections c where kind = 'calendar' and enabled and {EVENTS} order by rowid"
+                ))?
+                .query_map([], |r| r.get(0))?
+                .collect()
+            })
+            .await?;
         let mut out = Vec::new();
         for id in ids {
             out.push(self.collection(&id, Some("calendar")).await?);
@@ -569,7 +689,11 @@ impl Core {
                 continue;
             }
             let (core, c) = (self.clone(), cal.clone());
-            tasks.push((cal.id.clone(), cal.calendar_synced_at.is_none(), tokio::spawn(async move { core.sync_calendar(&c).await })));
+            tasks.push((
+                cal.id.clone(),
+                cal.calendar_synced_at.is_none(),
+                tokio::spawn(async move { core.sync_calendar(&c).await }),
+            ));
         }
         let mut ids_waiting: Vec<String> = Vec::new();
         for (id, never, task) in tasks {
@@ -586,19 +710,31 @@ impl Core {
             .read(move |db| {
                 let mut out = Vec::new();
                 for id in &ids {
-                    if let Some(r) = db.query_row("select id, last_error, calendar_synced_at from dav_collections where id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()? {
+                    if let Some(r) = db
+                        .query_row(
+                            "select id, last_error, calendar_synced_at from dav_collections where id = ?1",
+                            [id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?
+                    {
                         out.push(r);
                     }
                 }
                 Ok(out)
             })
             .await?;
-        let me: HashSet<String> = self.my_addresses(cals.iter().map(|c| c.account.username.clone()).collect()).await?.into_iter().collect();
+        let me: HashSet<String> =
+            self.my_addresses(cals.iter().map(|c| c.account.username.clone()).collect()).await?.into_iter().collect();
         let my_status = |e: &events::Occurrence| -> Value {
             if me.contains(&e.organizer.to_lowercase()) {
                 return Value::Null;
             }
-            e.attendees.iter().find(|a| me.contains(&a.email.to_lowercase())).map(|a| json!(a.status)).unwrap_or(Value::Null)
+            e.attendees
+                .iter()
+                .find(|a| me.contains(&a.email.to_lowercase()))
+                .map(|a| json!(a.status))
+                .unwrap_or(Value::Null)
         };
         // for all of this request's repeating events together: a few odd series can't keep the service busy
         let mut budget = Budget::default();
@@ -606,7 +742,11 @@ impl Core {
         for cal in &cals {
             for (url, data) in self.cached_objects(&cal.id, from, to).await? {
                 // one object the engine can't read doesn't hide the rest
-                let Ok(found) = events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud)) else { continue };
+                let Ok(found) =
+                    events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud))
+                else {
+                    continue;
+                };
                 for e in found {
                     let mut v = serde_json::to_value(&e).unwrap_or_default();
                     if let Value::Object(o) = &mut v {
@@ -616,7 +756,10 @@ impl Core {
                         o.insert("readOnly".into(), json!(cal.read_only));
                         o.insert("myStatus".into(), my_status(&e));
                         // you organize it: you may move it for everyone (the calendar lets you drag it)
-                        o.insert("isOrganizer".into(), json!(!e.organizer.is_empty() && me.contains(&e.organizer.to_lowercase())));
+                        o.insert(
+                            "isOrganizer".into(),
+                            json!(!e.organizer.is_empty() && me.contains(&e.organizer.to_lowercase())),
+                        );
                     }
                     list.push((e.start.clone(), v));
                 }
@@ -628,7 +771,11 @@ impl Core {
             .into_iter()
             .filter(|(id, err, _)| err.is_some() || ids_waiting.contains(id))
             .map(|(id, err, at)| {
-                let error = if ids_waiting.contains(&id) { "The calendar server is not answering.".to_string() } else { err.unwrap_or_default() };
+                let error = if ids_waiting.contains(&id) {
+                    "The calendar server is not answering.".to_string()
+                } else {
+                    err.unwrap_or_default()
+                };
                 json!({ "calendarId": id, "error": error, "syncedAt": at.map(store::iso) })
             })
             .collect();
@@ -638,13 +785,22 @@ impl Core {
                 let mut n = 0;
                 let mut failed = Vec::new();
                 for id in &ids {
-                    n += db.query_row("select count(*) from pending_dav_changes where collection_id = ?1", [id], |r| r.get::<_, i64>(0))?;
-                    failed.extend(db.prepare("delete from pending_dav_failures where collection_id = ?1 returning error")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?);
+                    n +=
+                        db.query_row("select count(*) from pending_dav_changes where collection_id = ?1", [id], |r| {
+                            r.get::<_, i64>(0)
+                        })?;
+                    failed.extend(
+                        db.prepare("delete from pending_dav_failures where collection_id = ?1 returning error")?
+                            .query_map([id], |r| r.get::<_, String>(0))?
+                            .collect::<Result<Vec<_>, _>>()?,
+                    );
                 }
                 Ok((n, failed))
             })
             .await?;
-        Ok(json!({ "events": list.into_iter().map(|(_, v)| v).collect::<Vec<_>>(), "errors": errors, "pending": pending, "failed": failed }))
+        Ok(
+            json!({ "events": list.into_iter().map(|(_, v)| v).collect::<Vec<_>>(), "errors": errors, "pending": pending, "failed": failed }),
+        )
     }
 
     /// `POST /api/calendar/events`
@@ -698,14 +854,24 @@ impl Core {
                 self.mark_down(&k);
                 // offline: change the copy (and what's queued for it), sent to the server at the next sync
                 let (ci, u) = (cal.id.clone(), url.clone());
-                let row: Option<(String, Vec<u8>)> =
-                    self.read(move |db| db.query_row("select etag, sealed from dav_objects where collection_id = ?1 and url = ?2", params![ci, u], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+                let row: Option<(String, Vec<u8>)> = self
+                    .read(move |db| {
+                        db.query_row(
+                            "select etag, sealed from dav_objects where collection_id = ?1 and url = ?2",
+                            params![ci, u],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()
+                    })
+                    .await?;
                 let Some((etag, sealed)) = row else { return Err(dav_refused(e)) };
                 let data = self.secrets.open_for("dav", &sealed, &url)?;
                 Some((etag, String::from_utf8_lossy(&data).into_owned()))
             }
         };
-        let Some((etag, data)) = obj else { return Err(refuse(Refusal::NotFound, "That event was deleted in the meantime.")) };
+        let Some((etag, data)) = obj else {
+            return Err(refuse(Refusal::NotFound, "That event was deleted in the meantime."));
+        };
         Ok(Target { rid, url, cal, creds, etag, data })
     }
 
@@ -729,7 +895,10 @@ impl Core {
             let (org, _) = events::people(&t.data).map_err(ical_refused)?;
             let mine = self.mine_for(&t.cal).await?;
             if !org.is_empty() && !mine.contains(&org.to_lowercase()) {
-                return Err(refuse(Refusal::BadInput, &format!("Only the organizer ({org}) can change who is invited.")));
+                return Err(refuse(
+                    Refusal::BadInput,
+                    &format!("Only the organizer ({org}) can change who is invited."),
+                ));
             }
             if f.organizer.is_none() && f.attendees.as_ref().is_some_and(|l| !l.is_empty()) {
                 return Err(refuse(Refusal::BadInput, NO_SENDER));
@@ -742,14 +911,17 @@ impl Core {
                 let uid = store::new_id();
                 let split = events::split(&t.data, &t.rid, &uid).map_err(ical_refused)?;
                 if let Some(before) = split.before {
-                    let after = events::update_by(&split.after, &t.rid, "series", &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
+                    let after =
+                        events::update_by(&split.after, &t.rid, "series", &f, occurrence_start.as_deref(), &mine)
+                            .map_err(ical_refused)?;
                     return self.split_series(&t, &before, &uid, &after, f.attendees.as_deref()).await;
                 }
             }
             // its first occurrence (or one not of a series): what follows is all of it
             scope = "series".into();
         }
-        let data = events::update_by(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
+        let data =
+            events::update_by(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         let mut out = json!({ "ok": true, "queued": queued });
         if notify {
@@ -769,7 +941,11 @@ impl Core {
         if people.is_empty() || !mine.contains(&org.to_lowercase()) {
             return Ok(json!({ "by": "none" }));
         }
-        let s = if offline_changes() && self.is_down(&key(&t.cal.id)) { None } else { self.scheduling_of(&t.cal).await.ok() };
+        let s = if offline_changes() && self.is_down(&key(&t.cal.id)) {
+            None
+        } else {
+            self.scheduling_of(&t.cal).await.ok()
+        };
         let by = match telling(s.as_ref(), &org, s.is_none()) {
             Telling::Server => "server",
             Telling::Mail => "mail",
@@ -781,7 +957,14 @@ impl Core {
     /// "This and following events" changed: the new series is saved first (so nothing is lost if the server then
     /// refuses the old one's end), then the old series ends before it. The people invited are sent the shortened series
     /// and the new one.
-    async fn split_series(&self, t: &Target, before: &str, uid: &str, after: &str, chosen: Option<&[Person]>) -> Result<Value, Error> {
+    async fn split_series(
+        &self,
+        t: &Target,
+        before: &str,
+        uid: &str,
+        after: &str,
+        chosen: Option<&[Person]>,
+    ) -> Result<Value, Error> {
         let url = object_url(&t.cal, uid)?;
         let q_new = self.write_object(&t.cal.id, &t.creds, &url, Some(after), true, "").await?;
         let q_old = match self.write_object(&t.cal.id, &t.creds, &t.url, Some(before), false, &t.etag).await {
@@ -800,7 +983,9 @@ impl Core {
         let kept = self.invited_here(&t.cal.id, &old).await.unwrap_or_default();
         let _ = self.set_invited_here(&t.cal.id, uid, kept).await;
         let (_, had) = events::people(&t.data).unwrap_or_default();
-        let new: Option<Vec<Person>> = chosen.map(|c| c.iter().filter(|p| !had.iter().any(|h| h.email.eq_ignore_ascii_case(&p.email))).cloned().collect());
+        let new: Option<Vec<Person>> = chosen.map(|c| {
+            c.iter().filter(|p| !had.iter().any(|h| h.email.eq_ignore_ascii_case(&p.email))).cloned().collect()
+        });
         let mut more = json!({});
         self.tell_people(&t.cal, None, Some(after), q_new, new.as_deref(), &mut more).await;
         if let (Value::Object(o), Value::Object(m)) = (&mut out, more) {
@@ -817,7 +1002,9 @@ impl Core {
         let answer = i.string("answer");
         match &answer {
             None if input.is_object() => i.issue(&["answer"], "Required"),
-            Some(a) if !["ACCEPTED", "TENTATIVE", "DECLINED"].contains(&a.as_str()) => i.issue(&["answer"], "Invalid enum value. Expected 'ACCEPTED' | 'TENTATIVE' | 'DECLINED'"),
+            Some(a) if !["ACCEPTED", "TENTATIVE", "DECLINED"].contains(&a.as_str()) => {
+                i.issue(&["answer"], "Invalid enum value. Expected 'ACCEPTED' | 'TENTATIVE' | 'DECLINED'")
+            }
             _ => {}
         }
         i.done()?;
@@ -827,7 +1014,11 @@ impl Core {
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         let mut out = json!({ "ok": true, "queued": queued });
         // offline: what the server said last
-        let sched = if queued { Ok(self.known_scheduling(&t.cal.account.id)) } else { self.scheduling_of(&t.cal).await.map(Some) };
+        let sched = if queued {
+            Ok(self.known_scheduling(&t.cal.account.id))
+        } else {
+            self.scheduling_of(&t.cal).await.map(Some)
+        };
         let r = match sched {
             Ok(s) => {
                 let mine = self.mine_for(&t.cal).await?;
@@ -842,15 +1033,29 @@ impl Core {
     /// An answer mailed to you to an invitation you sent (METHOD:REPLY, RFC 6047), from `sender`: put on the event with
     /// this UID in your calendars, on the sender's own attendee line (see [`events::apply_reply`]). Ok(Err(why)) when
     /// nothing was changed.
-    pub(crate) async fn apply_mailed_reply(&self, reply_ics: &str, uid: &str, sender: &str) -> Result<Result<(), String>, Error> {
+    pub(crate) async fn apply_mailed_reply(
+        &self,
+        reply_ics: &str,
+        uid: &str,
+        sender: &str,
+    ) -> Result<Result<(), String>, Error> {
         for cal in self.all_calendars().await? {
             if cal.read_only {
                 continue;
             }
-            let Some((url, _, _)) = self.all_objects(&cal.id).await?.into_iter().find(|(_, _, d)| events::uid_of(d).is_ok_and(|u| u == uid)) else { continue };
+            let Some((url, _, _)) = self
+                .all_objects(&cal.id)
+                .await?
+                .into_iter()
+                .find(|(_, _, d)| events::uid_of(d).is_ok_and(|u| u == uid))
+            else {
+                continue;
+            };
             let creds = self.dav_creds(&cal.account).await?;
             // the server's copy, as answers come in one after another
-            let Some(o) = within_wait(client::get_object(&creds, &url)).await.map_err(dav_refused)? else { return Ok(Err("the event was deleted".into())) };
+            let Some(o) = within_wait(client::get_object(&creds, &url)).await.map_err(dav_refused)? else {
+                return Ok(Err("the event was deleted".into()));
+            };
             let mine = self.mine_for(&cal).await?;
             return Ok(match events::apply_reply(&o.data, reply_ics, &mine, sender) {
                 Err(e) => Err(e.message),
@@ -874,7 +1079,15 @@ impl Core {
     /// DAViCal) it is mailed to the organizer from here (RFC 6047 iMIP, METHOD:REPLY), from your sender address that
     /// was invited (else the mail account the calendar belongs to, `cal_id` or `account_id`). "server", "mail", or
     /// None when there's no one to tell (your own event, or you're not on it).
-    pub(crate) async fn send_reply(&self, answered: &str, mine: &[String], sched: Option<&client::Scheduling>, queued: bool, cal_id: Option<&str>, account_id: Option<&str>) -> Result<Option<&'static str>, String> {
+    pub(crate) async fn send_reply(
+        &self,
+        answered: &str,
+        mine: &[String],
+        sched: Option<&client::Scheduling>,
+        queued: bool,
+        cal_id: Option<&str>,
+        account_id: Option<&str>,
+    ) -> Result<Option<&'static str>, String> {
         let Some(r) = events::reply(answered, mine).map_err(|e| e.message)? else { return Ok(None) };
         match telling(sched, &r.attendee, queued) {
             Telling::Server => return Ok(Some("server")),
@@ -883,7 +1096,10 @@ impl Core {
         }
         // the organizer's address comes from the invitation: one with a line break in it would add a header line
         if !email_ok(&r.organizer) {
-            return Err(format!("the organizer's address ({}) can't be mailed.", r.organizer.chars().filter(|c| !c.is_control()).collect::<String>()));
+            return Err(format!(
+                "the organizer's address ({}) can't be mailed.",
+                r.organizer.chars().filter(|c| !c.is_control()).collect::<String>()
+            ));
         }
         let (c, a) = (cal_id.unwrap_or_default().to_string(), account_id.unwrap_or_default().to_string());
         let ids: Vec<(String, String, String)> = self
@@ -898,12 +1114,15 @@ impl Core {
             })
             .await
             .map_err(|e| e.to_string())?;
-        let Some((account, name, email)) = ids.iter().find(|i| i.2.eq_ignore_ascii_case(&r.attendee)).or(ids.first()).cloned() else {
+        let Some((account, name, email)) =
+            ids.iter().find(|i| i.2.eq_ignore_ascii_case(&r.attendee)).or(ids.first()).cloned()
+        else {
             return Err("no mail account here can send it.".into());
         };
         let to = vec![r.organizer.clone()];
         let raw = itip_mail(&name, &email, &to, "REPLY", &r.ics);
-        let p = crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new(), message_id: String::new() };
+        let p =
+            crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new(), message_id: String::new() };
         self.deliver(&account, &p, async || Ok(())).await.map_err(|e| e.to_string())?;
         Ok(Some("mail"))
     }
@@ -933,7 +1152,8 @@ impl Core {
     /// What the calendar's server does about invitations: asked (OPTIONS) once in a while per connected server.
     async fn scheduling_of(&self, cal: &Col) -> Result<client::Scheduling, Error> {
         let c = self.dav_creds(&cal.account).await?;
-        let home = if cal.account.calendar_home.is_empty() { cal.url.clone() } else { cal.account.calendar_home.clone() };
+        let home =
+            if cal.account.calendar_home.is_empty() { cal.url.clone() } else { cal.account.calendar_home.clone() };
         self.scheduling_at(&cal.account.id, &c, &home).await.map_err(dav_refused)
     }
 
@@ -945,14 +1165,23 @@ impl Core {
             return Ok(s.clone());
         }
         let s = within_wait(client::scheduling(c, home)).await?;
-        self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).insert(key.to_string(), (Instant::now(), s.clone()));
+        self.cal_syncs
+            .scheduling
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key.to_string(), (Instant::now(), s.clone()));
         Ok(s)
     }
 
     /// The people you invited to an event (by its UID) from this app: the only ones it mails about the event.
     async fn invited_here(&self, cal_id: &str, uid: &str) -> Result<Vec<String>, Error> {
         let (c, u) = (cal_id.to_string(), uid.to_string());
-        self.read(move |db| db.prepare("select email from invited_here where collection_id = ?1 and uid = ?2")?.query_map(params![c, u], |r| r.get(0))?.collect()).await
+        self.read(move |db| {
+            db.prepare("select email from invited_here where collection_id = ?1 and uid = ?2")?
+                .query_map(params![c, u], |r| r.get(0))?
+                .collect()
+        })
+        .await
     }
 
     /// Writes down who has been invited to an event from here (none: the event is forgotten).
@@ -961,7 +1190,10 @@ impl Core {
         self.read(move |db| {
             db.execute("delete from invited_here where collection_id = ?1 and uid = ?2", params![c, u])?;
             for e in emails.iter().take(MAX_ATTENDEES) {
-                db.execute("insert into invited_here (collection_id, uid, email) values (?1, ?2, ?3) on conflict do nothing", params![c, u, e.to_lowercase()])?;
+                db.execute(
+                    "insert into invited_here (collection_id, uid, email) values (?1, ?2, ?3) on conflict do nothing",
+                    params![c, u, e.to_lowercase()],
+                )?;
             }
             Ok::<_, store::rusqlite::Error>(())
         })
@@ -1006,7 +1238,9 @@ impl Core {
         {
             return Ok(Some(match ids.iter().find(|i| s.addresses.iter().any(|a| a.eq_ignore_ascii_case(&i.2))) {
                 Some(i) => person(i),
-                None => Person { email: s.addresses[0].clone(), name: ids.first().map(|i| i.1.clone()).unwrap_or_default() },
+                None => {
+                    Person { email: s.addresses[0].clone(), name: ids.first().map(|i| i.1.clone()).unwrap_or_default() }
+                }
             }));
         }
         if let Some(i) = ids.first() {
@@ -1027,7 +1261,15 @@ impl Core {
     /// Anyone else on the event was put there by someone else (a shared calendar, another app, a file), and the
     /// organizer it names proves nothing, as whoever wrote the event chose it: mail from your account to people you
     /// never invited would be theirs, not yours. They are left out, and `out` says so.
-    async fn tell_people(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool, chosen: Option<&[Person]>, out: &mut Value) {
+    async fn tell_people(
+        &self,
+        cal: &Col,
+        before: Option<&str>,
+        after: Option<&str>,
+        queued: bool,
+        chosen: Option<&[Person]>,
+        out: &mut Value,
+    ) {
         let r = self.tell_people_now(cal, before, after, queued, chosen).await;
         if let Value::Object(o) = out {
             match r {
@@ -1048,8 +1290,16 @@ impl Core {
     }
 
     /// What was done ("server", "mail" or nothing), and whether someone on the event was left out (see [`Core::tell_people`]).
-    async fn tell_people_now(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool, chosen: Option<&[Person]>) -> Result<(Option<&'static str>, bool), String> {
-        let read = |d: Option<&str>| d.map(events::people).transpose().map(Option::unwrap_or_default).map_err(|e| e.message);
+    async fn tell_people_now(
+        &self,
+        cal: &Col,
+        before: Option<&str>,
+        after: Option<&str>,
+        queued: bool,
+        chosen: Option<&[Person]>,
+    ) -> Result<(Option<&'static str>, bool), String> {
+        let read =
+            |d: Option<&str>| d.map(events::people).transpose().map(Option::unwrap_or_default).map_err(|e| e.message);
         let ((org_b, mut was), (org_a, mut now)) = (read(before)?, read(after)?);
         // the guest list comes from the calendar object, which others can write: an address that isn't one (a line
         // break in it would add a header line to the mail) is nobody to mail
@@ -1071,14 +1321,25 @@ impl Core {
         // who was invited from here: as written down, and whom this change adds
         let mut allowed = self.invited_here(&cal.id, &uid).await.map_err(|e| e.to_string())?;
         allowed.extend(chosen.unwrap_or_default().iter().filter(|p| !has(&was, p)).map(|p| p.email.to_lowercase()));
-        let still: Vec<String> = allowed.iter().filter(|e| now.iter().any(|p| p.email.eq_ignore_ascii_case(e))).cloned().collect();
-        self.set_invited_here(&cal.id, &uid, if after.is_some() { still } else { Vec::new() }).await.map_err(|e| e.to_string())?;
-        let s = if queued {
-            // offline: what the server said last
-            self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(&cal.account.id).map(|(_, s)| s.clone())
-        } else {
-            Some(self.scheduling_of(cal).await.map_err(|e| format!("the calendar server could not be asked whether it sends them itself ({e})."))?)
-        };
+        let still: Vec<String> =
+            allowed.iter().filter(|e| now.iter().any(|p| p.email.eq_ignore_ascii_case(e))).cloned().collect();
+        self.set_invited_here(&cal.id, &uid, if after.is_some() { still } else { Vec::new() })
+            .await
+            .map_err(|e| e.to_string())?;
+        let s =
+            if queued {
+                // offline: what the server said last
+                self.cal_syncs
+                    .scheduling
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&cal.account.id)
+                    .map(|(_, s)| s.clone())
+            } else {
+                Some(self.scheduling_of(cal).await.map_err(|e| {
+                    format!("the calendar server could not be asked whether it sends them itself ({e}).")
+                })?)
+            };
         let how = telling(s.as_ref(), &org, queued);
         if how == Telling::Server {
             return Ok((Some("server"), false));
@@ -1128,7 +1389,13 @@ impl Core {
         };
         for (method, ics, to) in mails {
             let raw = itip_mail(&name, &email, &to, method, &ics);
-            let p = crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new(), message_id: String::new() };
+            let p = crate::compose::Prepared {
+                raw,
+                from: email.clone(),
+                to,
+                copies: Vec::new(),
+                message_id: String::new(),
+            };
             self.deliver(&account, &p, async || Ok(())).await.map_err(|e| e.to_string())?;
         }
         Ok((Some("mail"), left_out))
@@ -1145,7 +1412,8 @@ impl Core {
             return o.clone();
         }
         let c = self.dav_creds(&cal.account).await.ok()?;
-        let home = if cal.account.calendar_home.is_empty() { cal.url.clone() } else { cal.account.calendar_home.clone() };
+        let home =
+            if cal.account.calendar_home.is_empty() { cal.url.clone() } else { cal.account.calendar_home.clone() };
         let o = match tokio::time::timeout(FREE_BUSY_WAIT, client::schedule_outbox(&c, &home)).await {
             Ok(Ok(o)) => o,
             _ => return None, // asked again next time
@@ -1163,31 +1431,54 @@ impl Core {
         let (from_s, to_s) = (text(&mut i, "from", 40), text(&mut i, "to", 40));
         let cal_id = i.string("calendarId");
         let uid = text(&mut i, "uid", 1000).unwrap_or_default();
-        let asked: Vec<String> = i.array("people").into_iter().filter_map(Value::as_str).map(|s| s.trim().to_lowercase()).filter(|s| email_ok(s)).collect();
+        let asked: Vec<String> = i
+            .array("people")
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| email_ok(s))
+            .collect();
         i.done()?;
-        let (Some(from), Some(to)) = (from_s.as_deref().and_then(events::js_date_parse), to_s.as_deref().and_then(events::js_date_parse)) else {
+        let (Some(from), Some(to)) =
+            (from_s.as_deref().and_then(events::js_date_parse), to_s.as_deref().and_then(events::js_date_parse))
+        else {
             return Err(refuse(Refusal::BadInput, "Give a time range (from, to)."));
         };
         if to <= from || to - from > FREE_BUSY_RANGE {
             return Err(refuse(Refusal::BadInput, "Ask for at most a week at a time."));
         }
         let cals = self.shown_calendars().await?;
-        let me: HashSet<String> = self.my_addresses(cals.iter().map(|c| c.account.username.clone()).collect()).await?.into_iter().collect();
+        let me: HashSet<String> =
+            self.my_addresses(cals.iter().map(|c| c.account.username.clone()).collect()).await?.into_iter().collect();
         let mut mine: Vec<Busy> = Vec::new();
         let mut budget = Budget::default();
         for cal in &cals {
             for (_, data) in self.cached_objects(&cal.id, from, to).await? {
-                let Ok(found) = events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud)) else { continue };
+                let Ok(found) =
+                    events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud))
+                else {
+                    continue;
+                };
                 for e in found {
                     if e.all_day || e.transparent || e.status == "CANCELLED" || (!uid.is_empty() && e.uid == uid) {
                         continue;
                     }
-                    let answer = if me.contains(&e.organizer.to_lowercase()) { None } else { e.attendees.iter().find(|a| me.contains(&a.email.to_lowercase())).map(|a| a.status.clone()) };
+                    let answer = if me.contains(&e.organizer.to_lowercase()) {
+                        None
+                    } else {
+                        e.attendees.iter().find(|a| me.contains(&a.email.to_lowercase())).map(|a| a.status.clone())
+                    };
                     if answer.as_deref() == Some("DECLINED") {
                         continue;
                     }
-                    let (Some(s), Some(en)) = (events::js_date_parse(&e.start), events::js_date_parse(&e.end)) else { continue };
-                    mine.push(Busy { start: s.max(from), end: en.min(to), tentative: answer.as_deref() == Some("TENTATIVE") || e.status == "TENTATIVE" });
+                    let (Some(s), Some(en)) = (events::js_date_parse(&e.start), events::js_date_parse(&e.end)) else {
+                        continue;
+                    };
+                    mine.push(Busy {
+                        start: s.max(from),
+                        end: en.min(to),
+                        tentative: answer.as_deref() == Some("TENTATIVE") || e.status == "TENTATIVE",
+                    });
                 }
             }
         }
@@ -1235,14 +1526,25 @@ impl Core {
                 let Ok(Some(org)) = self.organizer_for(cal).await else { continue };
                 let Ok(c) = self.dav_creds(&cal.account).await else { continue };
                 let ics = events::free_busy_request(&store::new_id(), &org.email, &left, from, to);
-                let Ok(Ok(answers)) = tokio::time::timeout(FREE_BUSY_WAIT, client::free_busy(&c, &outbox, &ics)).await else { continue };
+                let Ok(Ok(answers)) = tokio::time::timeout(FREE_BUSY_WAIT, client::free_busy(&c, &outbox, &ics)).await
+                else {
+                    continue;
+                };
                 for a in answers {
                     let who = a.recipient.to_lowercase();
                     if !a.status.starts_with("2.") || !left.contains(&who) {
                         continue;
                     }
                     let Ok(list) = events::busy_times(&a.data) else { continue };
-                    known.insert(who.clone(), Some(list.into_iter().map(|b| Busy { start: b.start.max(from), end: b.end.min(to), ..b }).filter(|b| b.end > b.start).collect()));
+                    known.insert(
+                        who.clone(),
+                        Some(
+                            list.into_iter()
+                                .map(|b| Busy { start: b.start.max(from), end: b.end.min(to), ..b })
+                                .filter(|b| b.end > b.start)
+                                .collect(),
+                        ),
+                    );
                     left.retain(|p| *p != who);
                 }
             }
@@ -1253,13 +1555,22 @@ impl Core {
                 cache.insert(key(p), (Instant::now(), v));
             }
         }
-        let list: Vec<Value> = people.iter().map(|p| json!({ "email": p, "busy": known.get(p).cloned().flatten() })).collect();
+        let list: Vec<Value> =
+            people.iter().map(|p| json!({ "email": p, "busy": known.get(p).cloned().flatten() })).collect();
         Ok(json!({ "me": mine, "people": list }))
     }
 
     /// Every calendar connected (shown or not).
     async fn all_calendars(&self) -> Result<Vec<Col>, Error> {
-        let ids: Vec<String> = self.read(|db| db.prepare(&format!("select id from dav_collections c where kind = 'calendar' and {EVENTS} order by rowid"))?.query_map([], |r| r.get(0))?.collect()).await?;
+        let ids: Vec<String> = self
+            .read(|db| {
+                db.prepare(&format!(
+                    "select id from dav_collections c where kind = 'calendar' and {EVENTS} order by rowid"
+                ))?
+                .query_map([], |r| r.get(0))?
+                .collect()
+            })
+            .await?;
         let mut out = Vec::new();
         for id in ids {
             out.push(self.collection(&id, Some("calendar")).await?);
@@ -1272,9 +1583,22 @@ impl Core {
     /// Every object copied of a calendar: (url, etag, data).
     async fn all_objects(&self, cal_id: &str) -> Result<Vec<(String, String, String)>, Error> {
         let c = cal_id.to_string();
-        let rows: Vec<(String, String, Vec<u8>)> =
-            self.read(move |db| db.prepare("select url, etag, sealed from dav_objects where collection_id = ?1 order by url")?.query_map([c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()).await?;
-        Ok(rows.into_iter().filter_map(|(url, etag, sealed)| self.secrets.open_for("dav", &sealed, &url).ok().map(|b| (url, etag, String::from_utf8_lossy(&b).into_owned()))).collect())
+        let rows: Vec<(String, String, Vec<u8>)> = self
+            .read(move |db| {
+                db.prepare("select url, etag, sealed from dav_objects where collection_id = ?1 order by url")?
+                    .query_map([c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect()
+            })
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(url, etag, sealed)| {
+                self.secrets
+                    .open_for("dav", &sealed, &url)
+                    .ok()
+                    .map(|b| (url, etag, String::from_utf8_lossy(&b).into_owned()))
+            })
+            .collect())
     }
 
     /// The copy of a calendar brought up to date when the server answers soon; otherwise it is used as it is.
@@ -1298,12 +1622,25 @@ impl Core {
         let cal = self.collection(&cal_id, Some("calendar")).await?;
         let url = inside(&cal.url, &name, "That event was not found.")?;
         let (ci, u) = (cal.id.clone(), url.clone());
-        let sealed: Option<Vec<u8>> = self.read(move |db| db.query_row("select sealed from dav_objects where collection_id = ?1 and url = ?2", params![ci, u], |r| r.get(0)).optional()).await?;
+        let sealed: Option<Vec<u8>> = self
+            .read(move |db| {
+                db.query_row(
+                    "select sealed from dav_objects where collection_id = ?1 and url = ?2",
+                    params![ci, u],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await?;
         let data = match sealed.and_then(|s| self.secrets.open_for("dav", &s, &url).ok()) {
             Some(b) => String::from_utf8_lossy(&b).into_owned(),
             None => {
                 let c = self.dav_creds(&cal.account).await?;
-                within_wait(client::get_object(&c, &url)).await.map_err(dav_refused)?.ok_or_else(|| refuse(Refusal::NotFound, "That event was not found."))?.data
+                within_wait(client::get_object(&c, &url))
+                    .await
+                    .map_err(dav_refused)?
+                    .ok_or_else(|| refuse(Refusal::NotFound, "That event was not found."))?
+                    .data
             }
         };
         let root = crate::dav::ical::parse(&data).map_err(ical_refused)?;
@@ -1337,7 +1674,10 @@ impl Core {
             return Err(refuse(Refusal::BadInput, "There are no events in this file."));
         }
         if objects.len() > MAX_IMPORT {
-            return Err(refuse(Refusal::BadInput, &format!("This file has {} events; at most {MAX_IMPORT} can be imported at once.", objects.len())));
+            return Err(refuse(
+                Refusal::BadInput,
+                &format!("This file has {} events; at most {MAX_IMPORT} can be imported at once.", objects.len()),
+            ));
         }
         self.fresh_copy(&cal).await;
         let mut have: HashMap<String, (String, String)> = HashMap::new();
@@ -1351,7 +1691,9 @@ impl Core {
         let mut failed: Vec<String> = Vec::new();
         for (uid, data) in &objects {
             let r = match have.get(uid) {
-                Some((url, etag)) => self.write_object(&cal.id, &c, url, Some(data), false, etag).await.map(|q| (q, true)),
+                Some((url, etag)) => {
+                    self.write_object(&cal.id, &c, url, Some(data), false, etag).await.map(|q| (q, true))
+                }
                 None => match object_url(&cal, &object_name(uid)) {
                     Ok(url) => self.write_object(&cal.id, &c, &url, Some(data), true, "").await.map(|q| (q, false)),
                     Err(e) => Err(e),
@@ -1364,7 +1706,11 @@ impl Core {
                 }
                 Err(e) => {
                     if failed.len() < 20 {
-                        let title = crate::dav::ical::parse(data).ok().and_then(|r| r.subs("vevent").next().map(|e| e.text("summary"))).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "(no title)".into());
+                        let title = crate::dav::ical::parse(data)
+                            .ok()
+                            .and_then(|r| r.subs("vevent").next().map(|e| e.text("summary")))
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or_else(|| "(no title)".into());
                         failed.push(format!("{title}: {e}"));
                     }
                 }
@@ -1402,7 +1748,10 @@ impl Core {
             return false;
         }
         let Ok(c) = self.dav_creds(&cal.account).await else { return false };
-        matches!(tokio::time::timeout(FREE_BUSY_WAIT, client::set_calendar_color(&c, &cal.url, color)).await, Ok(Ok(true)))
+        matches!(
+            tokio::time::timeout(FREE_BUSY_WAIT, client::set_calendar_color(&c, &cal.url, color)).await,
+            Ok(Ok(true))
+        )
     }
 
     // ---- reminders ----
@@ -1448,18 +1797,36 @@ fn color_ok(c: &str) -> bool {
 
 /// Where a new object with this name goes in a calendar.
 pub(crate) fn object_url(cal: &Col, name: &str) -> Result<String, Error> {
-    let base = url::Url::parse(&if cal.url.ends_with('/') { cal.url.clone() } else { format!("{}/", cal.url) }).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?;
-    Ok(base.join(&format!("{name}.ics")).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?.to_string())
+    let base = url::Url::parse(&if cal.url.ends_with('/') { cal.url.clone() } else { format!("{}/", cal.url) })
+        .map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?;
+    Ok(base
+        .join(&format!("{name}.ics"))
+        .map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?
+        .to_string())
 }
 
 /// The name of an imported object: its UID when that is a plain one, otherwise a new name.
 fn object_name(uid: &str) -> String {
-    if !uid.is_empty() && uid.len() <= 120 && uid.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !uid.starts_with('.') { uid.to_string() } else { store::new_id() }
+    if !uid.is_empty()
+        && uid.len() <= 120
+        && uid.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && !uid.starts_with('.')
+    {
+        uid.to_string()
+    } else {
+        store::new_id()
+    }
 }
 
 /// A file name for a download: the name without what file systems refuse, and .ics.
 fn file_name(name: &str, fallback: &str) -> String {
-    let clean: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let clean: String = clean.chars().take(80).collect();
     format!("{}.ics", if clean.is_empty() { fallback } else { &clean })
 }
@@ -1486,7 +1853,8 @@ pub(crate) fn reply_outcome(r: Result<Option<&'static str>, String>, out: &mut V
     }
 }
 
-const LEFT_OUT: &str = "Some people on this event were not emailed, as they were not invited from Brevduva on this device.";
+const LEFT_OUT: &str =
+    "Some people on this event were not emailed, as they were not invited from Brevduva on this device.";
 
 /// Of `to`, the people mail may go to: invited from here (`allowed`, lower case), with an address mail can go to, each
 /// once, at most [`MAX_ATTENDEES`]. And how many were left out.
@@ -1494,7 +1862,11 @@ fn mailable(to: Vec<String>, allowed: &[String]) -> (Vec<String>, usize) {
     let n = to.len();
     let mut out: Vec<String> = Vec::new();
     for e in to {
-        if out.len() < MAX_ATTENDEES && email_ok(&e) && allowed.contains(&e.to_lowercase()) && !out.iter().any(|x| x.eq_ignore_ascii_case(&e)) {
+        if out.len() < MAX_ATTENDEES
+            && email_ok(&e)
+            && allowed.contains(&e.to_lowercase())
+            && !out.iter().any(|x| x.eq_ignore_ascii_case(&e))
+        {
             out.push(e);
         }
     }
@@ -1534,8 +1906,10 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let title = Some(field("summary")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "(no title)".into());
     let when = ev.and_then(|e| e.first("dtstart")).map(when_text).unwrap_or_default();
     let who = if from_name.trim().is_empty() { from_email.to_string() } else { from_name.trim().to_string() };
-    let updated = ev.and_then(|e| e.first("sequence")).and_then(|p| p.value.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
-    let answer = ev.and_then(|e| e.first("attendee")).and_then(|a| a.param("partstat")).unwrap_or_default().to_uppercase();
+    let updated =
+        ev.and_then(|e| e.first("sequence")).and_then(|p| p.value.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
+    let answer =
+        ev.and_then(|e| e.first("attendee")).and_then(|a| a.param("partstat")).unwrap_or_default().to_uppercase();
     let (subject, lead) = match method {
         "CANCEL" => (format!("Cancelled: {title}"), format!("{who} has cancelled this event.")),
         "REPLY" => match answer.as_str() {
@@ -1612,7 +1986,13 @@ fn when_text(p: &crate::dav::ical::Prop) -> String {
 
 /// The server's copy is the one made here: it carries the same LAST-MODIFIED stamp (written with each change here).
 async fn already_there(c: &Creds, url: &str, ours: &str) -> bool {
-    let Some(stamp) = ours.split(['\r', '\n']).find_map(|l| l.strip_prefix("LAST-MODIFIED:")).and_then(|s| s.split_whitespace().next()) else { return false };
+    let Some(stamp) = ours
+        .split(['\r', '\n'])
+        .find_map(|l| l.strip_prefix("LAST-MODIFIED:"))
+        .and_then(|s| s.split_whitespace().next())
+    else {
+        return false;
+    };
     match client::get_object(c, url).await {
         Ok(Some(o)) => o.data.contains(&format!("LAST-MODIFIED:{stamp}")),
         _ => false,
@@ -1630,13 +2010,20 @@ mod tests {
         let mut i = In::new(&v);
         let f = fields_in(&mut i);
         assert!(i.issues.is_empty());
-        assert_eq!(f.attendees.unwrap().iter().map(|p| p.email.as_str()).collect::<Vec<_>>(), ["ann@example.org", "bo@example.org"]);
+        assert_eq!(
+            f.attendees.unwrap().iter().map(|p| p.email.as_str()).collect::<Vec<_>>(),
+            ["ann@example.org", "bo@example.org"]
+        );
         assert_eq!((f.time_zone.as_deref(), f.reminder), (Some("Europe/Stockholm"), Some(Some(30))));
         // not sent: left alone; null: none
         let v = json!({ "reminder": null });
         let f = fields_in(&mut In::new(&v));
         assert_eq!((f.attendees, f.reminder), (None, Some(None)));
-        for bad in [json!({ "attendees": [{ "email": "not an address" }] }), json!({ "reminder": -5 }), json!({ "reminder": "15" })] {
+        for bad in [
+            json!({ "attendees": [{ "email": "not an address" }] }),
+            json!({ "reminder": -5 }),
+            json!({ "reminder": "15" }),
+        ] {
             let mut i = In::new(&bad);
             fields_in(&mut i);
             assert!(!i.issues.is_empty(), "{bad}");
@@ -1646,13 +2033,23 @@ mod tests {
 
     #[test]
     fn who_sends_the_invitations() {
-        let auto = |addresses: &[&str]| client::Scheduling { auto: true, addresses: addresses.iter().map(|a| a.to_string()).collect() };
+        let auto = |addresses: &[&str]| client::Scheduling {
+            auto: true,
+            addresses: addresses.iter().map(|a| a.to_string()).collect(),
+        };
         let known = auto(&["me@example.org"]);
         assert_eq!(telling(Some(&known), "Me@Example.org", false), Telling::Server);
         // an organizer the scheduling server doesn't know, or it knows no address: it won't send them, so mail does
         assert_eq!(telling(Some(&known), "other@example.org", false), Telling::Mail);
         assert_eq!(telling(Some(&auto(&[])), "me@example.org", false), Telling::Mail);
-        assert_eq!(telling(Some(&client::Scheduling { auto: false, addresses: vec!["me@example.org".into()] }), "me@example.org", false), Telling::Mail);
+        assert_eq!(
+            telling(
+                Some(&client::Scheduling { auto: false, addresses: vec!["me@example.org".into()] }),
+                "me@example.org",
+                false
+            ),
+            Telling::Mail
+        );
         // offline (the change queued): the server sends them once it has the change; otherwise nobody now
         assert_eq!(telling(Some(&known), "me@example.org", true), Telling::Server);
         assert_eq!(telling(None, "me@example.org", true), Telling::Offline);
@@ -1662,9 +2059,24 @@ mod tests {
     #[test]
     fn invitation_mail() {
         let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Planning\r\nDTSTART;TZID=Europe/Stockholm:20260319T090000\r\nLOCATION:Room 1\r\nEND:VEVENT\r\nEND:VCALENDAR";
-        let raw = String::from_utf8(itip_mail("Åsa Ek", "asa@example.org", &["ann@example.org".into(), "bo@example.org".into()], "REQUEST", ics)).unwrap();
-        assert!(raw.contains("Subject: Invitation: Planning\r\n") && raw.contains("To: ann@example.org,\r\n bo@example.org\r\n"), "{raw}");
-        assert!(raw.contains("Content-Type: text/calendar; charset=utf-8; method=REQUEST\r\n") && raw.contains("<asa@example.org>"), "{raw}");
+        let raw = String::from_utf8(itip_mail(
+            "Åsa Ek",
+            "asa@example.org",
+            &["ann@example.org".into(), "bo@example.org".into()],
+            "REQUEST",
+            ics,
+        ))
+        .unwrap();
+        assert!(
+            raw.contains("Subject: Invitation: Planning\r\n")
+                && raw.contains("To: ann@example.org,\r\n bo@example.org\r\n"),
+            "{raw}"
+        );
+        assert!(
+            raw.contains("Content-Type: text/calendar; charset=utf-8; method=REQUEST\r\n")
+                && raw.contains("<asa@example.org>"),
+            "{raw}"
+        );
         let p = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
         assert!(p.body_text(0).unwrap().contains("When: 2026-03-19 09:00 (Europe/Stockholm)\r\nWhere: Room 1"));
         assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Åsa Ek"));
@@ -1672,25 +2084,47 @@ mod tests {
         let raw = itip_mail("Anna \"AJ\" Berg", "asa@example.org", &["ann@example.org".into()], "REQUEST", ics);
         let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
         assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Anna \"AJ\" Berg"));
-        let cancel = String::from_utf8(itip_mail("", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
+        let cancel =
+            String::from_utf8(itip_mail("", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
         assert!(cancel.contains("Subject: Cancelled: Planning") && cancel.contains("method=CANCEL"));
         // your answer, to the organizer
         let answered = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Planning\r\nDTSTART:20260319T080000Z\r\n\
             ATTENDEE;PARTSTAT=DECLINED:mailto:ann@example.org\r\nDESCRIPTION:secret\r\nEND:VEVENT\r\nEND:VCALENDAR";
-        let raw = String::from_utf8(itip_mail("Ann", "ann@example.org", &["asa@example.org".into()], "REPLY", answered)).unwrap();
+        let raw =
+            String::from_utf8(itip_mail("Ann", "ann@example.org", &["asa@example.org".into()], "REPLY", answered))
+                .unwrap();
         assert!(raw.contains("Subject: Declined: Planning\r\n") && raw.contains("method=REPLY\r\n"), "{raw}");
         let p = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
         let text = p.body_text(0).unwrap();
-        assert!(text.contains("Ann has declined this invitation.") && !text.contains("secret") && !text.contains("Answer in your calendar app"), "{text}");
+        assert!(
+            text.contains("Ann has declined this invitation.")
+                && !text.contains("secret")
+                && !text.contains("Answer in your calendar app"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_line_break_in_a_name_or_guest_address_adds_no_header_line_to_an_invitation() {
         let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Plan\\nX-Evil: 1\r\nDTSTART:20260319T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
-        let raw = String::from_utf8(itip_mail("Åsa\rX-Evil: 2", "asa@example.org\nX-Evil: 3", &["ann@example.org\r\nX-Evil: 4".into()], "REQUEST", ics)).unwrap();
+        let raw = String::from_utf8(itip_mail(
+            "Åsa\rX-Evil: 2",
+            "asa@example.org\nX-Evil: 3",
+            &["ann@example.org\r\nX-Evil: 4".into()],
+            "REQUEST",
+            ics,
+        ))
+        .unwrap();
         let head = raw.split("\r\n\r\n").next().unwrap();
         assert!(!head.split(['\r', '\n']).any(|l| l.trim_start().starts_with("X-Evil")), "{head}");
-        let raw = String::from_utf8(itip_mail("Ann \"A\"\r\nX-Evil: 5", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
+        let raw = String::from_utf8(itip_mail(
+            "Ann \"A\"\r\nX-Evil: 5",
+            "asa@example.org",
+            &["ann@example.org".into()],
+            "CANCEL",
+            ics,
+        ))
+        .unwrap();
         let head = raw.split("\r\n\r\n").next().unwrap();
         assert!(!head.split(['\r', '\n']).any(|l| l.trim_start().starts_with("X-Evil")), "{head}");
         // a guest whose address isn't one is nobody to mail
@@ -1700,7 +2134,10 @@ mod tests {
     #[test]
     fn only_people_invited_from_here_with_good_addresses_are_mailed() {
         let allowed = vec!["bo@example.org".to_string(), "ek@example.org".into()];
-        let (to, left) = mailable(vec!["Bo@Example.org".into(), "stranger@example.org".into(), "bo@example.org".into(), "ek@example".into()], &allowed);
+        let (to, left) = mailable(
+            vec!["Bo@Example.org".into(), "stranger@example.org".into(), "bo@example.org".into(), "ek@example".into()],
+            &allowed,
+        );
         assert_eq!((to, left), (vec!["Bo@Example.org".to_string()], 3));
         // at most as many as one event may invite
         let many: Vec<String> = (0..MAX_ATTENDEES + 5).map(|n| format!("p{n}@example.org")).collect();
@@ -1730,7 +2167,9 @@ mod tests {
         let col = core.collection(&cal, Some("calendar")).await.unwrap();
         let ev = |uid: &str, people: &[&str]| {
             let att: String = people.iter().map(|p| format!("ATTENDEE;RSVP=TRUE:mailto:{p}\r\n")).collect();
-            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261201T100000Z\r\nSUMMARY:Hi\r\nORGANIZER:mailto:me@x.org\r\n{att}END:VEVENT\r\nEND:VCALENDAR\r\n")
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261201T100000Z\r\nSUMMARY:Hi\r\nORGANIZER:mailto:me@x.org\r\n{att}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
         };
         // offline (queued, nothing known of the server): mail that would go is refused as waiting, so an Err here means
         // someone would have been mailed
@@ -1757,8 +2196,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         assert_eq!(core.calendar_settings().await.unwrap(), json!({ "defaultReminder": 15 }));
-        assert_eq!(core.set_calendar_settings(json!({ "defaultReminder": null })).await.unwrap(), json!({ "defaultReminder": null }));
-        assert_eq!(core.set_calendar_settings(json!({ "defaultReminder": 60 })).await.unwrap(), json!({ "defaultReminder": 60 }));
+        assert_eq!(
+            core.set_calendar_settings(json!({ "defaultReminder": null })).await.unwrap(),
+            json!({ "defaultReminder": null })
+        );
+        assert_eq!(
+            core.set_calendar_settings(json!({ "defaultReminder": 60 })).await.unwrap(),
+            json!({ "defaultReminder": 60 })
+        );
         assert!(core.set_calendar_settings(json!({ "defaultReminder": -1 })).await.is_err());
 
         let (acc, cal) = (store::new_id(), store::new_id());
@@ -1770,9 +2215,38 @@ mod tests {
         .await
         .unwrap();
         // a weekly meeting with a reminder 15 minutes before, one without, and a cancelled one
-        let weekly = events::new_object("w", &EventFields { title: Some("Weekly".into()), start: Some("2026-05-04T09:00:00.000Z".into()), end: Some("2026-05-04T10:00:00.000Z".into()), repeat: Some("weekly".into()), reminder: Some(Some(15)), ..Default::default() }).unwrap();
-        let plain = events::new_object("p", &EventFields { start: Some("2026-05-11T08:50:00.000Z".into()), end: Some("2026-05-11T09:50:00.000Z".into()), ..Default::default() }).unwrap();
-        let off = events::new_object("c", &EventFields { start: Some("2026-05-11T09:00:00.000Z".into()), end: Some("2026-05-11T10:00:00.000Z".into()), reminder: Some(Some(15)), ..Default::default() }).unwrap().replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT");
+        let weekly = events::new_object(
+            "w",
+            &EventFields {
+                title: Some("Weekly".into()),
+                start: Some("2026-05-04T09:00:00.000Z".into()),
+                end: Some("2026-05-04T10:00:00.000Z".into()),
+                repeat: Some("weekly".into()),
+                reminder: Some(Some(15)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let plain = events::new_object(
+            "p",
+            &EventFields {
+                start: Some("2026-05-11T08:50:00.000Z".into()),
+                end: Some("2026-05-11T09:50:00.000Z".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let off = events::new_object(
+            "c",
+            &EventFields {
+                start: Some("2026-05-11T09:00:00.000Z".into()),
+                end: Some("2026-05-11T10:00:00.000Z".into()),
+                reminder: Some(Some(15)),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT");
         for (u, d) in [("w", &weekly), ("p", &plain), ("c", &off)] {
             core.store_object(&cal, &format!("https://dav.test/cal/{u}.ics"), "e", d).await.unwrap();
         }
@@ -1781,13 +2255,27 @@ mod tests {
         let due = core.alarms_between(at - 60_000, at + 60_000).await.unwrap();
         assert_eq!(due.len(), 1);
         let a = &due[0].0;
-        assert_eq!((a.title.as_str(), a.start, a.trigger), ("Weekly", events::js_date_parse("2026-05-11T09:00:00Z").unwrap(), at));
+        assert_eq!(
+            (a.title.as_str(), a.start, a.trigger),
+            ("Weekly", events::js_date_parse("2026-05-11T09:00:00Z").unwrap(), at)
+        );
         assert_eq!(a.recurrence_id, "2026-05-11T09:00:00Z");
 
         // old daily series that can't be skipped through (a COUNT) are expanded from their start (about 9 600 steps each,
         // more than a shared budget of 50 000 for all eight); each has its own budget, so none hides the others' reminders
         for n in 0..8 {
-            let daily = events::new_object(&format!("d{n}"), &EventFields { title: Some(format!("Daily {n}")), start: Some("2000-01-01T09:00:00.000Z".into()), end: Some("2000-01-01T09:15:00.000Z".into()), repeat: Some("daily".into()), reminder: Some(Some(15)), ..Default::default() }).unwrap();
+            let daily = events::new_object(
+                &format!("d{n}"),
+                &EventFields {
+                    title: Some(format!("Daily {n}")),
+                    start: Some("2000-01-01T09:00:00.000Z".into()),
+                    end: Some("2000-01-01T09:15:00.000Z".into()),
+                    repeat: Some("daily".into()),
+                    reminder: Some(Some(15)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             assert!(daily.contains("RRULE:FREQ=DAILY\r\n"), "{daily}");
             let daily = daily.replace("RRULE:FREQ=DAILY\r\n", "RRULE:FREQ=DAILY;COUNT=10000\r\n");
             core.store_object(&cal, &format!("https://dav.test/cal/d{n}.ics"), "e", &daily).await.unwrap();
@@ -1829,7 +2317,13 @@ mod tests {
 
         let v = core.calendar_events("2026-01-01T00:00:00Z", "2026-01-13T00:00:00Z", false).await.unwrap();
         let starts = |cal: &str| -> Vec<String> {
-            let mut out: Vec<String> = v["events"].as_array().unwrap().iter().filter(|e| e["calendarId"] == cal).map(|e| e["start"].as_str().unwrap().to_string()).collect();
+            let mut out: Vec<String> = v["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["calendarId"] == cal)
+                .map(|e| e["start"].as_str().unwrap().to_string())
+                .collect();
             out.sort();
             out
         };
@@ -1838,11 +2332,13 @@ mod tests {
 
         // Tuesday's occurrence comes only from the second rule: only the plain calendar reminds of it
         let at = events::js_date_parse("2026-01-06T08:45:00Z").unwrap();
-        let due: Vec<String> = core.alarms_between(at - 60_000, at + 60_000).await.unwrap().into_iter().map(|d| d.1.0).collect();
+        let due: Vec<String> =
+            core.alarms_between(at - 60_000, at + 60_000).await.unwrap().into_iter().map(|d| d.1.0).collect();
         assert_eq!(due, std::slice::from_ref(&cp));
         // Monday's comes from the first rule: both remind of it
         let at = events::js_date_parse("2026-01-12T08:45:00Z").unwrap();
-        let mut due: Vec<String> = core.alarms_between(at - 60_000, at + 60_000).await.unwrap().into_iter().map(|d| d.1.0).collect();
+        let mut due: Vec<String> =
+            core.alarms_between(at - 60_000, at + 60_000).await.unwrap().into_iter().map(|d| d.1.0).collect();
         let mut both = vec![cp.clone(), cn.clone()];
         due.sort();
         both.sort();
@@ -1869,7 +2365,10 @@ mod tests {
         .await
         .unwrap();
         let events = |core: Core| async move {
-            core.calendar_events("2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z", false).await.unwrap()["events"].as_array().unwrap().clone()
+            core.calendar_events("2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z", false).await.unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .clone()
         };
         // a meeting you organize, inviting Bo (offline: mail that would go is said to be waiting, as invitationError)
         let r = core
@@ -1887,12 +2386,22 @@ mod tests {
         let r = core.update_event(&id, json!({ "start": "2026-01-08T13:00:00.000Z", "end": "2026-01-08T14:00:00.000Z", "allDay": false, "notify": false })).await.unwrap();
         assert!(r.get("invitationError").is_none(), "{r}");
         // moved, telling Bo: the mail would go (here it waits, being offline)
-        let r = core.update_event(&id, json!({ "start": "2026-01-09T13:00:00.000Z", "end": "2026-01-09T14:00:00.000Z", "allDay": false })).await.unwrap();
+        let r = core
+            .update_event(
+                &id,
+                json!({ "start": "2026-01-09T13:00:00.000Z", "end": "2026-01-09T14:00:00.000Z", "allDay": false }),
+            )
+            .await
+            .unwrap();
         assert!(r["invitationError"].is_string(), "{r}");
         let list = events(core.clone()).await;
         let plan = list.iter().find(|e| e["title"] == "Plan").unwrap();
         // the same length, in its own time zone, a newer version
-        assert_eq!((plan["start"].as_str(), plan["end"].as_str(), plan["timeZone"].as_str()), (Some("2026-01-09T13:00:00.000Z"), Some("2026-01-09T14:00:00.000Z"), Some("Europe/Stockholm")), "{plan}");
+        assert_eq!(
+            (plan["start"].as_str(), plan["end"].as_str(), plan["timeZone"].as_str()),
+            (Some("2026-01-09T13:00:00.000Z"), Some("2026-01-09T14:00:00.000Z"), Some("Europe/Stockholm")),
+            "{plan}"
+        );
         let (_, one) = core.export_event(&id).await.unwrap();
         let one = String::from_utf8(one).unwrap();
         assert!(one.contains("SEQUENCE:2") && one.contains("DTSTART;TZID=Europe/Stockholm:20260109T140000"), "{one}");
@@ -1901,26 +2410,58 @@ mod tests {
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\nBEGIN:VEVENT\r\nUID:weekly-2\r\nSUMMARY:Gym\r\nDTSTART:20260105T170000Z\r\nDTEND:20260105T180000Z\r\n\
             RRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         core.import_events(json!({ "calendarId": cal, "ics": ics })).await.unwrap();
-        let gym = |list: &[Value]| list.iter().filter(|e| e["title"] == "Gym").map(|e| (e["start"].as_str().unwrap().to_string(), e["id"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let gym = |list: &[Value]| {
+            list.iter()
+                .filter(|e| e["title"] == "Gym")
+                .map(|e| (e["start"].as_str().unwrap().to_string(), e["id"].as_str().unwrap().to_string()))
+                .collect::<Vec<_>>()
+        };
         let g = gym(&events(core.clone()).await);
-        assert_eq!(events(core.clone()).await.iter().find(|e| e["title"] == "Gym").unwrap()["isOrganizer"], json!(false));
+        assert_eq!(
+            events(core.clone()).await.iter().find(|e| e["title"] == "Gym").unwrap()["isOrganizer"],
+            json!(false)
+        );
         // only the second: a day later, the others stay
         let (occ, id2) = g[1].clone();
         core.update_event(&id2, json!({ "scope": "occurrence", "start": "2026-01-13T17:00:00.000Z", "end": "2026-01-13T18:00:00.000Z", "allDay": false, "occurrenceStart": occ })).await.unwrap();
         let starts: Vec<String> = gym(&events(core.clone()).await).into_iter().map(|x| x.0).collect();
-        assert_eq!(starts, ["2026-01-05T17:00:00.000Z", "2026-01-13T17:00:00.000Z", "2026-01-19T17:00:00.000Z", "2026-01-26T17:00:00.000Z"]);
+        assert_eq!(
+            starts,
+            [
+                "2026-01-05T17:00:00.000Z",
+                "2026-01-13T17:00:00.000Z",
+                "2026-01-19T17:00:00.000Z",
+                "2026-01-26T17:00:00.000Z"
+            ]
+        );
         // all of them, dragged from the third: two hours earlier each; the one moved on its own keeps its own time
         let g = gym(&events(core.clone()).await);
         let (occ, id3) = g[2].clone();
         core.update_event(&id3, json!({ "scope": "series", "start": "2026-01-19T15:00:00.000Z", "end": "2026-01-19T16:00:00.000Z", "allDay": false, "occurrenceStart": occ })).await.unwrap();
         let starts: Vec<String> = gym(&events(core.clone()).await).into_iter().map(|x| x.0).collect();
-        assert_eq!(starts, ["2026-01-05T15:00:00.000Z", "2026-01-13T17:00:00.000Z", "2026-01-19T15:00:00.000Z", "2026-01-26T15:00:00.000Z"]);
+        assert_eq!(
+            starts,
+            [
+                "2026-01-05T15:00:00.000Z",
+                "2026-01-13T17:00:00.000Z",
+                "2026-01-19T15:00:00.000Z",
+                "2026-01-26T15:00:00.000Z"
+            ]
+        );
         // all of them, dragged from the one moved on its own: it goes where it was dropped, the others by as much
         let g = gym(&events(core.clone()).await);
         let (occ, id2) = g[1].clone();
         core.update_event(&id2, json!({ "scope": "series", "start": "2026-01-13T16:00:00.000Z", "end": "2026-01-13T17:00:00.000Z", "allDay": false, "occurrenceStart": occ })).await.unwrap();
         let starts: Vec<String> = gym(&events(core.clone()).await).into_iter().map(|x| x.0).collect();
-        assert_eq!(starts, ["2026-01-05T14:00:00.000Z", "2026-01-13T16:00:00.000Z", "2026-01-19T14:00:00.000Z", "2026-01-26T14:00:00.000Z"]);
+        assert_eq!(
+            starts,
+            [
+                "2026-01-05T14:00:00.000Z",
+                "2026-01-13T16:00:00.000Z",
+                "2026-01-19T14:00:00.000Z",
+                "2026-01-26T14:00:00.000Z"
+            ]
+        );
     }
 
     /// Import, "this and following", free/busy and export against a calendar whose server can't be reached: the
@@ -1940,15 +2481,31 @@ mod tests {
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\nBEGIN:VEVENT\r\nUID:weekly-1\r\nSUMMARY:Standup\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n\
             RRULE:FREQ=WEEKLY;COUNT=6\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:odd/uid@x\r\nSUMMARY:Lunch\r\nDTSTART:20260106T110000Z\r\nDTEND:20260106T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let r = core.import_events(json!({ "calendarId": cal, "ics": ics })).await.unwrap();
-        assert_eq!((r["added"].as_i64(), r["updated"].as_i64(), r["failed"].as_i64(), r["queued"].as_bool()), (Some(2), Some(0), Some(0), Some(true)), "{r}");
+        assert_eq!(
+            (r["added"].as_i64(), r["updated"].as_i64(), r["failed"].as_i64(), r["queued"].as_bool()),
+            (Some(2), Some(0), Some(0), Some(true)),
+            "{r}"
+        );
         // the same UIDs again: replaced, not doubled
-        let r = core.import_events(json!({ "calendarId": cal, "ics": ics.replace("Lunch", "Long lunch") })).await.unwrap();
+        let r =
+            core.import_events(json!({ "calendarId": cal, "ics": ics.replace("Lunch", "Long lunch") })).await.unwrap();
         assert_eq!((r["added"].as_i64(), r["updated"].as_i64()), (Some(0), Some(2)), "{r}");
         assert!(core.import_events(json!({ "calendarId": cal, "ics": "nope" })).await.is_err());
 
         let events = |core: Core| async move {
             let v = core.calendar_events("2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z", false).await.unwrap();
-            v["events"].as_array().unwrap().iter().map(|e| (e["title"].as_str().unwrap().to_string(), e["start"].as_str().unwrap().to_string(), e["id"].as_str().unwrap().to_string())).collect::<Vec<_>>()
+            v["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    (
+                        e["title"].as_str().unwrap().to_string(),
+                        e["start"].as_str().unwrap().to_string(),
+                        e["id"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
         };
         let list = events(core.clone()).await;
         assert_eq!(list.len(), 7, "{list:?}");
@@ -1962,7 +2519,17 @@ mod tests {
         assert!(r["id"].is_string(), "{r}");
         let list = events(core.clone()).await;
         let standups: Vec<&str> = list.iter().filter(|e| e.0 == "Standup").map(|e| e.1.as_str()).collect();
-        assert_eq!(standups, ["2026-01-05T09:00:00.000Z", "2026-01-12T09:00:00.000Z", "2026-01-19T10:00:00.000Z", "2026-01-26T10:00:00.000Z", "2026-02-02T10:00:00.000Z", "2026-02-09T10:00:00.000Z"]);
+        assert_eq!(
+            standups,
+            [
+                "2026-01-05T09:00:00.000Z",
+                "2026-01-12T09:00:00.000Z",
+                "2026-01-19T10:00:00.000Z",
+                "2026-01-26T10:00:00.000Z",
+                "2026-02-02T10:00:00.000Z",
+                "2026-02-09T10:00:00.000Z"
+            ]
+        );
         // and the last two deleted
         let fifth = list.iter().filter(|e| e.0 == "Standup").nth(4).unwrap().2.clone();
         core.remove_event(&fifth, Some("following")).await.unwrap();
@@ -1971,7 +2538,10 @@ mod tests {
 
         // your busy times from the copy (nobody's server answers here)
         let b = core.free_busy(json!({ "from": "2026-01-06T00:00:00Z", "to": "2026-01-07T00:00:00Z", "people": ["ann@example.org", "nope"] })).await.unwrap();
-        assert_eq!(b["me"], json!([{ "start": events::js_date_parse("2026-01-06T11:00:00Z").unwrap(), "end": events::js_date_parse("2026-01-06T12:00:00Z").unwrap(), "tentative": false }]));
+        assert_eq!(
+            b["me"],
+            json!([{ "start": events::js_date_parse("2026-01-06T11:00:00Z").unwrap(), "end": events::js_date_parse("2026-01-06T12:00:00Z").unwrap(), "tentative": false }])
+        );
         assert_eq!(b["people"], json!([{ "email": "ann@example.org", "busy": null }]));
         assert!(core.free_busy(json!({ "from": "2026-01-06T00:00:00Z", "to": "2026-02-07T00:00:00Z" })).await.is_err());
 
@@ -1980,7 +2550,10 @@ mod tests {
         assert_eq!(name, "Work.ics");
         assert_eq!(file.matches("BEGIN:VEVENT").count(), 3, "{file}");
         let (name, one) = core.export_event(&list[0].2).await.unwrap();
-        assert_eq!((name.as_str(), String::from_utf8(one).unwrap().matches("BEGIN:VEVENT").count()), ("Standup.ics", 1));
+        assert_eq!(
+            (name.as_str(), String::from_utf8(one).unwrap().matches("BEGIN:VEVENT").count()),
+            ("Standup.ics", 1)
+        );
 
         // a colour of your own: kept here when the server can't take it
         let r = core.set_calendar_color(&cal, json!({ "color": "#AA0011" })).await.unwrap();
@@ -2011,11 +2584,28 @@ mod tests {
     async fn writing_after_removing_offline_wins() {
         let (_dir, core, cal) = core_with_calendar().await;
         let url = "http://127.0.0.1:9/cal/a.ics";
-        let ev = |title: &str| events::new_object("a", &EventFields { title: Some(title.into()), start: Some("2026-05-04T09:00:00.000Z".into()), end: Some("2026-05-04T10:00:00.000Z".into()), ..Default::default() }).unwrap();
+        let ev = |title: &str| {
+            events::new_object(
+                "a",
+                &EventFields {
+                    title: Some(title.into()),
+                    start: Some("2026-05-04T09:00:00.000Z".into()),
+                    end: Some("2026-05-04T10:00:00.000Z".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
         let queued = |core: Core, cal: String| async move {
-            core.read(move |db| db.query_row("select kind, base_etag, sealed from pending_dav_changes where collection_id = ?1", [cal], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<Vec<u8>>>(2)?))))
-                .await
-                .unwrap()
+            core.read(move |db| {
+                db.query_row(
+                    "select kind, base_etag, sealed from pending_dav_changes where collection_id = ?1",
+                    [cal],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<Vec<u8>>>(2)?)),
+                )
+            })
+            .await
+            .unwrap()
         };
         core.queue_dav(&cal, url, "delete", None, "e1").await.unwrap();
         let again = ev("Again");
@@ -2046,7 +2636,13 @@ mod tests {
         let creds = Creds { username: "u".into(), password: "p".into() };
         assert!(core.replay_dav(&cal, &creds).await.is_ok());
         let (left, failed): (i64, i64) = core
-            .read(|db| db.query_row("select (select count(*) from pending_dav_changes), (select count(*) from pending_dav_failures)", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .read(|db| {
+                db.query_row(
+                    "select (select count(*) from pending_dav_changes), (select count(*) from pending_dav_failures)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
             .await
             .unwrap();
         assert_eq!((left, failed), (0, 1));

@@ -44,7 +44,9 @@ pub struct Vips {
 
 /// SQL that is true when the lower-case address `a` (an SQL expression) is a VIP's (a list worked out once per query).
 pub fn vip_sql(a: &str) -> String {
-    format!("({a} in (select json_extract(value, '$.address') from json_each(coalesce((select value from settings where key = '{VIPS}'), '[]'))))")
+    format!(
+        "({a} in (select json_extract(value, '$.address') from json_each(coalesce((select value from settings where key = '{VIPS}'), '[]'))))"
+    )
 }
 
 /// SQL that is true when the message `m` is from a VIP. (As the index of senders has it: `lower(from_addr)`.)
@@ -104,7 +106,13 @@ fn sorted(mut list: Vec<Vip>) -> Vec<Vip> {
 
 /// The VIP smart folder's rows (as `/api/unified/messages` has them: each with its folder and account).
 #[allow(clippy::type_complexity)]
-pub(crate) fn rows(c: &rusqlite::Connection, limit: i64, cursor: Option<(i64, i64)>, asc: bool, cond: &str) -> rusqlite::Result<Vec<(Item, i64, String, String, String)>> {
+pub(crate) fn rows(
+    c: &rusqlite::Connection,
+    limit: i64,
+    cursor: Option<(i64, i64)>,
+    asc: bool,
+    cond: &str,
+) -> rusqlite::Result<Vec<(Item, i64, String, String, String)>> {
     let (dir, op) = if asc { ("asc", ">") } else { ("desc", "<") };
     let after = if cursor.is_some() { format!("and (m.date, m.id) {op} (?2, ?3)") } else { String::new() };
     let (cv, ci) = cursor.unwrap_or((0, 0));
@@ -196,7 +204,13 @@ impl Core {
 
     /// `GET /api/vips/messages`: the VIP smart folder: mail from VIPs in every account's folders (not Trash, Junk,
     /// Drafts or Sent), newest first (or oldest, `sort=date_asc`), as `/api/unified/messages` lists it.
-    pub async fn vip_messages(&self, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>) -> Result<Value, Error> {
+    pub async fn vip_messages(
+        &self,
+        limit: Option<&str>,
+        cursor: Option<&str>,
+        filter: Option<&str>,
+        sort: Option<&str>,
+    ) -> Result<Value, Error> {
         let limit = limit.and_then(|l| l.parse::<f64>().ok()).map_or(50, |l| l as i64).clamp(0, 300);
         let asc = sort == Some("date_asc");
         let cond = match filter {
@@ -208,7 +222,11 @@ impl Core {
         // a cursor that can't be read starts from the top
         let cur: Option<(i64, i64)> = cursor.and_then(|c| serde_json::from_str::<Value>(c).ok()).and_then(|j| {
             let v = chrono::DateTime::parse_from_rfc3339(j.get("v")?.as_str()?).ok()?.timestamp_millis();
-            let id = j.get("id").and_then(|i| i.as_str().map(str::to_string).or_else(|| i.as_i64().map(|n| n.to_string())))?.parse().ok()?;
+            let id = j
+                .get("id")
+                .and_then(|i| i.as_str().map(str::to_string).or_else(|| i.as_i64().map(|n| n.to_string())))?
+                .parse()
+                .ok()?;
             Some((v, id))
         });
         let rows = self.read(move |c| rows(c, limit, cur, asc, cond)).await?;
@@ -276,7 +294,9 @@ mod tests {
             mail(c, 6, 10, "eve@example.com", 6_000, false); // not a VIP
         });
         assert_eq!(core.vips().await.unwrap(), Vips { vips: vec![], total: 0, unseen: 0 });
-        let ids = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let ids = |v: &Value| {
+            v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
         assert!(ids(&core.vip_messages(None, None, None, None).await.unwrap()).is_empty());
 
         let v = core.add_vips(json!({ "addresses": ["ann@example.com"], "name": "Ann" })).await.unwrap();
@@ -315,7 +335,14 @@ mod tests {
                 .unwrap()
         });
         core.add_vips(json!({ "addresses": ["ann@example.com", "bo@example.com"] })).await.unwrap();
-        let left: Vec<String> = core.store.with(|c| c.prepare("select address from screener").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect());
+        let left: Vec<String> = core.store.with(|c| {
+            c.prepare("select address from screener")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        });
         assert_eq!(left, ["bo@example.com"]);
     }
 
@@ -329,6 +356,10 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert!(plan.iter().any(|p| p.contains("USING COVERING INDEX messages_from") || p.contains("USING INDEX messages_from")), "{plan:?}");
+        assert!(
+            plan.iter()
+                .any(|p| p.contains("USING COVERING INDEX messages_from") || p.contains("USING INDEX messages_from")),
+            "{plan:?}"
+        );
     }
 }

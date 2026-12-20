@@ -15,24 +15,24 @@ pub mod body;
 pub mod category;
 pub mod compose;
 pub mod discover;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake_imap;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake_smtp;
 pub mod headers;
-pub mod invite;
 pub mod imap;
 pub mod inline_styles;
+pub mod invite;
 pub mod listunsub;
 pub mod mailbox;
 pub mod mdn;
 pub mod notify;
 pub mod parts;
 pub mod sanitize;
-pub mod signature;
-pub mod smtp;
-#[cfg(any(test, feature = "test-support"))]
-pub mod fake_imap;
-#[cfg(any(test, feature = "test-support"))]
-pub mod fake_smtp;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scripted;
+pub mod signature;
+pub mod smtp;
 mod special_use;
 mod special_use_names;
 mod tls;
@@ -183,10 +183,23 @@ mod tests {
     #[test]
     fn where_a_password_may_go_unencrypted() {
         let ok = |a: &str| super::password_may_go_plain(a.parse().unwrap());
-        for a in ["127.0.0.1", "::1", "10.1.2.3", "172.16.0.9", "172.31.255.1", "192.168.1.20", "169.254.3.4", "100.101.102.103", "fd12:3456::1", "fe80::1", "::ffff:192.168.0.2"] {
+        for a in [
+            "127.0.0.1",
+            "::1",
+            "10.1.2.3",
+            "172.16.0.9",
+            "172.31.255.1",
+            "192.168.1.20",
+            "169.254.3.4",
+            "100.101.102.103",
+            "fd12:3456::1",
+            "fe80::1",
+            "::ffff:192.168.0.2",
+        ] {
             assert!(ok(a), "{a}");
         }
-        for a in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "193.0.2.1", "2001:db8::1", "2a00:1450::5", "::ffff:8.8.8.8"] {
+        for a in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "193.0.2.1", "2001:db8::1", "2a00:1450::5", "::ffff:8.8.8.8"]
+        {
             assert!(!ok(a), "{a}");
         }
     }

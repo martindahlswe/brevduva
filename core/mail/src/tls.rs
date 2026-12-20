@@ -41,7 +41,9 @@ pub(crate) fn handshake_error(what: &str, host: &str, e: &std::io::Error) -> Str
     if inner.contains("certificate") || inner.contains("Certificate") || inner.contains("UnknownIssuer") {
         format!("The {what} {host} has a certificate that isn't trusted ({inner}).")
     } else {
-        format!("A secure connection to the {what} {host} could not be made ({inner}). Check the security setting and the port.")
+        format!(
+            "A secure connection to the {what} {host} could not be made ({inner}). Check the security setting and the port."
+        )
     }
 }
 

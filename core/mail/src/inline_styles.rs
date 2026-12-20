@@ -46,10 +46,14 @@ static COMMENT_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<!--|-->").
 static CSS_COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\*[\s\S]*?\*/").unwrap());
 static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([^{}]+)\{([^{}]*)\}").unwrap());
 static IMPORTANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)!\s*important").unwrap());
-static SIMPLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^([a-z][a-z0-9]*)?(?:\.([A-Za-z0-9_-]+))?$").unwrap());
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)<([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>"#).unwrap());
-static CLASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))"#).unwrap());
-static STYLE_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
+static SIMPLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^([a-z][a-z0-9]*)?(?:\.([A-Za-z0-9_-]+))?$").unwrap());
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)<([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>"#).unwrap());
+static CLASS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))"#).unwrap());
+static STYLE_ATTR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
 static SELF_CLOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\s*$").unwrap());
 
 /// CSS without at-rules that have a block (nested blocks included).
@@ -142,7 +146,9 @@ fn rules_of(html: &str) -> Option<Vec<Rule>> {
                 let specificity = if cls.is_some() { 10 } else { 0 } + u8::from(tag.is_some());
                 decl_count += decls.len();
                 if rules.len() >= MAX_RULES || decl_count > MAX_DECLS {
-                    eprintln!("brevduva: a message has over {MAX_RULES} style rules or {MAX_DECLS} declarations: not inlined");
+                    eprintln!(
+                        "brevduva: a message has over {MAX_RULES} style rules or {MAX_DECLS} declarations: not inlined"
+                    );
                     return None;
                 }
                 rules.push(Rule { tag, cls, specificity, order, decls: decls.clone() });
@@ -205,7 +211,8 @@ fn styled_tag(whole: &str, name: &str, attrs: &str, rules: &[Rule]) -> String {
     // A Map in insertion order where a later value for a property moves it last: keep each declaration only if it is
     // the last one for its property. The map remembers where that last one is, so this is one pass, not one per
     // declaration.
-    let all: Vec<(&str, &str)> = hit.iter().flat_map(|r| r.decls.iter().map(|(k, v)| (k.as_str(), v.as_str()))).collect();
+    let all: Vec<(&str, &str)> =
+        hit.iter().flat_map(|r| r.decls.iter().map(|(k, v)| (k.as_str(), v.as_str()))).collect();
     let mut last_of: HashMap<&str, usize> = HashMap::new();
     for (i, (k, _)) in all.iter().enumerate() {
         last_of.insert(k, i);
@@ -245,13 +252,20 @@ mod tests {
         let out = inline_styles(OUTLOOK);
         assert!(out.contains("<p class=\"MsoNormal\" style=\"margin:0cm;font-size:11.0pt;font-family:&quot;Calibri&quot;,sans-serif\">Med"), "{out}");
         assert!(out.contains("font-family:&quot;Calibri&quot;,sans-serif;color:red\">Patrik"), "{out}");
-        assert!(out.contains("<p>A paragraph of its own") && out.contains("<div class=WordSection1>") && out.contains("<body>"), "{out}");
+        assert!(
+            out.contains("<p>A paragraph of its own")
+                && out.contains("<div class=WordSection1>")
+                && out.contains("<body>"),
+            "{out}"
+        );
         assert_eq!(inline_styles("<p class=a>x</p>"), "<p class=a>x</p>");
     }
 
     #[test]
     fn a_more_specific_rule_wins() {
-        let out = inline_styles(r#"<style>.a{color:blue} p{color:green;margin:1px} p.a{color:red}</style><p class="b a">x</p><p>y</p><img class="a"/>"#);
+        let out = inline_styles(
+            r#"<style>.a{color:blue} p{color:green;margin:1px} p.a{color:red}</style><p class="b a">x</p><p>y</p><img class="a"/>"#,
+        );
         assert!(out.contains(r#"<p class="b a" style="margin:1px;color:red">x"#), "{out}");
         assert!(out.contains(r#"<p style="color:green;margin:1px">y"#), "{out}");
         assert!(out.contains(r#"<img class="a" style="color:blue" />"#), "{out}");

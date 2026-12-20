@@ -89,7 +89,8 @@ fn is_http(t: &str) -> bool {
 }
 
 fn is_mailto(t: &str) -> bool {
-    t.to_ascii_lowercase().starts_with("mailto:") && t[7..].split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+    t.to_ascii_lowercase().starts_with("mailto:")
+        && t[7..].split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
 }
 
 pub fn parse_unsubscribe(lines: &[(String, String)]) -> Option<Unsubscribe> {
@@ -102,8 +103,14 @@ pub fn parse_unsubscribe(lines: &[(String, String)]) -> Option<Unsubscribe> {
     let post = value(lines, "list-unsubscribe-post");
     let one_click = post.split([';', ' ', '\t']).any(|p| p.eq_ignore_ascii_case("List-Unsubscribe=One-Click"))
         && http.as_deref().is_some_and(|h| h.to_ascii_lowercase().starts_with("https:"));
-    let signatures = lines.iter().filter(|(k, _)| k == "dkim-signature").take(10).map(|(_, l)| dkim_signature(l)).collect();
-    Some(Unsubscribe { http: http.filter(|h| h.len() <= 2000), mailto: mailto.filter(|m| m.len() <= 2000), one_click, signatures })
+    let signatures =
+        lines.iter().filter(|(k, _)| k == "dkim-signature").take(10).map(|(_, l)| dkim_signature(l)).collect();
+    Some(Unsubscribe {
+        http: http.filter(|h| h.len() <= 2000),
+        mailto: mailto.filter(|m| m.len() <= 2000),
+        one_click,
+        signatures,
+    })
 }
 
 /// The one address a mailto: link names first; its subject, body and other recipients are not used.
@@ -115,17 +122,28 @@ pub fn mailto_address(mailto: Option<&str>) -> Option<String> {
     let bad = |c: char| c.is_whitespace() || "@,;:<>()\"\\".contains(c);
     let (local, domain) = to.split_once('@')?;
     let (host, tld) = domain.rsplit_once('.')?;
-    (!local.is_empty() && !local.contains(bad) && !host.is_empty() && !host.contains(bad) && !tld.is_empty() && !tld.contains(bad)).then_some(to)
+    (!local.is_empty()
+        && !local.contains(bad)
+        && !host.is_empty()
+        && !host.contains(bad)
+        && !tld.is_empty()
+        && !tld.contains(bad))
+    .then_some(to)
 }
 
 /// The subject a mailto: link asks for (`?subject=`), when it is one short line of text; None otherwise. Some lists
 /// put a token in it to know who unsubscribes.
 pub fn mailto_subject(mailto: Option<&str>) -> Option<String> {
     let query = mailto?.split_once('?')?.1;
-    let value = query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("subject")).map(|(_, v)| v))?;
+    let value = query
+        .split('&')
+        .find_map(|p| p.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("subject")).map(|(_, v)| v))?;
     let s = percent_decode(value)?;
     let s = s.trim();
-    (!s.is_empty() && s.chars().count() <= 200 && !s.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')).then(|| s.to_string())
+    (!s.is_empty()
+        && s.chars().count() <= 200
+        && !s.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}'))
+    .then(|| s.to_string())
 }
 
 fn percent_decode(s: &str) -> Option<String> {
@@ -174,7 +192,12 @@ pub fn one_click_trusted(u: &Unsubscribe, dkim_pass: &[String], from_domain: &st
 }
 
 /// What the reader may offer for a message.
-pub fn offer(u: Option<&Unsubscribe>, dkim_pass: &[String], folder_special: Option<&str>, from_addr: &str) -> Option<Offer> {
+pub fn offer(
+    u: Option<&Unsubscribe>,
+    dkim_pass: &[String],
+    folder_special: Option<&str>,
+    from_addr: &str,
+) -> Option<Offer> {
     let u = u?;
     if folder_special == Some("\\Junk") {
         return None;
@@ -216,7 +239,9 @@ pub async fn one_click(url: &str) -> Result<(), String> {
 /// The list's posting address (List-Post's first mailto:), or None.
 pub fn parse_list_post(lines: &[(String, String)]) -> Option<String> {
     let line = lines.iter().find(|(k, _)| k == "list-post")?.1.clone();
-    let m = bracketed(&unfold(&line)).into_iter().find(|t| t.to_ascii_lowercase().starts_with("mailto:") && t.len() <= 2000);
+    let m = bracketed(&unfold(&line))
+        .into_iter()
+        .find(|t| t.to_ascii_lowercase().starts_with("mailto:") && t.len() <= 2000);
     mailto_address(m.as_deref())
 }
 
@@ -233,26 +258,41 @@ mod tests {
         let l = lines(&[
             ("list-unsubscribe", "List-Unsubscribe: <https://news.shop.test/u?x=1>, <mailto:u@shop.test?subject=bye>"),
             ("list-unsubscribe-post", "List-Unsubscribe-Post: List-Unsubscribe=One-Click"),
-            ("dkim-signature", "DKIM-Signature: v=1; d=shop.test; h=from:list-unsubscribe:\r\n list-unsubscribe-post; b=x"),
+            (
+                "dkim-signature",
+                "DKIM-Signature: v=1; d=shop.test; h=from:list-unsubscribe:\r\n list-unsubscribe-post; b=x",
+            ),
         ]);
         let u = parse_unsubscribe(&l).unwrap();
         assert!(u.one_click);
         assert_eq!(u.signatures, [Signature { d: "shop.test".into(), covers: true }]);
-        assert_eq!(offer(Some(&u), &["shop.test".into()], None, "a@shop.test").unwrap(), Offer { method: "one-click", target: "news.shop.test".into() });
+        assert_eq!(
+            offer(Some(&u), &["shop.test".into()], None, "a@shop.test").unwrap(),
+            Offer { method: "one-click", target: "news.shop.test".into() }
+        );
         // no passing signature: the address to mail instead
-        assert_eq!(offer(Some(&u), &[], None, "a@shop.test").unwrap(), Offer { method: "mail", target: "u@shop.test".into() });
+        assert_eq!(
+            offer(Some(&u), &[], None, "a@shop.test").unwrap(),
+            Offer { method: "mail", target: "u@shop.test".into() }
+        );
         assert!(offer(Some(&u), &[], Some("\\Junk"), "a@shop.test").is_none());
         assert_eq!(mailto_address(Some("mailto:a%40b.test")), Some("a@b.test".into()));
         // a line break written into the address is no address (it would add a header line to the mail sent)
         assert_eq!(mailto_address(Some("mailto:u@shop.test%0D%0ABcc:%20x@y.test")), None);
         assert_eq!(mailto_address(Some("mailto:u%0D@shop.test")), None);
-        assert_eq!(parse_list_post(&lines(&[("list-post", "List-Post: <mailto:list@x.test>")])), Some("list@x.test".into()));
+        assert_eq!(
+            parse_list_post(&lines(&[("list-post", "List-Post: <mailto:list@x.test>")])),
+            Some("list@x.test".into())
+        );
     }
 
     #[test]
     fn a_mailto_subject_is_used_when_it_is_one_short_line() {
         assert_eq!(mailto_subject(Some("mailto:u@shop.test?subject=bye")), Some("bye".into()));
-        assert_eq!(mailto_subject(Some("mailto:u@shop.test?body=x&Subject=unsubscribe%3A%20ab12")), Some("unsubscribe: ab12".into()));
+        assert_eq!(
+            mailto_subject(Some("mailto:u@shop.test?body=x&Subject=unsubscribe%3A%20ab12")),
+            Some("unsubscribe: ab12".into())
+        );
         assert_eq!(mailto_subject(Some("mailto:u@shop.test?subject=R%C3%A4kna%20bort")), Some("Räkna bort".into()));
         assert_eq!(mailto_subject(Some("mailto:u@shop.test")), None);
         assert_eq!(mailto_subject(Some("mailto:u@shop.test?body=unsubscribe")), None);

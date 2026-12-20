@@ -16,14 +16,24 @@ const SUPPORT: &str = "u44@example.test";
 const SALES: &str = "u46@example.test";
 
 fn server(user: &str) -> Server {
-    Server { host: "127.0.0.1".into(), port: 11143, security: Security::None, username: user.into(), password: "test".into() }
+    Server {
+        host: "127.0.0.1".into(),
+        port: 11143,
+        security: Security::None,
+        username: user.into(),
+        password: "test".into(),
+    }
 }
 
 /// The Sent folder's messages with this subject, as its owner sees them.
 async fn count(user: &str, folder: &str, subject: &str) -> usize {
     let mut s = Session::open(&server(user)).await.unwrap();
     s.examine(folder).await.unwrap();
-    let n = s.uid_search(crate::mail::imap::SearchKey::Subject(subject.to_string().try_into().unwrap())).await.unwrap().len();
+    let n = s
+        .uid_search(crate::mail::imap::SearchKey::Subject(subject.to_string().try_into().unwrap()))
+        .await
+        .unwrap()
+        .len();
     s.logout().await;
     n
 }
@@ -52,7 +62,8 @@ async fn clean_up(owner: &str, tag: &str) {
     let mut s = Session::open(&server(owner)).await.unwrap();
     for f in ["INBOX", "Sent"] {
         s.select(f).await.unwrap();
-        let uids = s.uid_search(crate::mail::imap::SearchKey::Subject(tag.to_string().try_into().unwrap())).await.unwrap();
+        let uids =
+            s.uid_search(crate::mail::imap::SearchKey::Subject(tag.to_string().try_into().unwrap())).await.unwrap();
         s.delete_many(&uids).await.unwrap();
         s.unselect().await;
     }
@@ -73,9 +84,22 @@ async fn sending_as_a_shared_mailbox() {
 
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-    let srv = |port| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: READER.into(), password: "test".into() };
+    let srv = |port| ServerInput {
+        host: "127.0.0.1".into(),
+        port,
+        security: "none".into(),
+        username: READER.into(),
+        password: "test".into(),
+    };
     let a = core
-        .add_account(AccountInput { name: "Reader".into(), sender_name: Some("Reader".into()), email: READER.into(), imap: srv(11143), smtp: srv(11025), sync_months: None })
+        .add_account(AccountInput {
+            name: "Reader".into(),
+            sender_name: Some("Reader".into()),
+            email: READER.into(),
+            imap: srv(11143),
+            smtp: srv(11025),
+            sync_months: None,
+        })
         .await
         .unwrap();
     core.sync_account(&a.id).await.unwrap();
@@ -108,9 +132,7 @@ async fn sending_as_a_shared_mailbox() {
     assert!(left.is_empty(), "{left:?}");
 
     let mut events = core.events();
-    let send = |identity: &str, subject: String| {
-        json!({ "identityId": identity, "to": ["someone@example.org"], "subject": subject, "text": "Answer" })
-    };
+    let send = |identity: &str, subject: String| json!({ "identityId": identity, "to": ["someone@example.org"], "subject": subject, "text": "Answer" });
 
     // 1. may add to the shared Sent: the copy is there, not in your own
     let subject = format!("{tag} from support");
@@ -165,7 +187,9 @@ async fn sending_as_a_shared_mailbox() {
     s.logout().await;
     core.sync_account(&a.id).await.unwrap();
     let mine = core.identities(&a.id).await.unwrap().into_iter().find(|i| i.email == READER).unwrap();
-    core.update_identity(&a.id, &mine.id, IdentityInput { sent_folder: Some(gone.clone()), ..Default::default() }).await.unwrap();
+    core.update_identity(&a.id, &mine.id, IdentityInput { sent_folder: Some(gone.clone()), ..Default::default() })
+        .await
+        .unwrap();
     let mut s = Session::open(&server(READER)).await.unwrap();
     s.delete_coded(&gone).await.unwrap();
     s.logout().await;

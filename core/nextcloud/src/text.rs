@@ -21,7 +21,10 @@ pub fn dec(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok())
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(v);
             i += 3;
@@ -51,7 +54,9 @@ pub fn esc_text(s: &str) -> String {
                 out.push_str("\\n");
             }
             '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push_str("\\n"),
-            c if ('\u{0}'..='\u{8}').contains(&c) || ('\u{b}'..='\u{1f}').contains(&c) || ('\u{7f}'..='\u{9f}').contains(&c) => {}
+            c if ('\u{0}'..='\u{8}').contains(&c)
+                || ('\u{b}'..='\u{1f}').contains(&c)
+                || ('\u{7f}'..='\u{9f}').contains(&c) => {}
             c => out.push(c),
         }
     }
@@ -75,7 +80,12 @@ pub fn fold(line: &str) -> String {
 
 /// A one-component calendar object (VTODO or VEVENT) with these properties, as NCMail writes it.
 pub fn ics(kind: &str, props: &[(String, String)]) -> String {
-    let mut lines = vec!["BEGIN:VCALENDAR".to_string(), "VERSION:2.0".into(), "PRODID:-//NCMail//EN".into(), format!("BEGIN:{kind}")];
+    let mut lines = vec![
+        "BEGIN:VCALENDAR".to_string(),
+        "VERSION:2.0".into(),
+        "PRODID:-//NCMail//EN".into(),
+        format!("BEGIN:{kind}"),
+    ];
     lines.extend(props.iter().map(|(k, v)| format!("{k}:{v}")));
     lines.push(format!("END:{kind}"));
     lines.push("END:VCALENDAR".into());

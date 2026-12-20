@@ -9,8 +9,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::compose::In;
-use crate::filters_nc::{self, NcFound, NcSession};
 use crate::contacts::refuse;
+use crate::filters_nc::{self, NcFound, NcSession};
 use crate::mail::Security;
 use crate::sieve::managesieve::{ManageSieve, SieveConn, SieveError};
 use crate::sieve::script::{self, Config, MAX_ACTION_VALUE, SCRIPT_NAME};
@@ -58,9 +58,16 @@ const FALLBACK_FOR: Duration = Duration::from_secs(6 * 3600);
 
 /// The Sieve service couldn't be reached at all (as a blocked port looks), as opposed to refusing the login or a script.
 fn unreachable(e: &SieveError) -> bool {
-    ["Could not reach the Sieve server", "Timed out connecting", "Could not secure the connection", "Lost the connection", "did not answer", "took too long"]
-        .iter()
-        .any(|w| e.message.contains(w))
+    [
+        "Could not reach the Sieve server",
+        "Timed out connecting",
+        "Could not secure the connection",
+        "Lost the connection",
+        "did not answer",
+        "took too long",
+    ]
+    .iter()
+    .any(|w| e.message.contains(w))
 }
 
 /// The filters' script, reached directly or through Nextcloud Mail; the same few things either way.
@@ -143,9 +150,11 @@ impl Core {
         let a = account_id.to_string();
         let row: Option<(String, i64, String, String, Option<String>)> = self
             .read(move |c| {
-                c.query_row("select host, port, security, username, password_enc from sieve_settings where account_id = ?1", [&a], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                })
+                c.query_row(
+                    "select host, port, security, username, password_enc from sieve_settings where account_id = ?1",
+                    [&a],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
                 .optional()
             })
             .await?;
@@ -167,12 +176,20 @@ impl Core {
             None if imap.security == Security::None => Security::None,
             None => Security::Starttls,
         };
-        Ok(Conn { c: SieveConn { host, port: u16::try_from(port).unwrap_or(4190), security, username, password }, separate })
+        Ok(Conn {
+            c: SieveConn { host, port: u16::try_from(port).unwrap_or(4190), security, username, password },
+            separate,
+        })
     }
 
     async fn identity_emails(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let a = account_id.to_string();
-        self.read(move |c| c.prepare("select email from identities where account_id = ?1 order by rowid")?.query_map([&a], |r| r.get(0))?.collect()).await
+        self.read(move |c| {
+            c.prepare("select email from identities where account_id = ?1 order by rowid")?
+                .query_map([&a], |r| r.get(0))?
+                .collect()
+        })
+        .await
     }
 
     /// The filters and out-of-office reply as stored on the server, and which script is active; and which way they were
@@ -216,7 +233,9 @@ impl Core {
                     Some(NcFound::Failed(m)) => Some(m.clone()),
                     _ => None,
                 });
-                return Ok(json!({ "available": false, "error": error.unwrap_or_default(), "connection": connection, "route": route, "via": "none", "nc": nc_info(&r, json!({})) }));
+                return Ok(
+                    json!({ "available": false, "error": error.unwrap_or_default(), "connection": connection, "route": route, "via": "none", "nc": nc_info(&r, json!({})) }),
+                );
             }
         };
         let found = async {
@@ -245,14 +264,18 @@ impl Core {
                 "ownAddresses": self.identity_emails(account_id).await?,
                 "route": route, "via": via, "nc": if via == "nextcloud" { nc_info(&r, extra) } else { json!({ "host": host, "url": base, "name": name, "main": main }) },
             })),
-            Err(e) => Ok(json!({ "available": false, "error": e.message, "connection": connection, "route": route, "via": "none", "nc": nc_info(&r, json!({})) })),
+            Err(e) => Ok(
+                json!({ "available": false, "error": e.message, "connection": connection, "route": route, "via": "none", "nc": nc_info(&r, json!({})) }),
+            ),
         }
     }
 
     /// How this account's filters are reached: "auto" (the default), "direct" or "nextcloud".
     async fn sieve_route(&self, account_id: &str) -> Result<String, Error> {
         let key = filters_nc::route_key(account_id);
-        let v: Option<String> = self.read(move |c| c.query_row("select value from settings where key = ?1", [&key], |r| r.get(0)).optional()).await?;
+        let v: Option<String> = self
+            .read(move |c| c.query_row("select value from settings where key = ?1", [&key], |r| r.get(0)).optional())
+            .await?;
         Ok(v.filter(|v| v == "direct" || v == "nextcloud").unwrap_or_else(|| "auto".into()))
     }
 
@@ -261,7 +284,12 @@ impl Core {
         self.account_servers(account_id).await?;
         let route = match input.get("route").and_then(Value::as_str) {
             Some(r @ ("auto" | "direct" | "nextcloud")) => r.to_string(),
-            _ => return Err(Error::Invalid(vec![Issue { path: vec!["route".into()], message: "Invalid option: expected one of \"auto\"|\"direct\"|\"nextcloud\"".into() }])),
+            _ => {
+                return Err(Error::Invalid(vec![Issue {
+                    path: vec!["route".into()],
+                    message: "Invalid option: expected one of \"auto\"|\"direct\"|\"nextcloud\"".into(),
+                }]));
+            }
         };
         let (key, via) = (filters_nc::route_key(account_id), fallback_key(account_id));
         self.read(move |c| {
@@ -279,7 +307,14 @@ impl Core {
     /// Opens the filters' script the way the route says. "auto": directly; through Nextcloud when the Sieve service
     /// can't be reached and Nextcloud Mail can do it (and for a while after that, without trying directly first). With
     /// `explain`, what Nextcloud could do is asked even when nothing works, for the settings to say.
-    async fn reach_sieve(&self, account_id: &str, c: &Conn, route: &str, expect: Option<&str>, explain: bool) -> Reached {
+    async fn reach_sieve(
+        &self,
+        account_id: &str,
+        c: &Conn,
+        route: &str,
+        expect: Option<&str>,
+        explain: bool,
+    ) -> Reached {
         let fell_back = route == "auto" && self.fell_back_recently(account_id).await;
         let mut direct_error = None;
         if route != "nextcloud" && !fell_back {
@@ -287,7 +322,13 @@ impl Core {
                 Ok(s) => return Reached { sieve: Some(Sieve::Direct(s)), direct_error: None, nc: None },
                 Err(e) if route == "auto" && unreachable(&e) => direct_error = Some(e.message),
                 // "only directly": what Nextcloud could do is only said, for the settings
-                Err(e) if explain && unreachable(&e) => return Reached { sieve: None, direct_error: Some(e.message), nc: Some(self.nc_sieve(account_id).await) },
+                Err(e) if explain && unreachable(&e) => {
+                    return Reached {
+                        sieve: None,
+                        direct_error: Some(e.message),
+                        nc: Some(self.nc_sieve(account_id).await),
+                    };
+                }
                 Err(e) => return Reached { sieve: None, direct_error: Some(e.message), nc: None },
             }
         }
@@ -300,7 +341,9 @@ impl Core {
                     }
                     Reached { sieve: Some(Sieve::Nextcloud(s)), direct_error, nc: None }
                 }
-                Err(e) if e.status == 409 => Reached { sieve: None, direct_error: Some(e.message), nc: Some(NcFound::Failed(String::new())) },
+                Err(e) if e.status == 409 => {
+                    Reached { sieve: None, direct_error: Some(e.message), nc: Some(NcFound::Failed(String::new())) }
+                }
                 Err(e) => Reached { sieve: None, direct_error, nc: Some(NcFound::Failed(e.message)) },
             },
             // remembered, but Nextcloud can't do it now: the direct way after all
@@ -317,14 +360,22 @@ impl Core {
 
     pub(crate) async fn fell_back_recently(&self, account_id: &str) -> bool {
         let key = fallback_key(account_id);
-        let at: Option<String> = self.read(move |c| c.query_row("select value from settings where key = ?1", [&key], |r| r.get(0)).optional()).await.ok().flatten();
+        let at: Option<String> = self
+            .read(move |c| c.query_row("select value from settings where key = ?1", [&key], |r| r.get(0)).optional())
+            .await
+            .ok()
+            .flatten();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         at.and_then(|a| a.parse::<u64>().ok()).is_some_and(|a| now.saturating_sub(a) < FALLBACK_FOR.as_secs())
     }
 
     async fn remember_fallback(&self, account_id: &str) {
         let key = fallback_key(account_id);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().to_string();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .to_string();
         let _ = self.read(move |c| c.execute("insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value", [key, now])).await;
     }
 
@@ -336,7 +387,9 @@ impl Core {
     /// Uploads the filters and switches them on. The server checks the script first, so a mistake is reported
     /// instead of quietly breaking delivery.
     pub async fn set_sieve(&self, account_id: &str, input: Value) -> Result<Value, Error> {
-        let cfg = script::parse_config(&input).map_err(|issues| Error::Invalid(issues.into_iter().map(|(path, message)| Issue { path, message }).collect()))?;
+        let cfg = script::parse_config(&input).map_err(|issues| {
+            Error::Invalid(issues.into_iter().map(|(path, message)| Issue { path, message }).collect())
+        })?;
         let text = script::build_script(&cfg, &self.identity_emails(account_id).await?);
         // through Nextcloud: saved only over the filters the person opened (unless they chose to save over changes)
         let expect = input.get("version").and_then(Value::as_str).map(str::to_string);
@@ -423,7 +476,10 @@ impl Core {
             None => true,
             Some(Value::Bool(b)) => *b,
             Some(v) => {
-                i.issue(&["useImapLogin"], &format!("Invalid input: expected boolean, received {}", crate::reading::js_type(v)));
+                i.issue(
+                    &["useImapLogin"],
+                    &format!("Invalid input: expected boolean, received {}", crate::reading::js_type(v)),
+                );
                 true
             }
         };
@@ -434,9 +490,11 @@ impl Core {
         let a = account_id.to_string();
         let old: Option<(String, i64, String, Option<String>)> = self
             .read(move |c| {
-                c.query_row("select host, port, username, password_enc from sieve_settings where account_id = ?1", [&a], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })
+                c.query_row(
+                    "select host, port, username, password_enc from sieve_settings where account_id = ?1",
+                    [&a],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
                 .optional()
             })
             .await?;
@@ -449,7 +507,10 @@ impl Core {
         if use_imap_login {
             // the mail password goes only to the mail server itself; any other server gets a login of its own
             if !wanted.is_empty() && wanted != imap.host.to_lowercase() {
-                return Err(refuse(Refusal::BadInput, "To use another server for filters, enter its own user name and password."));
+                return Err(refuse(
+                    Refusal::BadInput,
+                    "To use another server for filters, enter its own user name and password.",
+                ));
             }
         } else {
             if username.trim().is_empty() {
@@ -482,7 +543,12 @@ impl Core {
 
     /// Runs `f` on the filters' script, reached the way the account's route says. With `expect`, only when the script
     /// is still the one the person saw (through Nextcloud; else a conflict).
-    async fn with_sieve<T>(&self, account_id: &str, expect: Option<&str>, f: impl AsyncFnOnce(&mut Sieve) -> Result<T, SieveError>) -> Result<T, Error> {
+    async fn with_sieve<T>(
+        &self,
+        account_id: &str,
+        expect: Option<&str>,
+        f: impl AsyncFnOnce(&mut Sieve) -> Result<T, SieveError>,
+    ) -> Result<T, Error> {
         let c = self.sieve_conn(account_id).await?;
         let route = self.sieve_route(account_id).await?;
         let r = self.reach_sieve(account_id, &c, &route, expect, false).await;
@@ -495,8 +561,12 @@ impl Core {
                     // the way that was meant to work no longer takes the sign-in: that, not that the other way failed
                     (_, Some(NcFound::Revoked)) => filters_nc::REVOKED.into(),
                     (Some(d), _) => d,
-                    (None, Some(NcFound::NotConnected)) => "Filters go through Nextcloud, but Nextcloud is not connected.".into(),
-                    (None, Some(NcFound::NoneChosen)) => "Filters go through Nextcloud, but this mail account uses no Nextcloud.".into(),
+                    (None, Some(NcFound::NotConnected)) => {
+                        "Filters go through Nextcloud, but Nextcloud is not connected.".into()
+                    }
+                    (None, Some(NcFound::NoneChosen)) => {
+                        "Filters go through Nextcloud, but this mail account uses no Nextcloud.".into()
+                    }
                     (None, Some(_)) => "Nextcloud Mail can't manage filters for this account.".into(),
                     (None, None) => "Could not reach the Sieve server".into(),
                 };
@@ -531,7 +601,9 @@ impl Core {
                 if !s.list().await?.iter().any(|(n, _)| n == SCRIPT_NAME) {
                     return Ok(FilterUpdate::default());
                 }
-                let Some(mut cfg) = script::read_config(s.get(SCRIPT_NAME).await?.as_deref()) else { return Ok(FilterUpdate::default()) };
+                let Some(mut cfg) = script::read_config(s.get(SCRIPT_NAME).await?.as_deref()) else {
+                    return Ok(FilterUpdate::default());
+                };
                 let mut out = FilterUpdate::default();
                 for a in cfg.rules.iter_mut().flat_map(|r| r.actions.iter_mut()) {
                     if a.kind != "move" || !within(&a.value, from, delim) {
@@ -564,9 +636,14 @@ impl Core {
             Ok(r) => r,
             // no Sieve server for this account (nothing answers, or it doesn't take this login): no filters to update
             Err(Error::Refused(_, m))
-                if ["Could not reach the Sieve server", "Timed out connecting", "Could not secure the connection", "did not accept the login"]
-                    .iter()
-                    .any(|w| m.contains(w)) =>
+                if [
+                    "Could not reach the Sieve server",
+                    "Timed out connecting",
+                    "Could not secure the connection",
+                    "did not accept the login",
+                ]
+                .iter()
+                .any(|w| m.contains(w)) =>
             {
                 FilterUpdate::default()
             }
@@ -577,7 +654,11 @@ impl Core {
     /// Changes the app's filters with `change` (which says whether it changed anything) and saves them. Only where they
     /// are what the server uses, or where no filters are switched on and the app has none yet (then they're made and
     /// switched on): filters switched off, or another script in use, are left as they are. True when saved.
-    pub(crate) async fn change_filters(&self, account_id: &str, change: impl FnOnce(&mut Config) -> bool + Send) -> Result<bool, Error> {
+    pub(crate) async fn change_filters(
+        &self,
+        account_id: &str,
+        change: impl FnOnce(&mut Config) -> bool + Send,
+    ) -> Result<bool, Error> {
         let own = self.identity_emails(account_id).await?;
         let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
         self.with_sieve(account_id, None, async |s| {
@@ -615,7 +696,14 @@ impl Core {
                     return Ok(0);
                 }
                 let cfg: Option<Config> = script::read_config(s.get(SCRIPT_NAME).await?.as_deref());
-                Ok(cfg.map_or(0, |cfg| cfg.rules.iter().filter(|r| r.enabled && r.actions.iter().any(|a| a.kind == "move" && within(&a.value, path, delim))).count()))
+                Ok(cfg.map_or(0, |cfg| {
+                    cfg.rules
+                        .iter()
+                        .filter(|r| {
+                            r.enabled && r.actions.iter().any(|a| a.kind == "move" && within(&a.value, path, delim))
+                        })
+                        .count()
+                }))
             })
             .await
         };
@@ -643,10 +731,16 @@ impl Core {
     pub async fn filter_hints(&self, id: &str) -> Result<Value, Error> {
         let m = self.load_message(id).await?;
         let list_id = match self.message_source(id).await {
-            Ok(s) => s.headers.iter().find(|h| h.name.trim().eq_ignore_ascii_case("list-id")).and_then(|h| list_id_of(&h.value)),
+            Ok(s) => s
+                .headers
+                .iter()
+                .find(|h| h.name.trim().eq_ignore_ascii_case("list-id"))
+                .and_then(|h| list_id_of(&h.value)),
             Err(_) => None,
         };
-        Ok(json!({ "accountId": m.account_id, "from": m.from_addr, "fromName": m.from_name, "to": m.to, "subject": m.subject, "listId": list_id }))
+        Ok(
+            json!({ "accountId": m.account_id, "from": m.from_addr, "fromName": m.from_name, "to": m.to, "subject": m.subject, "listId": list_id }),
+        )
     }
 }
 
@@ -669,14 +763,27 @@ mod tests {
     use crate::accounts::{AccountInput, AccountUpdate, ServerInput};
 
     fn server(host: &str) -> ServerInput {
-        ServerInput { host: host.into(), port: 993, security: "tls".into(), username: "me".into(), password: "imap-pw".into() }
+        ServerInput {
+            host: host.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me".into(),
+            password: "imap-pw".into(),
+        }
     }
 
     #[tokio::test]
     async fn the_mail_password_goes_only_to_the_mail_server_it_is_saved_for() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let input = AccountInput { name: "W".into(), sender_name: Some("Me".into()), email: "me@example.com".into(), imap: server("imap.new.example"), smtp: server("smtp.new.example"), sync_months: None };
+        let input = AccountInput {
+            name: "W".into(),
+            sender_name: Some("Me".into()),
+            email: "me@example.com".into(),
+            imap: server("imap.new.example"),
+            smtp: server("smtp.new.example"),
+            sync_months: None,
+        };
         let a = core.add_account(input).await.unwrap().id;
         // "my mail login", saved while the account was on another server
         let id = a.clone();
@@ -684,10 +791,17 @@ mod tests {
             .await
             .unwrap();
         let c = core.sieve_conn(&a).await.unwrap();
-        assert_eq!((c.c.host.as_str(), c.c.username.as_str(), c.c.password.as_str(), c.separate), ("imap.new.example", "me", "imap-pw", false));
+        assert_eq!(
+            (c.c.host.as_str(), c.c.username.as_str(), c.c.password.as_str(), c.separate),
+            ("imap.new.example", "me", "imap-pw", false)
+        );
         // the mail server's own name, in other letters, is kept as saved
         let id = a.clone();
-        core.read(move |c| c.execute("update sieve_settings set host = 'IMAP.new.example' where account_id = ?1", [id])).await.unwrap();
+        core.read(move |c| {
+            c.execute("update sieve_settings set host = 'IMAP.new.example' where account_id = ?1", [id])
+        })
+        .await
+        .unwrap();
         assert_eq!(core.sieve_conn(&a).await.unwrap().c.host, "IMAP.new.example");
 
         // a login of its own, saved with the server left blank: kept with the mail server as it is now
@@ -696,12 +810,20 @@ mod tests {
         let c = core.sieve_conn(&a).await.unwrap();
         assert_eq!((c.c.host.as_str(), c.c.password.as_str(), c.separate), ("imap.new.example", "sieve-pw", true));
         let id = a.clone();
-        let kept: String = core.read(move |c| c.query_row("select host from sieve_settings where account_id = ?1", [id], |r| r.get(0))).await.unwrap();
+        let kept: String = core
+            .read(move |c| c.query_row("select host from sieve_settings where account_id = ?1", [id], |r| r.get(0)))
+            .await
+            .unwrap();
         assert_eq!(kept, "imap.new.example");
         // ... and it doesn't follow the account to another server (also for one saved blank by an older version)
         let id = a.clone();
         core.read(move |c| c.execute("update sieve_settings set host = '' where account_id = ?1", [id])).await.unwrap();
-        let mut up = AccountUpdate { name: "W".into(), email: "me@example.com".into(), imap: server("imap.third.example"), smtp: server("smtp.new.example") };
+        let mut up = AccountUpdate {
+            name: "W".into(),
+            email: "me@example.com".into(),
+            imap: server("imap.third.example"),
+            smtp: server("smtp.new.example"),
+        };
         up.smtp.password.clear();
         core.update_account(&a, up).await.unwrap();
         let c = core.sieve_conn(&a).await.unwrap();
@@ -710,7 +832,10 @@ mod tests {
 
     #[test]
     fn list_ids() {
-        assert_eq!(list_id_of("Rust users <rust-users.lists.example.org>").as_deref(), Some("rust-users.lists.example.org"));
+        assert_eq!(
+            list_id_of("Rust users <rust-users.lists.example.org>").as_deref(),
+            Some("rust-users.lists.example.org")
+        );
         assert_eq!(list_id_of(" plain.list.example ").as_deref(), Some("plain.list.example"));
         assert_eq!(list_id_of("<>"), None);
         assert!(within("A/B", "A", "/") && !within("AB", "A", "/"));

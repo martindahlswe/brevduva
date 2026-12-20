@@ -32,7 +32,8 @@ const DAY_MS: i64 = 86_400_000;
 /// Invitations one message adds by itself (an invitation usually comes one to a message; Outlook may send it twice, as
 /// iCalendar and as winmail.dat). The rest wait for the Add to calendar button, so one message can't fill a calendar.
 const AUTO_PARTS: usize = 3;
-const NO_CALENDAR: &str = "Choose a calendar for invitations first under Settings > Calendars and contacts > Invitations.";
+const NO_CALENDAR: &str =
+    "Choose a calendar for invitations first under Settings > Calendars and contacts > Invitations.";
 const NO_NEXTCLOUD: &str = "Connect your Nextcloud first under Settings > Nextcloud.";
 
 /// How long the first retry waits; each further one twice as long, at most an hour.
@@ -122,7 +123,9 @@ fn same_origin(a: &str, b: &str) -> bool {
 
 /// A Nextcloud address as typed, without what follows its DAV root.
 fn normalize_base(u: &str) -> Result<String, Error> {
-    let url = Url::parse(u.trim()).map_err(|_| refuse(Refusal::BadInput, "That is not a valid address. Use something like https://cloud.example.com"))?;
+    let url = Url::parse(u.trim()).map_err(|_| {
+        refuse(Refusal::BadInput, "That is not a valid address. Use something like https://cloud.example.com")
+    })?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(refuse(Refusal::BadInput, "The address must start with http:// or https://"));
     }
@@ -157,13 +160,20 @@ pub(crate) async fn discover_calendars(base: &str, c: &Creds, component: &str) -
         if !rt.children.iter().any(|c| c.name == "calendar") {
             continue;
         }
-        let comps: Vec<&str> = x.prop("supported-calendar-component-set").map(|p| p.children.iter().filter(|c| c.name == "comp").map(|c| c.attr_name.as_str()).collect()).unwrap_or_default();
+        let comps: Vec<&str> = x
+            .prop("supported-calendar-component-set")
+            .map(|p| p.children.iter().filter(|c| c.name == "comp").map(|c| c.attr_name.as_str()).collect())
+            .unwrap_or_default();
         if !comps.is_empty() && !comps.contains(&component) {
             continue;
         }
         // a calendar the answer places on another server is left out: the password would go along to it
         let Some(url) = client::same_origin(&x.href, &home) else { continue };
-        let name = x.prop("displayname").map(|p| p.text.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Calendar".into());
+        let name = x
+            .prop("displayname")
+            .map(|p| p.text.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Calendar".into());
         out.push((url, name));
     }
     Ok(out)
@@ -277,8 +287,16 @@ fn scheduling_message(declared: &str, method: &str) -> bool {
 fn read_message(raw: &[u8], trusted: &[String]) -> (Vec<InvitePart>, String, bool) {
     let parsed = mail_parser::MessageParser::default().parse(raw);
     let list = |a: Option<mail_parser::AddressList<'_>>| -> Vec<Addr> {
-        a.map(|l| l.mailboxes().filter_map(|m| m.address().filter(|e| !e.is_empty()).map(|e| Addr { email: e.to_string(), name: m.name().unwrap_or_default().to_string() })).collect())
-            .unwrap_or_default()
+        a.map(|l| {
+            l.mailboxes()
+                .filter_map(|m| {
+                    m.address()
+                        .filter(|e| !e.is_empty())
+                        .map(|e| Addr { email: e.to_string(), name: m.name().unwrap_or_default().to_string() })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     };
     let people = match &parsed {
         Some(m) => MailPeople { from: list(m.from()).into_iter().next(), to: list(m.to()), cc: list(m.cc()) },
@@ -294,7 +312,11 @@ fn read_message(raw: &[u8], trusted: &[String]) -> (Vec<InvitePart>, String, boo
     for a in crate::mail::body::attachments(raw, None).unwrap_or_default() {
         if mail_invite::is_calendar_part(&a.content_type, &a.filename) {
             let text = String::from_utf8_lossy(&a.content).into_owned();
-            let ics = if invite::vcal::is_vcalendar1(&text) { invite::vcal::from_vcalendar(&text, people.from.as_ref()) } else { text };
+            let ics = if invite::vcal::is_vcalendar1(&text) {
+                invite::vcal::from_vcalendar(&text, people.from.as_ref())
+            } else {
+                text
+            };
             if !ics.is_empty() {
                 out.push(InvitePart { ics, declared: a.method });
             }
@@ -313,7 +335,19 @@ fn read_message(raw: &[u8], trusted: &[String]) -> (Vec<InvitePart>, String, boo
 
 /// A failure that trying again won't fix (the message is gone, too big, or the server said no for good).
 fn permanent(e: &Error) -> bool {
-    matches!(e, Error::Invalid(_) | Error::Refused(Refusal::BadInput | Refusal::NotFound | Refusal::Conflict | Refusal::Forbidden | Refusal::TooLarge | Refusal::Gone, _))
+    matches!(
+        e,
+        Error::Invalid(_)
+            | Error::Refused(
+                Refusal::BadInput
+                    | Refusal::NotFound
+                    | Refusal::Conflict
+                    | Refusal::Forbidden
+                    | Refusal::TooLarge
+                    | Refusal::Gone,
+                _
+            )
+    )
 }
 
 fn answer_word(partstat: Option<&str>) -> &'static str {
@@ -345,14 +379,21 @@ impl Core {
     }
 
     /// A calendar from Calendars and contacts, signed in with its connection (None when there's nothing to sign in with).
-    async fn collection_link(&self, account_id: &str, collection_id: &str, auto_import: bool, is_default: bool) -> Result<Option<Link>, Error> {
+    async fn collection_link(
+        &self,
+        account_id: &str,
+        collection_id: &str,
+        auto_import: bool,
+        is_default: bool,
+    ) -> Result<Option<Link>, Error> {
         let col: Col = match self.collection(collection_id, Some("calendar")).await {
             Ok(c) => c,
             Err(Error::Refused(Refusal::NotFound, _)) => return Ok(None),
             Err(e) => return Err(e),
         };
         let Ok(creds) = self.dav_creds(&col.account).await else { return Ok(None) };
-        let sched_home = if col.account.calendar_home.is_empty() { col.url.clone() } else { col.account.calendar_home.clone() };
+        let sched_home =
+            if col.account.calendar_home.is_empty() { col.url.clone() } else { col.account.calendar_home.clone() };
         Ok(Some(Link {
             account_id: account_id.into(),
             auto_import,
@@ -378,7 +419,10 @@ impl Core {
     /// it holds whatever becomes of that calendar.
     async fn auto_import_off(&self, account_id: &str) -> Result<bool, Error> {
         let a = account_id.to_string();
-        self.read(move |c| c.query_row("select exists (select 1 from invite_import_off where account_id = ?1)", [a], |r| r.get(0))).await
+        self.read(move |c| {
+            c.query_row("select exists (select 1 from invite_import_off where account_id = ?1)", [a], |r| r.get(0))
+        })
+        .await
     }
 
     /// Writes down whether this account's invitations are added by themselves.
@@ -429,7 +473,9 @@ impl Core {
         // the connection to the Nextcloud the calendar is on, looked up now: a calendar chosen on a Nextcloud connected
         // before is given no connection's password
         if use_connection {
-            let Some(conn) = self.nc_conns().await?.into_iter().find(|c| same_origin(&href, &c.link.base)) else { return Ok(None) };
+            let Some(conn) = self.nc_conns().await?.into_iter().find(|c| same_origin(&href, &c.link.base)) else {
+                return Ok(None);
+            };
             let nl = conn.link;
             return Ok(Some(Link {
                 account_id: account_id.into(),
@@ -471,7 +517,13 @@ impl Core {
     /// The account's sender addresses, and your email address in Nextcloud (an invitation may be sent to that one).
     async fn my_emails(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let a = account_id.to_string();
-        let all: Vec<String> = self.read(move |c| c.prepare("select email from identities where account_id = ?1 and email <> ''")?.query_map([a], |r| r.get(0))?.collect()).await?;
+        let all: Vec<String> = self
+            .read(move |c| {
+                c.prepare("select email from identities where account_id = ?1 and email <> ''")?
+                    .query_map([a], |r| r.get(0))?
+                    .collect()
+            })
+            .await?;
         let nc = if self.account_exists(account_id).await? { self.nc_emails().await } else { Vec::new() };
         let mut out: Vec<String> = Vec::new();
         for e in all.into_iter().map(|e| e.to_lowercase()).chain(nc.into_iter().map(|n| n.to_lowercase())) {
@@ -503,7 +555,13 @@ impl Core {
     /// Calendars and contacts, as the .ics import does), then the server is asked. None also when the server can't say.
     async fn href_of_uid(&self, link: &Link, uid: &str) -> Result<Option<String>, Error> {
         if let Some(cid) = link.collection_id.clone() {
-            let rows: Vec<(String, Vec<u8>)> = self.read(move |c| c.prepare("select url, sealed from dav_objects where collection_id = ?1")?.query_map([cid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
+            let rows: Vec<(String, Vec<u8>)> = self
+                .read(move |c| {
+                    c.prepare("select url, sealed from dav_objects where collection_id = ?1")?
+                        .query_map([cid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect()
+                })
+                .await?;
             for (url, sealed) in rows {
                 if let Ok(b) = self.secrets.open_for("dav", &sealed, &url)
                     && events::uid_of(&String::from_utf8_lossy(&b)).is_ok_and(|u| u == uid)
@@ -527,7 +585,17 @@ impl Core {
     /// calendar are only applied when they come from its organizer, proven by the receiving server (RFC 5546), and a new
     /// event is only added by itself when the message's sender isn't unconfirmed (`confirmed`, see senders.rs).
     #[allow(clippy::too_many_arguments)]
-    async fn import_ics(&self, link: &Link, text: &str, mine: &[String], message_id: Option<i64>, how: How, sender: &str, verified: bool, confirmed: bool) -> Result<ImportResult, Error> {
+    async fn import_ics(
+        &self,
+        link: &Link,
+        text: &str,
+        mine: &[String],
+        message_id: Option<i64>,
+        how: How,
+        sender: &str,
+        verified: bool,
+        confirmed: bool,
+    ) -> Result<ImportResult, Error> {
         let force = how != How::Auto;
         let parsed = ics::parse_ics(text);
         let method = if parsed.method.is_empty() { "PUBLISH".to_string() } else { parsed.method.clone() };
@@ -566,7 +634,11 @@ impl Core {
         let seq = parsed.events.iter().map(|e| e.sequence).fold(0, i64::max).min(1_000_000);
         // only some occurrences of a series (RECURRENCE-ID): put into the stored series, not in its place
         let rid = occurrence_key(&parsed.events);
-        let base = if link.calendar_url.ends_with('/') { link.calendar_url.clone() } else { format!("{}/", link.calendar_url) };
+        let base = if link.calendar_url.ends_with('/') {
+            link.calendar_url.clone()
+        } else {
+            format!("{}/", link.calendar_url)
+        };
         let named = Url::parse(&base)
             .and_then(|b| b.join(&format!("{}.ics", encode_component(&ev.uid))))
             .map_err(|_| refuse(Refusal::BadInput, "The calendar's address is not valid."))?
@@ -614,7 +686,13 @@ impl Core {
         {
             return Ok(skipped(OTHER_ORGANIZER, uid));
         }
-        let keep = tagged.as_ref().map(|(existing, _)| if rid.is_empty() { ics::my_answer(existing, mine) } else { ics::my_answer_for(existing, mine, &ev.recurrence_id) });
+        let keep = tagged.as_ref().map(|(existing, _)| {
+            if rid.is_empty() {
+                ics::my_answer(existing, mine)
+            } else {
+                ics::my_answer_for(existing, mine, &ev.recurrence_id)
+            }
+        });
         if let (Some((existing, _)), Some((_, kept_seq)), false) = (&tagged, &keep, force) {
             let org = ics::parse_ics(existing).events.first().map(org_of).unwrap_or_default();
             // the From address alone proves nothing (anyone can write it): the receiving server must have confirmed it
@@ -629,10 +707,12 @@ impl Core {
         let obj = ics::to_calendar_object(text, mine, cancel, keep.as_ref().map(|k| &k.0));
         let obj = match &tagged {
             // a single occurrence that is no newer than what is stored: nothing to merge
-            Some((existing, _)) if !rid.is_empty() => match events::merge_occurrences(existing, &obj, cancel, force).map_err(crate::calendar::ical_refused)? {
-                Some(o) => o,
-                None => return Ok(skipped("your calendar already has this version", uid)),
-            },
+            Some((existing, _)) if !rid.is_empty() => {
+                match events::merge_occurrences(existing, &obj, cancel, force).map_err(crate::calendar::ical_refused)? {
+                    Some(o) => o,
+                    None => return Ok(skipped("your calendar already has this version", uid)),
+                }
+            }
             // without the series an occurrence is stored on its own, as someone invited to just that one has it
             _ => obj,
         };
@@ -642,7 +722,8 @@ impl Core {
             Put::Changed => return Ok(skipped("the calendar entry changed meanwhile", uid)),
             Put::Ok => {}
         }
-        let (acc, u, href, now, cid) = (link.account_id.clone(), ev.uid.clone(), url.clone(), store::now_ms(), link.collection_id.clone());
+        let (acc, u, href, now, cid) =
+            (link.account_id.clone(), ev.uid.clone(), url.clone(), store::now_ms(), link.collection_id.clone());
         let status = if cancel { "cancelled" } else { "tentative" };
         self.read(move |c| {
             // a calendar from Calendars and contacts: its copy is read again before it's shown next
@@ -668,7 +749,13 @@ impl Core {
         Ok(ImportResult { action, reason: None, uid: Some(ev.uid.clone()) })
     }
 
-    async fn import_message(&self, link: &Link, raw: &[u8], message_id: Option<i64>, how: How) -> Result<Vec<ImportResult>, Error> {
+    async fn import_message(
+        &self,
+        link: &Link,
+        raw: &[u8],
+        message_id: Option<i64>,
+        how: How,
+    ) -> Result<Vec<ImportResult>, Error> {
         let trusted = self.trusted_authserv_ids(&link.account_id).await?;
         let (parts, sender, verified) = read_message(raw, &trusted);
         if parts.is_empty() {
@@ -676,7 +763,13 @@ impl Core {
         }
         // whether the account's server left the sender unconfirmed (worked out as the message was mirrored: senders.rs)
         let unconfirmed = match message_id {
-            Some(id) if how == How::Auto => self.read(move |c| c.query_row("select unverified from messages where id = ?1", [id], |r| r.get::<_, bool>(0)).optional()).await?.unwrap_or(false),
+            Some(id) if how == How::Auto => self
+                .read(move |c| {
+                    c.query_row("select unverified from messages where id = ?1", [id], |r| r.get::<_, bool>(0))
+                        .optional()
+                })
+                .await?
+                .unwrap_or(false),
             _ => false,
         };
         let mine = self.invite_mine(link).await?;
@@ -713,7 +806,13 @@ impl Core {
             return Ok(answer);
         }
         let (acc, uid, rid, a) = (link.account_id.clone(), row.uid.clone(), row.recurrence_id.clone(), answer.clone());
-        self.read(move |c| c.execute("update calendar_imports set answer = ?4 where account_id = ?1 and uid = ?2 and recurrence_id = ?3", params![acc, uid, rid, a])).await?;
+        self.read(move |c| {
+            c.execute(
+                "update calendar_imports set answer = ?4 where account_id = ?1 and uid = ?2 and recurrence_id = ?3",
+                params![acc, uid, rid, a],
+            )
+        })
+        .await?;
         if let Some(mid) = row.message_id
             && !answer.is_empty()
             && answer != "removed"
@@ -809,7 +908,18 @@ impl Core {
             let mut tasks = Vec::new();
             for (acc, list) in chunk {
                 let core = self.clone();
-                let (acc, list) = (acc.clone(), list.iter().map(|r| ImportRow { uid: r.uid.clone(), recurrence_id: r.recurrence_id.clone(), href: r.href.clone(), answer: r.answer.clone(), message_id: r.message_id }).collect::<Vec<_>>());
+                let (acc, list) = (
+                    acc.clone(),
+                    list.iter()
+                        .map(|r| ImportRow {
+                            uid: r.uid.clone(),
+                            recurrence_id: r.recurrence_id.clone(),
+                            href: r.href.clone(),
+                            answer: r.answer.clone(),
+                            message_id: r.message_id,
+                        })
+                        .collect::<Vec<_>>(),
+                );
                 tasks.push(tokio::spawn(async move {
                     let Some(link) = core.get_link(&acc).await? else { return Ok::<(), Error>(()) };
                     // nothing in the calendar changed since the last check: no answer can have changed either
@@ -836,7 +946,11 @@ impl Core {
                         }
                     }
                     if let Some(s) = state.filter(|_| all_read) {
-                        core.cal_syncs.states.lock().unwrap_or_else(|p| p.into_inner()).insert(k, (s, std::time::Instant::now()));
+                        core.cal_syncs
+                            .states
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(k, (s, std::time::Instant::now()));
                     }
                     Ok(())
                 }));
@@ -865,8 +979,14 @@ impl Core {
                 if !link.auto_import {
                     return Ok(());
                 }
-                let f: Option<(Option<String>, String)> =
-                    core.read(move |c| c.query_row("select special_use, namespace from folders where id = ?1", [folder_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+                let f: Option<(Option<String>, String)> = core
+                    .read(move |c| {
+                        c.query_row("select special_use, namespace from folders where id = ?1", [folder_id], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })
+                        .optional()
+                    })
+                    .await?;
                 let Some((special, namespace)) = f else { return Ok(()) };
                 if namespace != "personal" || special.as_deref().is_some_and(|s| SKIP_FOLDERS.contains(&s)) {
                     return Ok(());
@@ -960,7 +1080,8 @@ impl Core {
             let mut left: Vec<i64> = all.clone();
             let opened = async {
                 let (imap, _) = self.account_servers(&acc).await?;
-                let s = self.imap_session(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
+                let s =
+                    self.imap_session(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
                 Ok::<_, Error>((s, imap))
             }
             .await;
@@ -985,14 +1106,19 @@ impl Core {
                         if size > INVITE_MAX_BYTES {
                             return Err(refuse(Refusal::TooLarge, "The message is too large to hold an invitation."));
                         }
-                        let raw = s.fetch_raw(uid).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
-                        let raw = raw.ok_or_else(|| refuse(Refusal::NotFound, "The message is no longer on the mail server"))?;
+                        let raw =
+                            s.fetch_raw(uid).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
+                        let raw = raw
+                            .ok_or_else(|| refuse(Refusal::NotFound, "The message is no longer on the mail server"))?;
                         if raw.len() as i64 > INVITE_MAX_BYTES {
                             return Err(refuse(Refusal::TooLarge, "The message is too large to hold an invitation."));
                         }
                         for r in self.import_message(&link, &raw, Some(id), How::Auto).await? {
                             if r.reason.as_deref().is_some_and(|x| x.starts_with("not sent by the organizer")) {
-                                crate::note!("a calendar update was not applied automatically ({})", r.reason.unwrap_or_default());
+                                crate::note!(
+                                    "a calendar update was not applied automatically ({})",
+                                    r.reason.unwrap_or_default()
+                                );
                             }
                         }
                         Ok(())
@@ -1029,7 +1155,13 @@ impl Core {
         }
         let wait = (retry_ms().saturating_mul(1i64 << (n - 1).min(40))).min(3_600_000);
         let (next, err) = (store::now_ms() + wait, error.chars().take(500).collect::<String>());
-        self.read(move |c| c.execute("update invite_queue set attempts = ?2, next_at = ?3, last_error = ?4 where message_id = ?1", params![id, n, next, err])).await?;
+        self.read(move |c| {
+            c.execute(
+                "update invite_queue set attempts = ?2, next_at = ?3, last_error = ?4 where message_id = ?1",
+                params![id, n, next, err],
+            )
+        })
+        .await?;
         Ok(())
     }
 
@@ -1070,11 +1202,16 @@ impl Core {
         }
         let col = match self.collection(&cid.unwrap_or_default(), Some("calendar")).await {
             Ok(c) => c,
-            Err(Error::Refused(Refusal::NotFound, _)) => return Err(refuse(Refusal::NotFound, "That calendar was not found.")),
+            Err(Error::Refused(Refusal::NotFound, _)) => {
+                return Err(refuse(Refusal::NotFound, "That calendar was not found."));
+            }
             Err(e) => return Err(e),
         };
         if col.read_only {
-            return Err(Error::Refused(Refusal::BadInput, format!("\"{}\" is read-only, so invitations cannot be added to it.", col.name)));
+            return Err(Error::Refused(
+                Refusal::BadInput,
+                format!("\"{}\" is read-only, so invitations cannot be added to it.", col.name),
+            ));
         }
         let (a, now) = (account_id.to_string(), store::now_ms());
         self.read(move |c| {
@@ -1110,14 +1247,21 @@ impl Core {
         let base = normalize_base(&base)?;
         let old = if self.account_exists(account_id).await? { self.get_link(account_id).await? } else { None };
         // a stored password is only reused for the server and user it was entered for
-        let same = old.as_ref().is_some_and(|o| !o.use_connection && o.creds.username == username && normalize_base(&o.base_url).ok().as_deref() == Some(base.as_str()));
+        let same = old.as_ref().is_some_and(|o| {
+            !o.use_connection
+                && o.creds.username == username
+                && normalize_base(&o.base_url).ok().as_deref() == Some(base.as_str())
+        });
         let password = match password.filter(|p| !p.is_empty()) {
             Some(p) => p,
             None if same => old.map(|o| o.creds.password).unwrap_or_default(),
             None => String::new(),
         };
         if password.is_empty() {
-            return Err(refuse(Refusal::BadInput, "Enter the password (an app password if you use two-factor sign-in)."));
+            return Err(refuse(
+                Refusal::BadInput,
+                "Enter the password (an app password if you use two-factor sign-in).",
+            ));
         }
         Ok((base, Creds { username, password }))
     }
@@ -1132,7 +1276,9 @@ impl Core {
         let mut i = In::new(&input);
         let (base, c) = self.link_creds(account_id, &mut i).await?;
         let found = discover_calendars(&base, &c, "VEVENT").await?;
-        Ok(json!({ "calendars": found.into_iter().map(|(url, name)| json!({ "url": url, "name": name })).collect::<Vec<_>>() }))
+        Ok(
+            json!({ "calendars": found.into_iter().map(|(url, name)| json!({ "url": url, "name": name })).collect::<Vec<_>>() }),
+        )
     }
 
     /// `PUT /api/accounts/:id/calendar`: invitations into a calendar on a Nextcloud server (the older kind of link).
@@ -1184,7 +1330,9 @@ impl Core {
         }
         self.set_auto_import(account_id, false).await?;
         let a = account_id.to_string();
-        let changed = self.read(move |c| c.execute("update calendar_links set auto_import = 0 where account_id = ?1", [a])).await?;
+        let changed = self
+            .read(move |c| c.execute("update calendar_links set auto_import = 0 where account_id = ?1", [a]))
+            .await?;
         if changed == 0
             && let Some(d) = self.default_calendar().await?
         {
@@ -1221,7 +1369,9 @@ impl Core {
     /// `GET /api/messages/:id/invite`: the invitation in a message, and where it stands in your calendar.
     pub async fn message_invite(&self, id: &str) -> Result<Value, Error> {
         let (m, _, parts) = self.invite_of(id).await?;
-        let Some((text, parsed)) = parts.iter().map(|p| (p, ics::parse_ics(p))).find(|p| !p.1.events.is_empty()) else { return Ok(Value::Null) };
+        let Some((text, parsed)) = parts.iter().map(|p| (p, ics::parse_ics(p))).find(|p| !p.1.events.is_empty()) else {
+            return Ok(Value::Null);
+        };
         let e = &parsed.events[0];
         let (start_at, end_at) = ics::moments(text);
         let seq = parsed.events.iter().map(|e| e.sequence).fold(0, i64::max);
@@ -1249,7 +1399,8 @@ impl Core {
             }
         }
         // a calendar connected here is shown here; an older Nextcloud link opens Nextcloud's Calendar
-        let app_url = link.as_ref().filter(|l| l.collection_id.is_none()).map(|l| format!("{}/apps/calendar/", l.base_url));
+        let app_url =
+            link.as_ref().filter(|l| l.collection_id.is_none()).map(|l| format!("{}/apps/calendar/", l.base_url));
         Ok(json!({
             "method": if parsed.method.is_empty() { "PUBLISH" } else { parsed.method.as_str() },
             "summary": e.summary,
@@ -1307,7 +1458,9 @@ impl Core {
         let answer = i.string("answer");
         match &answer {
             None if input.is_object() => i.issue(&["answer"], "Required"),
-            Some(a) if !["accepted", "tentative", "declined"].contains(&a.as_str()) => i.issue(&["answer"], "Invalid enum value. Expected 'accepted' | 'tentative' | 'declined'"),
+            Some(a) if !["accepted", "tentative", "declined"].contains(&a.as_str()) => {
+                i.issue(&["answer"], "Invalid enum value. Expected 'accepted' | 'tentative' | 'declined'")
+            }
             _ => {}
         }
         i.done()?;
@@ -1317,14 +1470,20 @@ impl Core {
         let raw = self.fetch_raw(&m).await?;
         let trusted = self.trusted_authserv_ids(&m.account_id).await?;
         let (parts, sender, verified) = read_message(&raw, &trusted);
-        let parsed = parts.iter().map(|p| ics::parse_ics(&p.ics)).find(|p| !p.events.is_empty()).ok_or_else(|| refuse(Refusal::BadInput, "This message has no invitation to answer."))?;
+        let parsed = parts
+            .iter()
+            .map(|p| ics::parse_ics(&p.ics))
+            .find(|p| !p.events.is_empty())
+            .ok_or_else(|| refuse(Refusal::BadInput, "This message has no invitation to answer."))?;
         let e = &parsed.events[0];
         if parsed.method == "CANCEL" || e.status == "CANCELLED" {
             return Err(refuse(Refusal::BadInput, "This invitation was cancelled, so there is nothing to answer."));
         }
         let fetch = async |imp: &Option<ImportRow>| -> Result<Option<(String, String)>, Error> {
             match imp {
-                Some(r) if same_origin(&r.href, &link.calendar_url) => get_tagged(&link.creds, &r.href).await.map_err(dav_refused),
+                Some(r) if same_origin(&r.href, &link.calendar_url) => {
+                    get_tagged(&link.creds, &r.href).await.map_err(dav_refused)
+                }
                 _ => Ok(None),
             }
         };
@@ -1340,20 +1499,32 @@ impl Core {
                 return Err(Error::Refused(Refusal::BadInput, format!("It could not be added to your calendar{why}.")));
             }
         }
-        let (Some(imp), Some((ics_text, etag))) = (imp, obj) else { return Err(refuse(Refusal::BadInput, "It could not be added to your calendar.")) };
-        let stored = ics::parse_ics(&ics_text).events.first().and_then(|s| s.organizer.as_ref()).map(|o| o.email.clone()).unwrap_or_default();
+        let (Some(imp), Some((ics_text, etag))) = (imp, obj) else {
+            return Err(refuse(Refusal::BadInput, "It could not be added to your calendar."));
+        };
+        let stored = ics::parse_ics(&ics_text)
+            .events
+            .first()
+            .and_then(|s| s.organizer.as_ref())
+            .map(|o| o.email.clone())
+            .unwrap_or_default();
         let from_this = imp.message_id == Some(m.id);
         let theirs = e.organizer.as_ref().map(|o| o.email.as_str()).unwrap_or_default();
         if !may_answer(&stored, theirs, from_this, &sender, verified) {
-            return Err(refuse(Refusal::BadInput, if stored.eq_ignore_ascii_case(theirs) { NOT_FROM_ORGANIZER } else { OTHER_ORGANIZER_ANSWER }));
+            return Err(refuse(
+                Refusal::BadInput,
+                if stored.eq_ignore_ascii_case(theirs) { NOT_FROM_ORGANIZER } else { OTHER_ORGANIZER_ANSWER },
+            ));
         }
         let mine = self.invite_mine(&link).await?;
-        let updated = crate::dav::events::set_answer(&ics_text, &mine, &partstat).map_err(crate::calendar::ical_refused)?;
+        let updated =
+            crate::dav::events::set_answer(&ics_text, &mine, &partstat).map_err(crate::calendar::ical_refused)?;
         if put_ics(&link.creds, &imp.href, &updated, false, &etag).await.map_err(dav_refused)? == Put::Changed {
             return Err(refuse(Refusal::Conflict, "The calendar entry changed meanwhile. Try again."));
         }
         if let Some(cid) = link.collection_id.clone() {
-            self.read(move |c| c.execute("update dav_collections set calendar_synced_at = null where id = ?1", [cid])).await?;
+            self.read(move |c| c.execute("update dav_collections set calendar_synced_at = null where id = ?1", [cid]))
+                .await?;
         }
         // recorded like an answer given in the calendar: the message is marked read and moved from the inbox to Trash
         let row = ImportRow { message_id: Some(m.id), ..imp };
@@ -1361,17 +1532,25 @@ impl Core {
         let mut out = json!({ "answer": answer });
         // the organizer is told: by the calendar server when it schedules for you, else by mail from here
         let r = match self.scheduling_at(&link.sched_key, &link.creds, &link.sched_home).await {
-            Ok(s) => self.send_reply(&updated, &mine, Some(&s), false, link.collection_id.as_deref(), Some(&m.account_id)).await,
-            Err(e) if e.unreachable => Err(format!("the calendar server could not be asked whether it sends it itself ({}).", e.message)),
+            Ok(s) => {
+                self.send_reply(&updated, &mine, Some(&s), false, link.collection_id.as_deref(), Some(&m.account_id))
+                    .await
+            }
+            Err(e) if e.unreachable => {
+                Err(format!("the calendar server could not be asked whether it sends it itself ({}).", e.message))
+            }
             // a server that doesn't answer the question doesn't send answers by itself (as in invite_mine)
-            Err(_) => self.send_reply(&updated, &mine, None, false, link.collection_id.as_deref(), Some(&m.account_id)).await,
+            Err(_) => {
+                self.send_reply(&updated, &mine, None, false, link.collection_id.as_deref(), Some(&m.account_id)).await
+            }
         };
         crate::calendar::reply_outcome(r, &mut out);
         Ok(out)
     }
 }
 
-const NOT_SCHEDULING: &str = "not sent as an invitation (a calendar file, or a mismatched method); use Add to calendar to add it";
+const NOT_SCHEDULING: &str =
+    "not sent as an invitation (a calendar file, or a mismatched method); use Add to calendar to add it";
 const UNCONFIRMED_SENDER: &str = "the sender is not confirmed by your mail server; use Add to calendar to add it";
 const OTHER_ORGANIZER: &str = "the event in your calendar has another organizer; use Add to calendar to replace it";
 const OTHER_ORGANIZER_ANSWER: &str = "The event in your calendar has another organizer than this invitation, so it is not answered from here. Answer it in the calendar instead.";
@@ -1383,7 +1562,11 @@ const NOT_FROM_ORGANIZER: &str = "The event in your calendar did not come from t
 /// itself as an attendee, as Exchange does, once), each with their answer. At most 200.
 fn people(e: &ics::IcsEvent) -> Vec<Value> {
     let org = e.organizer.as_ref().map(|o| o.email.to_lowercase()).unwrap_or_default();
-    let mut out: Vec<Value> = e.organizer.iter().map(|o| json!({ "email": o.email, "name": o.name, "answer": "", "organizer": true })).collect();
+    let mut out: Vec<Value> = e
+        .organizer
+        .iter()
+        .map(|o| json!({ "email": o.email, "name": o.name, "answer": "", "organizer": true }))
+        .collect();
     let mut seen: Vec<String> = vec![org];
     for a in &e.attendees {
         let k = a.email.to_lowercase();
@@ -1417,13 +1600,22 @@ fn parts_to_add(n: usize, how: How) -> usize {
 
 /// Whether any event of an invitation names you as its organizer, in any form (a group in front of ORGANIZER too).
 fn organized_by(events: &[ics::IcsEvent], mine: &[String]) -> bool {
-    events.iter().flat_map(|e| e.organizers.iter().chain(e.organizer.as_ref().map(|o| &o.email))).any(|o| mine.contains(&o.to_lowercase()))
+    events
+        .iter()
+        .flat_map(|e| e.organizers.iter().chain(e.organizer.as_ref().map(|o| &o.email)))
+        .any(|o| mine.contains(&o.to_lowercase()))
 }
 
 /// Whether an answer from a message may go on the event in the calendar: it must have the message's organizer, and
 /// unless it was put there from this very message, the message must be proven (by the receiving server) to come from
 /// that organizer. Otherwise anyone who knows a meeting's UID could have you answer it to what they wrote.
-fn may_answer(stored_organizer: &str, message_organizer: &str, from_this_message: bool, sender: &str, verified: bool) -> bool {
+fn may_answer(
+    stored_organizer: &str,
+    message_organizer: &str,
+    from_this_message: bool,
+    sender: &str,
+    verified: bool,
+) -> bool {
     if !stored_organizer.eq_ignore_ascii_case(message_organizer) {
         return false;
     }
@@ -1446,7 +1638,11 @@ mod tests {
     /// `method`, and that matches the METHOD inside. A plain .ics file waits for the button.
     #[test]
     fn only_scheduling_messages_are_added_by_themselves() {
-        assert!(scheduling_message("REQUEST", "REQUEST") && scheduling_message("CANCEL", "cancel") && scheduling_message("REPLY", "REPLY"));
+        assert!(
+            scheduling_message("REQUEST", "REQUEST")
+                && scheduling_message("CANCEL", "cancel")
+                && scheduling_message("REPLY", "REPLY")
+        );
         assert!(!scheduling_message("", "REQUEST"), "an attached file without a method");
         assert!(!scheduling_message("REQUEST", "CANCEL"), "the part and the content disagree");
         assert!(!scheduling_message("PUBLISH", "PUBLISH") && !scheduling_message("", ""));
@@ -1490,17 +1686,30 @@ mod tests {
 
     #[test]
     fn you_organized_it_in_any_form_and_under_any_of_your_addresses() {
-        let mine = all_mine(vec!["me@x.org".into()], "Login@Cloud.example", &["Cal@Cloud.example".into(), "me@x.org".into()]);
+        let mine =
+            all_mine(vec!["me@x.org".into()], "Login@Cloud.example", &["Cal@Cloud.example".into(), "me@x.org".into()]);
         assert_eq!(mine, vec!["me@x.org".to_string(), "login@cloud.example".into(), "cal@cloud.example".into()]);
         assert_eq!(all_mine(vec![], "justaname", &[]), Vec::<String>::new());
-        let invite = |org: &str| format!("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u\r\n{org}\r\nATTENDEE:mailto:victim@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
-        for org in ["X.ORGANIZER:mailto:me@x.org", "ORGANIZER:mailto:CAL@cloud.example", "ORGANIZER:mailto:login@cloud.example"] {
+        let invite = |org: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u\r\n{org}\r\nATTENDEE:mailto:victim@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        for org in [
+            "X.ORGANIZER:mailto:me@x.org",
+            "ORGANIZER:mailto:CAL@cloud.example",
+            "ORGANIZER:mailto:login@cloud.example",
+        ] {
             assert!(organized_by(&ics::parse_ics(&invite(org)).events, &mine), "{org}");
         }
         assert!(!organized_by(&ics::parse_ics(&invite("ORGANIZER:mailto:bo@example.org")).events, &mine));
         // and your own answer starts open on every one of them
-        let accepted = invite("ORGANIZER:mailto:bo@example.org").replace("ATTENDEE:mailto:victim@example.org", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:cal@cloud.example");
-        assert!(ics::to_calendar_object(&accepted, &mine, false, None).contains("PARTSTAT=NEEDS-ACTION:mailto:cal@cloud.example"));
+        let accepted = invite("ORGANIZER:mailto:bo@example.org")
+            .replace("ATTENDEE:mailto:victim@example.org", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:cal@cloud.example");
+        assert!(
+            ics::to_calendar_object(&accepted, &mine, false, None)
+                .contains("PARTSTAT=NEEDS-ACTION:mailto:cal@cloud.example")
+        );
     }
 
     #[test]
@@ -1571,7 +1780,10 @@ mod tests {
         assert_eq!(normalize_base("https://cloud.example.com/remote.php/dav/x/").unwrap(), "https://cloud.example.com");
         assert_eq!(normalize_base(" https://cloud.example.com/ ").unwrap(), "https://cloud.example.com");
         assert!(normalize_base("cloud.example.com").is_err() && normalize_base("ftp://x").is_err());
-        assert!(same_origin("https://a.test/x", "https://a.test:443/y") && !same_origin("https://a.test/", "http://a.test/"));
+        assert!(
+            same_origin("https://a.test/x", "https://a.test:443/y")
+                && !same_origin("https://a.test/", "http://a.test/")
+        );
     }
 
     #[test]
@@ -1579,7 +1791,10 @@ mod tests {
         let ev = |rid: &str| ics::IcsEvent { uid: "u".into(), recurrence_id: rid.into(), ..Default::default() };
         assert_eq!(occurrence_key(&[ev("")]), "");
         assert_eq!(occurrence_key(&[ev(""), ev("20261208T090000Z")]), "");
-        assert_eq!(occurrence_key(&[ev("20261215T090000Z"), ev("20261208T090000Z"), ev("20261215T090000Z")]), "20261208T090000Z,20261215T090000Z");
+        assert_eq!(
+            occurrence_key(&[ev("20261215T090000Z"), ev("20261208T090000Z"), ev("20261215T090000Z")]),
+            "20261208T090000Z,20261215T090000Z"
+        );
         // an Exchange "this occurrence changed": only that occurrence
         let text = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:ex1\r\nRECURRENCE-ID;TZID=W. Europe Standard Time:20261214T100000\r\n\
             SEQUENCE:1\r\nDTSTART:20261214T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -1589,14 +1804,30 @@ mod tests {
     #[test]
     fn the_uid_under_another_name() {
         let q = uid_query("a<b&c");
-        assert!(q.contains(r#"<c:prop-filter name="UID"><c:text-match collation="i;octet">a&lt;b&amp;c</c:text-match>"#), "{q}");
+        assert!(
+            q.contains(r#"<c:prop-filter name="UID"><c:text-match collation="i;octet">a&lt;b&amp;c</c:text-match>"#),
+            "{q}"
+        );
         let cal = |uid: &str| format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nEND:VEVENT\r\nEND:VCALENDAR");
-        let answer = |href: &str, uid: &str| format!(r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>"1"</d:getetag><cal:calendar-data>{}</cal:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#, cal(uid));
-        let body = |r: &[String]| format!(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">{}</d:multistatus>"#, r.concat());
+        let answer = |href: &str, uid: &str| {
+            format!(
+                r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>"1"</d:getetag><cal:calendar-data>{}</cal:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#,
+                cal(uid)
+            )
+        };
+        let body = |r: &[String]| {
+            format!(
+                r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">{}</d:multistatus>"#,
+                r.concat()
+            )
+        };
         let from = "https://dav.test/cal/me/work/";
         // text-match finds "abc" inside "xabcx" too: only the whole UID counts
         let b = body(&[answer("/cal/me/work/1.ics", "xabcx"), answer("/cal/me/work/sabre-42.ics", "abc")]);
-        assert_eq!(uid_in_answer(&b, from, "https://dav.test/cal/me/work", "abc").as_deref(), Some("https://dav.test/cal/me/work/sabre-42.ics"));
+        assert_eq!(
+            uid_in_answer(&b, from, "https://dav.test/cal/me/work", "abc").as_deref(),
+            Some("https://dav.test/cal/me/work/sabre-42.ics")
+        );
         // never outside the calendar, nor on another server
         let b = body(&[answer("/cal/me/other/x.ics", "abc"), answer("https://evil.test/cal/me/work/x.ics", "abc")]);
         assert_eq!(uid_in_answer(&b, from, from, "abc"), None);
@@ -1612,19 +1843,29 @@ mod tests {
             while let Ok((mut tcp, _)) = listener.accept().await {
                 let mut buf = [0u8; 8192];
                 let _ = tcp.read(&mut buf).await;
-                let cal = |href: &str, name: &str| format!(r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:displayname>{name}</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#);
+                let cal = |href: &str, name: &str| {
+                    format!(
+                        r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:displayname>{name}</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+                    )
+                };
                 let body = format!(
                     r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{}{}</d:multistatus>"#,
                     cal("/remote.php/dav/calendars/me/personal/", "Mine"),
                     cal("https://elsewhere.example.invalid/remote.php/dav/calendars/me/x/", "Elsewhere")
                 );
-                let answer = format!("HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let answer = format!(
+                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = tcp.write_all(answer.as_bytes()).await;
             }
         });
         let c = Creds { username: "me".into(), password: "pw".into() };
         let found = discover_calendars(&format!("http://127.0.0.1:{port}"), &c, "VEVENT").await.unwrap();
-        assert_eq!(found, [(format!("http://127.0.0.1:{port}/remote.php/dav/calendars/me/personal/"), "Mine".to_string())]);
+        assert_eq!(
+            found,
+            [(format!("http://127.0.0.1:{port}/remote.php/dav/calendars/me/personal/"), "Mine".to_string())]
+        );
     }
 
     #[tokio::test]
@@ -1632,7 +1873,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         core.set_setting(crate::settings::NEXTCLOUD_URL, Some("https://new.example.invalid")).await.unwrap();
-        let (now, link_pw, own_pw) = (store::now_ms(), core.secrets.seal("app-pw").unwrap(), core.secrets.seal("own-pw").unwrap());
+        let (now, link_pw, own_pw) =
+            (store::now_ms(), core.secrets.seal("app-pw").unwrap(), core.secrets.seal("own-pw").unwrap());
         core.read(move |c| {
             c.execute_batch(&format!(
                 "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
@@ -1695,16 +1937,36 @@ mod tests {
         .unwrap();
         core.rematch_moved_imports().await.unwrap();
         let got = |c: &store::rusqlite::Connection| -> Vec<(String, Option<i64>)> {
-            c.prepare("select uid, message_id from calendar_imports order by uid").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+            c.prepare("select uid, message_id from calendar_imports order by uid")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
         };
-        let (m, left): (Vec<(String, Option<i64>)>, i64) =
-            core.read(move |c| Ok::<_, store::rusqlite::Error>((got(c), c.query_row("select count(*) from moved_imports", [], |r| r.get(0))?))).await.unwrap();
+        let (m, left): (Vec<(String, Option<i64>)>, i64) = core
+            .read(move |c| {
+                Ok::<_, store::rusqlite::Error>((
+                    got(c),
+                    c.query_row("select count(*) from moved_imports", [], |r| r.get(0))?,
+                ))
+            })
+            .await
+            .unwrap();
         assert_eq!(m, vec![("e1".into(), Some(100)), ("e2".into(), Some(101)), ("e3".into(), None)]);
         assert_eq!(left, 1, "the one still waiting for its mail stays");
         // then the third comes, and nothing is left to match
         core.read(move |c| c.execute(&format!("insert into messages (id, folder_id, uid, message_id, date) values (102, 1, 41, '<three@x>', {now})"), [])).await.unwrap();
         core.rematch_moved_imports().await.unwrap();
-        let (m, left) = core.read(move |c| Ok::<_, store::rusqlite::Error>((got(c), c.query_row("select count(*) from moved_imports", [], |r| r.get::<_, i64>(0))?))).await.unwrap();
+        let (m, left) = core
+            .read(move |c| {
+                Ok::<_, store::rusqlite::Error>((
+                    got(c),
+                    c.query_row("select count(*) from moved_imports", [], |r| r.get::<_, i64>(0))?,
+                ))
+            })
+            .await
+            .unwrap();
         assert_eq!(m[2], ("e3".into(), Some(102)));
         assert_eq!(left, 0);
     }
@@ -1740,8 +2002,20 @@ mod importing {
                         head.push(line.trim_end().to_string());
                         line.clear();
                     }
-                    let Some((method, path)) = head.first().and_then(|l| l.split_once(' ')).map(|(m, rest)| (m.to_string(), rest.split(' ').next().unwrap_or_default().to_string())) else { return };
-                    let header = |name: &str| head.iter().find_map(|h| h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+                    let Some((method, path)) = head
+                        .first()
+                        .and_then(|l| l.split_once(' '))
+                        .map(|(m, rest)| (m.to_string(), rest.split(' ').next().unwrap_or_default().to_string()))
+                    else {
+                        return;
+                    };
+                    let header = |name: &str| {
+                        head.iter().find_map(|h| {
+                            h.split_once(':')
+                                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                                .map(|(_, v)| v.trim().to_string())
+                        })
+                    };
                     let mut body = vec![0u8; header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0)];
                     let _ = io.read_exact(&mut body).await;
                     let (status, extra, text) = {
@@ -1749,12 +2023,17 @@ mod importing {
                         match method.as_str() {
                             "OPTIONS" => ("200 OK", "DAV: 1, 2, 3, calendar-access\r\n".to_string(), String::new()),
                             "GET" => match objects.get(&path) {
-                                Some((data, tag)) => ("200 OK", format!("ETag: \"{tag}\"\r\nContent-Type: text/calendar\r\n"), data.clone()),
+                                Some((data, tag)) => (
+                                    "200 OK",
+                                    format!("ETag: \"{tag}\"\r\nContent-Type: text/calendar\r\n"),
+                                    data.clone(),
+                                ),
                                 None => ("404 Not Found", String::new(), String::new()),
                             },
                             "PUT" => {
                                 let current = objects.get(&path).map(|o| format!("\"{}\"", o.1));
-                                let conflict = (header("if-none-match").is_some() && current.is_some()) || header("if-match").is_some_and(|m| Some(m) != current);
+                                let conflict = (header("if-none-match").is_some() && current.is_some())
+                                    || header("if-match").is_some_and(|m| Some(m) != current);
                                 if conflict {
                                     ("412 Precondition Failed", String::new(), String::new())
                                 } else {
@@ -1763,11 +2042,18 @@ mod importing {
                                     ("201 Created", format!("ETag: \"{tag}\"\r\n"), String::new())
                                 }
                             }
-                            "REPORT" => ("207 Multi-Status", "Content-Type: application/xml\r\n".into(), r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>"#.into()),
+                            "REPORT" => (
+                                "207 Multi-Status",
+                                "Content-Type: application/xml\r\n".into(),
+                                r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>"#.into(),
+                            ),
                             _ => ("405 Method Not Allowed", String::new(), String::new()),
                         }
                     };
-                    let answer = format!("HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                    let answer = format!(
+                        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        text.len()
+                    );
                     let _ = io.get_mut().write_all(answer.as_bytes()).await;
                 });
             }
@@ -1792,7 +2078,12 @@ mod importing {
                         let answer = if rest.starts_with("CAPABILITY") {
                             format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n").into_bytes()
                         } else if rest.starts_with("UID FETCH 5 ") {
-                            [format!("* 1 FETCH (UID 5 BODY[] {{{}}}\r\n", raw.len()).as_bytes(), &raw, format!(")\r\n{tag} OK done\r\n").as_bytes()].concat()
+                            [
+                                format!("* 1 FETCH (UID 5 BODY[] {{{}}}\r\n", raw.len()).as_bytes(),
+                                &raw,
+                                format!(")\r\n{tag} OK done\r\n").as_bytes(),
+                            ]
+                            .concat()
                         } else if rest.starts_with("LOGOUT") {
                             format!("* BYE\r\n{tag} OK bye\r\n").into_bytes()
                         } else {
@@ -1867,15 +2158,40 @@ mod importing {
     async fn a_request_is_added_then_updated_then_cancelled() {
         let (dav, objects) = fake_caldav().await;
         let (_dir, core) = core_with_calendar(dav, 1).await;
-        let r = import(&core, &invitation("REQUEST", "plan-1@example.test", 0, ""), How::Auto, "bo@example.test", false, true).await;
+        let r = import(
+            &core,
+            &invitation("REQUEST", "plan-1@example.test", 0, ""),
+            How::Auto,
+            "bo@example.test",
+            false,
+            true,
+        )
+        .await;
         assert_eq!(said(&r), ("added", String::new()));
         assert_eq!(r.uid.as_deref(), Some("plan-1@example.test"));
         let obj = stored(&objects, "plan-1@example.test").expect("put in the calendar");
         assert!(obj.contains("PARTSTAT=NEEDS-ACTION") && !obj.contains("METHOD:"), "{obj}");
-        let row: (i64, String) = core.read(|c| c.query_row("select sequence, status from calendar_imports where uid = 'plan-1@example.test'", [], |r| Ok((r.get(0)?, r.get(1)?)))).await.unwrap();
+        let row: (i64, String) = core
+            .read(|c| {
+                c.query_row(
+                    "select sequence, status from calendar_imports where uid = 'plan-1@example.test'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .await
+            .unwrap();
         assert_eq!(row, (0, "tentative".to_string()));
         // the same again: nothing to do
-        let r = import(&core, &invitation("REQUEST", "plan-1@example.test", 0, ""), How::Auto, "bo@example.test", true, true).await;
+        let r = import(
+            &core,
+            &invitation("REQUEST", "plan-1@example.test", 0, ""),
+            How::Auto,
+            "bo@example.test",
+            true,
+            true,
+        )
+        .await;
         assert_eq!(said(&r), ("skipped", "already added".into()));
         // a change, but nothing proves it came from Bo
         let moved = invitation("REQUEST", "plan-1@example.test", 1, "LOCATION:Room 4\r\n");
@@ -1888,12 +2204,33 @@ mod importing {
         assert_eq!(said(&r), ("updated", String::new()));
         assert!(stored(&objects, "plan-1@example.test").unwrap().contains("LOCATION:Room 4"));
         // an older cancellation than the stored version: not applied
-        let r = import(&core, &invitation("CANCEL", "plan-1@example.test", 0, ""), How::Auto, "bo@example.test", true, true).await;
+        let r = import(
+            &core,
+            &invitation("CANCEL", "plan-1@example.test", 0, ""),
+            How::Auto,
+            "bo@example.test",
+            true,
+            true,
+        )
+        .await;
         assert_eq!(said(&r), ("skipped", "already added".into()));
-        let r = import(&core, &invitation("CANCEL", "plan-1@example.test", 2, ""), How::Auto, "bo@example.test", true, true).await;
+        let r = import(
+            &core,
+            &invitation("CANCEL", "plan-1@example.test", 2, ""),
+            How::Auto,
+            "bo@example.test",
+            true,
+            true,
+        )
+        .await;
         assert_eq!(said(&r), ("cancelled", String::new()));
         assert!(stored(&objects, "plan-1@example.test").unwrap().contains("STATUS:CANCELLED"));
-        let status: String = core.read(|c| c.query_row("select status from calendar_imports where uid = 'plan-1@example.test'", [], |r| r.get(0))).await.unwrap();
+        let status: String = core
+            .read(|c| {
+                c.query_row("select status from calendar_imports where uid = 'plan-1@example.test'", [], |r| r.get(0))
+            })
+            .await
+            .unwrap();
         assert_eq!(status, "cancelled");
     }
 
@@ -1904,24 +2241,53 @@ mod importing {
         let (dav, objects) = fake_caldav().await;
         let (_dir, core) = core_with_calendar(dav, 1).await;
         let bo = "bo@example.test";
-        let counter = invitation("COUNTER", "c@example.test", 0, "").replace("DTSTART:20261215T090000Z", "DTSTART:20261216T090000Z");
-        assert_eq!(said(&import(&core, &counter, How::Auto, bo, true, true).await), ("skipped", "counter messages are not added".into()));
-        assert_eq!(said(&import(&core, &counter, How::Button, bo, true, true).await), ("skipped", "counter messages are not added".into()));
-        let mine = invitation("REQUEST", "m@example.test", 0, "").replace("ORGANIZER;CN=Bo Ek:mailto:bo@example.test", "ORGANIZER:mailto:ME@example.test");
-        assert_eq!(said(&import(&core, &mine, How::Button, bo, true, true).await), ("skipped", "you organized this".into()));
-        assert_eq!(said(&import(&core, &invitation("CANCEL", "never@example.test", 3, ""), How::Auto, bo, true, true).await), ("skipped", "cancelled, and it was never in your calendar".into()));
+        let counter = invitation("COUNTER", "c@example.test", 0, "")
+            .replace("DTSTART:20261215T090000Z", "DTSTART:20261216T090000Z");
+        assert_eq!(
+            said(&import(&core, &counter, How::Auto, bo, true, true).await),
+            ("skipped", "counter messages are not added".into())
+        );
+        assert_eq!(
+            said(&import(&core, &counter, How::Button, bo, true, true).await),
+            ("skipped", "counter messages are not added".into())
+        );
+        let mine = invitation("REQUEST", "m@example.test", 0, "")
+            .replace("ORGANIZER;CN=Bo Ek:mailto:bo@example.test", "ORGANIZER:mailto:ME@example.test");
+        assert_eq!(
+            said(&import(&core, &mine, How::Button, bo, true, true).await),
+            ("skipped", "you organized this".into())
+        );
+        assert_eq!(
+            said(&import(&core, &invitation("CANCEL", "never@example.test", 3, ""), How::Auto, bo, true, true).await),
+            ("skipped", "cancelled, and it was never in your calendar".into())
+        );
         let two = invitation("REQUEST", "x@example.test", 0, "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:y@example.test\r\n");
-        assert_eq!(said(&import(&core, &two, How::Button, bo, true, true).await), ("skipped", "the invitation mixes different events".into()));
-        assert_eq!(said(&import(&core, "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n", How::Button, bo, true, true).await), ("skipped", "no event".into()));
+        assert_eq!(
+            said(&import(&core, &two, How::Button, bo, true, true).await),
+            ("skipped", "the invitation mixes different events".into())
+        );
+        assert_eq!(
+            said(
+                &import(&core, "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n", How::Button, bo, true, true)
+                    .await
+            ),
+            ("skipped", "no event".into())
+        );
         // unconfirmed: waits for the button, which adds it
         let new = invitation("REQUEST", "n@example.test", 0, "");
-        assert_eq!(said(&import(&core, &new, How::Auto, bo, false, false).await), ("skipped", UNCONFIRMED_SENDER.into()));
+        assert_eq!(
+            said(&import(&core, &new, How::Auto, bo, false, false).await),
+            ("skipped", UNCONFIRMED_SENDER.into())
+        );
         assert!(stored(&objects, "n@example.test").is_none());
         assert_eq!(said(&import(&core, &new, How::Button, bo, false, false).await).0, "added");
         // deleted from the calendar: a newer version doesn't bring it back by itself, the button does
         objects.lock().unwrap().clear();
         let newer = invitation("REQUEST", "n@example.test", 1, "");
-        assert_eq!(said(&import(&core, &newer, How::Auto, bo, true, true).await), ("skipped", "you removed it from your calendar".into()));
+        assert_eq!(
+            said(&import(&core, &newer, How::Auto, bo, true, true).await),
+            ("skipped", "you removed it from your calendar".into())
+        );
         assert_eq!(said(&import(&core, &newer, How::Button, bo, false, false).await).0, "added");
         // no METHOD: an event to add as it is
         let published = invitation("PUBLISH", "p@example.test", 0, "").replace("METHOD:PUBLISH\r\n", "");
@@ -1974,7 +2340,13 @@ mod importing {
     }
 
     async fn queue(core: &Core) -> Vec<(i64, String)> {
-        core.read(|c| c.prepare("select attempts, last_error from invite_queue")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await.unwrap()
+        core.read(|c| {
+            c.prepare("select attempts, last_error from invite_queue")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .await
+        .unwrap()
     }
 
     /// A queued message with an invitation is fetched from the mail server and the invitation put in the calendar;
@@ -1989,7 +2361,14 @@ mod importing {
         core.process_invites(Some("a")).await.unwrap();
         assert_eq!(queue(&core).await, []);
         assert!(stored(&objects, "queued@example.test").is_some());
-        let m: Option<i64> = core.read(|c| c.query_row("select message_id from calendar_imports where uid = 'queued@example.test'", [], |r| r.get(0))).await.unwrap();
+        let m: Option<i64> = core
+            .read(|c| {
+                c.query_row("select message_id from calendar_imports where uid = 'queued@example.test'", [], |r| {
+                    r.get(0)
+                })
+            })
+            .await
+            .unwrap();
         assert_eq!(m, Some(10));
         // nothing left to do
         core.process_invites(None).await.unwrap();
@@ -1999,7 +2378,10 @@ mod importing {
     #[tokio::test]
     async fn queued_mail_with_a_calendar_file_is_left_for_the_button() {
         let (dav, objects) = fake_caldav().await;
-        let raw = String::from_utf8(mail_with(&invitation("REQUEST", "file@example.test", 0, ""), "REQUEST")).unwrap().replace("; method=REQUEST", "").into_bytes();
+        let raw = String::from_utf8(mail_with(&invitation("REQUEST", "file@example.test", 0, ""), "REQUEST"))
+            .unwrap()
+            .replace("; method=REQUEST", "")
+            .into_bytes();
         let imap = fake_imap(raw).await;
         let (_dir, core) = core_with_calendar(dav, imap).await;
         queue_message(&core).await;

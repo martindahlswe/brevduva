@@ -13,50 +13,50 @@ pub use brevduva_sieve as sieve;
 pub use brevduva_store as store;
 
 pub mod accounts;
+pub mod alarms;
 pub mod authserv;
-pub mod log;
-pub mod crash;
-pub mod spotlight;
-mod events;
-pub mod messages;
-pub mod reading;
-pub mod search;
+pub mod background;
 pub mod bodyindex;
-pub mod changes;
-pub mod compose;
 pub mod calendar;
-pub mod subscriptions;
-pub mod sharing;
-pub mod invites;
+pub mod cards;
+pub mod changes;
+pub mod cloud;
+pub mod compose;
+pub mod contacts;
+pub mod crash;
+pub mod encryption;
+mod events;
 pub mod filters;
 pub(crate) mod filters_nc;
 pub mod folders;
-pub mod keys;
-pub mod encryption;
-pub mod protect;
-pub mod contacts;
-pub mod cards;
-pub mod labels;
-pub mod outbox;
 pub mod followups;
+pub mod invites;
+pub mod keys;
+pub mod labels;
+pub mod log;
+pub mod messages;
 pub mod mute;
-pub mod screener;
-mod senders;
-pub mod uploads;
-pub mod threads;
-pub mod settings;
-pub mod shared_senders;
-pub mod sync;
-pub mod background;
-mod pool;
-pub mod cloud;
 pub mod notices;
-pub mod vips;
-pub mod alarms;
-pub mod tasks;
-pub mod smart;
+pub mod outbox;
+mod pool;
+pub mod protect;
+pub mod reading;
+pub mod screener;
+pub mod search;
 #[cfg(feature = "bench")]
 pub mod seed;
+mod senders;
+pub mod settings;
+pub mod shared_senders;
+pub mod sharing;
+pub mod smart;
+pub mod spotlight;
+pub mod subscriptions;
+pub mod sync;
+pub mod tasks;
+pub mod threads;
+pub mod uploads;
+pub mod vips;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -172,13 +172,38 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default(), spotlight_indexer: Arc::default(), smart: Arc::default(), alerts_shown: Arc::default(), pool: Arc::default() })
+        Ok(Core {
+            store,
+            secrets: Secrets::new(&key),
+            events,
+            lookups: Arc::default(),
+            syncs: Arc::default(),
+            heavy: Arc::default(),
+            watchers: Arc::default(),
+            searches: Arc::default(),
+            index: Arc::default(),
+            uploads: Arc::default(),
+            outbox: Arc::default(),
+            changes: Arc::default(),
+            contact_syncs: Arc::default(),
+            cal_syncs: Arc::default(),
+            locks: Arc::default(),
+            cloud: Arc::default(),
+            background: Arc::default(),
+            spotlight_wake: Arc::default(),
+            spotlight_indexer: Arc::default(),
+            smart: Arc::default(),
+            alerts_shown: Arc::default(),
+            pool: Arc::default(),
+        })
     }
 
     /// The database answers.
     pub async fn health(&self) -> Result<Health, Error> {
         let store = self.store.clone();
-        blocking(move || store.with(|c| c.query_row("select 1", [], |r| r.get::<_, i64>(0)))).await?.map_err(store::StoreError::from)?;
+        blocking(move || store.with(|c| c.query_row("select 1", [], |r| r.get::<_, i64>(0))))
+            .await?
+            .map_err(store::StoreError::from)?;
         Ok(Health { version: VERSION })
     }
 
@@ -251,11 +276,11 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 #[cfg(test)]
 mod fake_dav;
 #[cfg(test)]
+mod live_shared;
+#[cfg(test)]
 mod live_sync;
 #[cfg(test)]
 pub(crate) mod testkit;
-#[cfg(test)]
-mod live_shared;
 
 #[cfg(test)]
 mod tests {
@@ -275,7 +300,11 @@ mod tests {
             got.push(e);
         }
         let alert = |a: &str, t: &str| Event::Alert { account_id: a.into(), text: t.into() };
-        let all = [alert("1", "Maintenance tonight"), alert("1", "Your mailbox is almost full"), alert("2", "Maintenance tonight")];
+        let all = [
+            alert("1", "Maintenance tonight"),
+            alert("1", "Your mailbox is almost full"),
+            alert("2", "Maintenance tonight"),
+        ];
         assert_eq!(got, all);
         // a window that opens later still gets them
         assert_eq!(core.server_alerts(), all);

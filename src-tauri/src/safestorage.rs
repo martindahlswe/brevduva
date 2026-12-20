@@ -17,11 +17,11 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce, Tag};
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 
 /// Which system's format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +86,13 @@ pub fn decrypt_gcm(blob: &[u8], key: &[u8]) -> Result<String, String> {
 
 /// The text in `file` (secret-key.enc), for an Electron app called one of `names` (tried in turn), with `profile` the
 /// folder Electron kept its profile in (the data folder: "Local State" on Windows). (text, how it was read).
-pub fn read(file: &Path, names: &[&str], platform: Platform, profile: &Path, sys: &Sys) -> Result<(String, String), String> {
+pub fn read(
+    file: &Path,
+    names: &[&str],
+    platform: Platform,
+    profile: &Path,
+    sys: &Sys,
+) -> Result<(String, String), String> {
     let blob = std::fs::read(file).map_err(|e| format!("could not read {}: {e}", file.display()))?;
     let kind = String::from_utf8_lossy(blob.get(..3).unwrap_or(&blob)).into_owned();
     let mut tried: Vec<String> = Vec::new();
@@ -100,7 +106,8 @@ pub fn read(file: &Path, names: &[&str], platform: Platform, profile: &Path, sys
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .ok_or_else(|| format!("could not read {}", state_file.display()))?;
-            let wrapped = STANDARD.decode(state["os_crypt"]["encrypted_key"].as_str().unwrap_or_default()).unwrap_or_default();
+            let wrapped =
+                STANDARD.decode(state["os_crypt"]["encrypted_key"].as_str().unwrap_or_default()).unwrap_or_default();
             if wrapped.get(..5) != Some(b"DPAPI".as_slice()) {
                 return Err(format!("the key in {} is not one Electron wrote", state_file.display()));
             }
@@ -138,7 +145,11 @@ pub fn read(file: &Path, names: &[&str], platform: Platform, profile: &Path, sys
                     }
                 }
             }
-            let why = if tried.is_empty() { "no password for it found in the Secret Service or KWallet".to_string() } else { tried.join("; ") };
+            let why = if tried.is_empty() {
+                "no password for it found in the Secret Service or KWallet".to_string()
+            } else {
+                tried.join("; ")
+            };
             Err(format!("could not read {} with the system keyring ({why})", file.display()))
         }
     }
@@ -153,7 +164,11 @@ pub fn read_data_key(data: &Path) -> Result<(String, String), String> {
 /// development build's "Electron".
 fn electron_names(data: &Path) -> &'static [&'static str] {
     let dev = data.file_name().is_some_and(|n| n.to_string_lossy().ends_with("(development)"));
-    if dev { &["Electron", "Brevduva"] } else { &["Brevduva", "Electron"] }
+    if dev {
+        &["Electron", "Brevduva"]
+    } else {
+        &["Brevduva", "Electron"]
+    }
 }
 
 fn run(cmd: &str, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
@@ -199,8 +214,13 @@ pub fn system() -> Sys {
             // application after the app) and KWallet
             for app in [name.to_string(), name.to_lowercase()] {
                 for schema in ["chrome_libsecret_os_crypt_password_v2", "chrome_libsecret_os_crypt_password_v1"] {
-                    if let Some(out) = run("secret-tool", &["lookup", "xdg:schema", schema, "application", &app], &[]).filter(|o| !o.is_empty()) {
-                        found.push((format!("the Secret Service ({schema}, application {app})"), out.trim_end_matches('\n').to_string()));
+                    if let Some(out) = run("secret-tool", &["lookup", "xdg:schema", schema, "application", &app], &[])
+                        .filter(|o| !o.is_empty())
+                    {
+                        found.push((
+                            format!("the Secret Service ({schema}, application {app})"),
+                            out.trim_end_matches('\n').to_string(),
+                        ));
                     }
                 }
             }
@@ -208,7 +228,10 @@ pub fn system() -> Sys {
                 let (entry, folder) = (format!("{name} Safe Storage"), format!("{name} Keys"));
                 if let Some(out) = run(tool, &["-r", &entry, "-f", &folder, "kdewallet"], &[]) {
                     if kwallet_found(&out) {
-                        found.push((format!("KWallet (\"{name} Safe Storage\")"), out.trim_end_matches('\n').to_string()));
+                        found.push((
+                            format!("KWallet (\"{name} Safe Storage\")"),
+                            out.trim_end_matches('\n').to_string(),
+                        ));
                         break;
                     }
                 }
@@ -237,12 +260,18 @@ mod tests {
         let mut key = [0u8; 16];
         pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), b"saltysalt", iterations, &mut key);
         let mut out = prefix.as_bytes().to_vec();
-        out.extend(cbc::Encryptor::<aes::Aes128>::new(&key.into(), &IV.into()).encrypt_padded_vec::<Pkcs7>(KEY.as_bytes()));
+        out.extend(
+            cbc::Encryptor::<aes::Aes128>::new(&key.into(), &IV.into()).encrypt_padded_vec::<Pkcs7>(KEY.as_bytes()),
+        );
         out
     }
 
     fn none() -> Sys {
-        Sys { keychain_password: Box::new(|_| None), keyring_passwords: Box::new(|_| Vec::new()), dpapi_unprotect: Box::new(|_| Err("no".into())) }
+        Sys {
+            keychain_password: Box::new(|_| None),
+            keyring_passwords: Box::new(|_| Vec::new()),
+            dpapi_unprotect: Box::new(|_| Err("no".into())),
+        }
     }
 
     #[test]
@@ -265,11 +294,19 @@ mod tests {
         let v11 = d.path().join("l11.enc");
         std::fs::write(&v11, cbc("v11", "s3cret", 1)).unwrap();
         let sys = Sys {
-            keyring_passwords: Box::new(|n| if n == "Brevduva" { vec![("the Secret Service".into(), "wrong".into()), ("KWallet".into(), "s3cret".into())] } else { Vec::new() }),
+            keyring_passwords: Box::new(|n| {
+                if n == "Brevduva" {
+                    vec![("the Secret Service".into(), "wrong".into()), ("KWallet".into(), "s3cret".into())]
+                } else {
+                    Vec::new()
+                }
+            }),
             ..none()
         };
         assert_eq!(read(&v11, &["Brevduva"], Platform::Linux, d.path(), &sys).unwrap().0, KEY);
-        assert!(read(&v11, &["Brevduva"], Platform::Linux, d.path(), &none()).unwrap_err().contains("no password for it found"));
+        assert!(read(&v11, &["Brevduva"], Platform::Linux, d.path(), &none())
+            .unwrap_err()
+            .contains("no password for it found"));
         let v10 = d.path().join("l10.enc");
         std::fs::write(&v10, cbc("v10", "peanuts", 1)).unwrap();
         assert_eq!(read(&v10, &["Brevduva"], Platform::Linux, d.path(), &none()).unwrap().0, KEY);
@@ -280,7 +317,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (key, nonce) = ([9u8; 32], [3u8; 12]);
         let mut body = KEY.as_bytes().to_vec();
-        let tag = Aes256Gcm::new_from_slice(&key).unwrap().encrypt_inout_detached(&Nonce::from(nonce), b"", body.as_mut_slice().into()).unwrap();
+        let tag = Aes256Gcm::new_from_slice(&key)
+            .unwrap()
+            .encrypt_inout_detached(&Nonce::from(nonce), b"", body.as_mut_slice().into())
+            .unwrap();
         let mut blob = b"v10".to_vec();
         blob.extend(nonce);
         blob.extend(&body);
@@ -290,7 +330,11 @@ mod tests {
         let wrapped = b"not really dpapi".to_vec();
         let mut state = b"DPAPI".to_vec();
         state.extend(&wrapped);
-        std::fs::write(d.path().join("Local State"), serde_json::json!({ "os_crypt": { "encrypted_key": STANDARD.encode(&state) } }).to_string()).unwrap();
+        std::fs::write(
+            d.path().join("Local State"),
+            serde_json::json!({ "os_crypt": { "encrypted_key": STANDARD.encode(&state) } }).to_string(),
+        )
+        .unwrap();
         let sys = Sys {
             dpapi_unprotect: Box::new(move |b| {
                 assert_eq!(b, wrapped.as_slice());
@@ -332,11 +376,13 @@ mod tests {
     #[test]
     fn files_electron_did_not_write() {
         let d = tempfile::tempdir().unwrap();
-        let missing = read(&d.path().join("secret-key.enc"), &["Brevduva"], Platform::Mac, d.path(), &none()).unwrap_err();
+        let missing =
+            read(&d.path().join("secret-key.enc"), &["Brevduva"], Platform::Mac, d.path(), &none()).unwrap_err();
         assert!(missing.starts_with("could not read"), "{missing}");
         let f = d.path().join("odd.enc");
         std::fs::write(&f, b"v99 something").unwrap();
-        for (platform, system) in [(Platform::Mac, "macOS"), (Platform::Windows, "Windows"), (Platform::Linux, "Linux")] {
+        for (platform, system) in [(Platform::Mac, "macOS"), (Platform::Windows, "Windows"), (Platform::Linux, "Linux")]
+        {
             let e = read(&f, &["Brevduva"], platform, d.path(), &none()).unwrap_err();
             assert!(e.contains(&format!("not in the format Electron writes on {system}")), "{e}");
         }
@@ -344,7 +390,9 @@ mod tests {
         std::fs::write(&f, b"v10 something").unwrap();
         assert!(read(&f, &["Brevduva"], Platform::Windows, d.path(), &none()).unwrap_err().contains("could not read"));
         std::fs::write(d.path().join("Local State"), r#"{"os_crypt":{"encrypted_key":"bm90IGRwYXBp"}}"#).unwrap();
-        assert!(read(&f, &["Brevduva"], Platform::Windows, d.path(), &none()).unwrap_err().contains("is not one Electron wrote"));
+        assert!(read(&f, &["Brevduva"], Platform::Windows, d.path(), &none())
+            .unwrap_err()
+            .contains("is not one Electron wrote"));
         // too short to hold a nonce and a tag
         assert!(decrypt_gcm(b"v10short", &[0u8; 32]).is_err());
         assert!(decrypt_gcm(&[0u8; 40], &[0u8; 5]).is_err());
@@ -359,7 +407,17 @@ mod tests {
         let name = format!("BrevduvaKeyCheck-{}", std::process::id());
         let (service, account) = (format!("{name} Safe Storage"), format!("{name} Key"));
         let add = |args: &[&str]| Command::new("/usr/bin/security").args(args).status().unwrap().success();
-        assert!(add(&["add-generic-password", "-s", &service, "-a", &account, "-w", "throwaway-pw", "-T", "/usr/bin/security"]));
+        assert!(add(&[
+            "add-generic-password",
+            "-s",
+            &service,
+            "-a",
+            &account,
+            "-w",
+            "throwaway-pw",
+            "-T",
+            "/usr/bin/security"
+        ]));
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("secret-key.enc"), cbc("v10", "throwaway-pw", 1003)).unwrap();
         let sys = Sys { keychain_password: Box::new(|n| keychain_password(n, None)), ..none() };
@@ -395,7 +453,9 @@ mod tests {
             let name = exp["name"].as_str().unwrap_or("Brevduva").to_string();
             let sys = Sys {
                 keychain_password: Box::new(move |_| mac.clone()),
-                keyring_passwords: Box::new(move |_| linux.clone().map(|p| vec![("the fixture's keyring".to_string(), p)]).unwrap_or_default()),
+                keyring_passwords: Box::new(move |_| {
+                    linux.clone().map(|p| vec![("the fixture's keyring".to_string(), p)]).unwrap_or_default()
+                }),
                 ..none()
             };
             let (text, how) = read(&d.join("secret-key.enc"), &[name.as_str()], platform, &d, &sys).unwrap();

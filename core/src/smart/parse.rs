@@ -132,7 +132,10 @@ fn strings(v: Option<&Value>, max_items: usize, max_len: usize) -> Vec<String> {
     let mut add = |s: &str| {
         let t = tidy(s, max_len);
         let none = ["none", "n/a", "inga", "ingen", "inget", "-", ""];
-        if !none.contains(&t.to_lowercase().trim_end_matches('.')) && !out.iter().any(|o| o.eq_ignore_ascii_case(&t)) && out.len() < max_items {
+        if !none.contains(&t.to_lowercase().trim_end_matches('.'))
+            && !out.iter().any(|o| o.eq_ignore_ascii_case(&t))
+            && out.len() < max_items
+        {
             out.push(t);
         }
     };
@@ -260,7 +263,11 @@ pub fn actions(text: &str) -> Option<Vec<Action>> {
         return Some(out);
     }
     // lines of a list
-    for line in t.lines().map(str::trim).filter(|l| l.starts_with(['-', '*', '•']) || l.chars().next().is_some_and(|c| c.is_ascii_digit())) {
+    for line in t
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(['-', '*', '•']) || l.chars().next().is_some_and(|c| c.is_ascii_digit()))
+    {
         add(line, None);
     }
     (!out.is_empty()).then_some(out)
@@ -298,7 +305,8 @@ pub fn written(text: &str) -> Option<String> {
         let mut lines: Vec<&str> = t.lines().collect();
         let intro = |l: &str| {
             let l = l.trim().to_lowercase();
-            (l.starts_with("here is") || l.starts_with("here's") || l.starts_with("här är") || l.starts_with("sure")) && l.ends_with(':')
+            (l.starts_with("here is") || l.starts_with("here's") || l.starts_with("här är") || l.starts_with("sure"))
+                && l.ends_with(':')
         };
         if lines.first().is_some_and(|l| intro(l)) {
             lines.remove(0);
@@ -308,7 +316,8 @@ pub fn written(text: &str) -> Option<String> {
     let mut out = String::new();
     let mut blank = 0;
     for line in s.replace("\r\n", "\n").lines() {
-        let line: String = line.chars().filter(|c| !c.is_control() || *c == '\t').collect::<String>().trim_end().to_string();
+        let line: String =
+            line.chars().filter(|c| !c.is_control() || *c == '\t').collect::<String>().trim_end().to_string();
         if line.trim().is_empty() {
             blank += 1;
             if blank > 1 {
@@ -331,9 +340,15 @@ mod tests {
 
     #[test]
     fn reads_what_was_written() {
-        assert_eq!(written(r#"{"text": "Hi Anna,\n\nThursday works.\n\n\n\nSee you"}"#).as_deref(), Some("Hi Anna,\n\nThursday works.\n\nSee you"));
+        assert_eq!(
+            written(r#"{"text": "Hi Anna,\n\nThursday works.\n\n\n\nSee you"}"#).as_deref(),
+            Some("Hi Anna,\n\nThursday works.\n\nSee you")
+        );
         assert_eq!(written("```json\n{\"text\": \"Hej\\u00e5\"}\n```").as_deref(), Some("Hejå"));
-        assert_eq!(written(r#"{"text": "Hi Anna, I think we could meet on Thurs"#).as_deref(), Some("Hi Anna, I think we could meet on Thurs"));
+        assert_eq!(
+            written(r#"{"text": "Hi Anna, I think we could meet on Thurs"#).as_deref(),
+            Some("Hi Anna, I think we could meet on Thurs")
+        );
         assert_eq!(written("Here is the shorter text:\nSee you Thursday.").as_deref(), Some("See you Thursday."));
         assert_eq!(written("{\"text\": \"\"}"), None);
         assert_eq!(written("  "), None);
@@ -413,15 +428,24 @@ mod tests {
     #[test]
     fn reads_actions_from_junk() {
         let cut = r#"Here: {"actions": [{"task": "Reply to Lisa about the venue", "due": "2026-12-20"}, {"task": "Order the ca"#;
-        assert_eq!(actions(cut).unwrap(), vec![Action { task: "Reply to Lisa about the venue".into(), due: Some("2026-12-20".into()) }]);
+        assert_eq!(
+            actions(cut).unwrap(),
+            vec![Action { task: "Reply to Lisa about the venue".into(), due: Some("2026-12-20".into()) }]
+        );
         let lines = "You need to:\n- Sign the contract\n2. Pay the invoice\nThat's all.";
-        assert_eq!(actions(lines).unwrap().iter().map(|a| a.task.as_str()).collect::<Vec<_>>(), vec!["Sign the contract", "Pay the invoice"]);
+        assert_eq!(
+            actions(lines).unwrap().iter().map(|a| a.task.as_str()).collect::<Vec<_>>(),
+            vec!["Sign the contract", "Pay the invoice"]
+        );
         assert!(actions("Nothing to do here.").is_none());
     }
 
     #[test]
     fn reads_a_query() {
-        assert_eq!(query(r#"{"query": "from:johan has:attachment pdf before:2026-12-24"}"#).unwrap(), "from:johan has:attachment pdf before:2026-12-24");
+        assert_eq!(
+            query(r#"{"query": "from:johan has:attachment pdf before:2026-12-24"}"#).unwrap(),
+            "from:johan has:attachment pdf before:2026-12-24"
+        );
         assert_eq!(query("```json\n{\"query\": \"  is:unread   budget \"}\n```").unwrap(), "is:unread budget");
         assert_eq!(query(r#"{"query": "from:anna to"#).unwrap(), "from:anna to");
         assert_eq!(query("from:anna budget").unwrap(), "from:anna budget");

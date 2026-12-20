@@ -207,13 +207,16 @@ impl<'a> Node<'a> {
     pub fn text(&self) -> String {
         match self.tag {
             BMP_STRING => {
-                let units: Vec<u16> = self.body.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+                let units: Vec<u16> =
+                    self.body.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
                 String::from_utf16_lossy(&units)
             }
             UNIVERSAL_STRING => self
                 .body
                 .chunks(4)
-                .filter_map(|c| (c.len() == 4).then(|| char::from_u32(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).flatten())
+                .filter_map(|c| {
+                    (c.len() == 4).then(|| char::from_u32(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))).flatten()
+                })
                 .collect(),
             // T61 and similar: Latin-1 as OpenSSL shows them
             T61_STRING => self.body.iter().map(|b| char::from(*b)).collect(),
@@ -229,7 +232,13 @@ pub fn oid_string(b: &[u8]) -> Result<String> {
         v = v.checked_mul(128).ok_or(DerError("OID too long"))? | u64::from(x & 0x7f);
         if x & 0x80 == 0 {
             if parts.is_empty() {
-                let first = if v < 40 { 0 } else if v < 80 { 1 } else { 2 };
+                let first = if v < 40 {
+                    0
+                } else if v < 80 {
+                    1
+                } else {
+                    2
+                };
                 parts.push(first);
                 parts.push(v - first * 40);
             } else {
@@ -473,7 +482,13 @@ mod tests {
         // odd lengths for two- and four-byte strings keep what can be read
         let bmp = Node { class: UNIVERSAL, constructed: false, tag: BMP_STRING, raw: &[], body: &[0, 0x41, 0] };
         assert_eq!(bmp.text(), "A\0");
-        let univ = Node { class: UNIVERSAL, constructed: false, tag: UNIVERSAL_STRING, raw: &[], body: &[0, 0, 0, 0x41, 0, 0xd8, 0, 0, 1] };
+        let univ = Node {
+            class: UNIVERSAL,
+            constructed: false,
+            tag: UNIVERSAL_STRING,
+            raw: &[],
+            body: &[0, 0, 0, 0x41, 0, 0xd8, 0, 0, 1],
+        };
         assert_eq!(univ.text(), "A", "a surrogate and a cut-off character are left out");
         let t61 = Node { class: UNIVERSAL, constructed: false, tag: T61_STRING, raw: &[], body: &[0xe9] };
         assert_eq!(t61.text(), "\u{e9}");

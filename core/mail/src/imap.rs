@@ -2,10 +2,10 @@
 //! capabilities. Sync builds on [`Session`] in step 3.
 
 use imap_next::client::{Client, Event, Options};
-use imap_next::{Interrupt, State};
 use imap_next::imap_types::command::{Command, CommandBody};
 use imap_next::imap_types::core::Tag;
 use imap_next::imap_types::response::{Code, Data, Greeting, GreetingKind, Status, StatusBody, StatusKind};
+use imap_next::{Interrupt, State};
 use tokio::net::TcpStream;
 
 use crate::wire::{Conn, Wire};
@@ -122,8 +122,7 @@ const MAX_RESPONSE_BYTES: u32 = 256 * 1024 * 1024;
 const MAX_COMMAND_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Said when the server advertises LOGINDISABLED: it takes no password on an unencrypted connection.
-pub(crate) const LOGIN_DISABLED: &str =
-    "The mail server doesn't accept a password on an unencrypted connection. Choose TLS or STARTTLS for it under Security.";
+pub(crate) const LOGIN_DISABLED: &str = "The mail server doesn't accept a password on an unencrypted connection. Choose TLS or STARTTLS for it under Security.";
 
 /// Said when the server takes a password only in a way Brevduva doesn't offer (it disabled LOGIN and lists no
 /// AUTH=PLAIN, even on an encrypted connection).
@@ -279,7 +278,8 @@ impl Session {
             .await
             .map_err(|e| ImapError::Connect(crate::connect_error(WHAT, &server.host, server.port, &e)))?;
         // without encryption a password only goes to this computer or the local network: the address connected to
-        let plain_ok = server.security != Security::None || tcp.peer_addr().is_ok_and(|a| crate::password_may_go_plain(a.ip()));
+        let plain_ok =
+            server.security != Security::None || tcp.peer_addr().is_ok_and(|a| crate::password_may_go_plain(a.ip()));
         let mut s = match server.security {
             Security::Tls => Session::new(Conn::Tls(Box::new(upgrade(tcp, &server.host).await?)), false),
             Security::Starttls | Security::None => Session::new(Conn::Plain(tcp), false),
@@ -288,7 +288,10 @@ impl Session {
         s.take_capabilities_from(greeting.code.as_ref());
         if server.security == Security::Starttls {
             s.run(CommandBody::StartTLS).await?;
-            let tcp = s.stream.into_tcp().ok_or_else(|| ImapError::Connect(format!("The secure connection to the {WHAT} failed (STARTTLS).")))?;
+            let tcp = s
+                .stream
+                .into_tcp()
+                .ok_or_else(|| ImapError::Connect(format!("The secure connection to the {WHAT} failed (STARTTLS).")))?;
             // after STARTTLS there's no second greeting; what was learnt before the upgrade can't be trusted
             s = Session::new(Conn::Tls(Box::new(upgrade(tcp, &server.host).await?)), true);
         }
@@ -348,7 +351,12 @@ impl Session {
     }
 
     /// Signs in the way chosen: the final answer, OK or the refusal.
-    async fn sign_in(&mut self, how: SignIn, user: &str, password: &str) -> Result<Result<StatusBody<'static>, StatusBody<'static>>, ImapError> {
+    async fn sign_in(
+        &mut self,
+        how: SignIn,
+        user: &str,
+        password: &str,
+    ) -> Result<Result<StatusBody<'static>, StatusBody<'static>>, ImapError> {
         if how == SignIn::Plain {
             match self.authenticate_plain(user, password).await? {
                 // a server that lists AUTH=PLAIN but can't parse the command: the classic LOGIN is tried once
@@ -364,7 +372,11 @@ impl Session {
 
     /// AUTHENTICATE PLAIN (RFC 4616): the user name and password as UTF-8, in the command itself where the server
     /// takes that (SASL-IR, RFC 4959), else after its go-ahead.
-    async fn authenticate_plain(&mut self, user: &str, password: &str) -> Result<Result<StatusBody<'static>, StatusBody<'static>>, ImapError> {
+    async fn authenticate_plain(
+        &mut self,
+        user: &str,
+        password: &str,
+    ) -> Result<Result<StatusBody<'static>, StatusBody<'static>>, ImapError> {
         use imap_next::imap_types::auth::{AuthMechanism, AuthenticateData};
         let message = plain_message(user, password);
         let at_once = self.has("SASL-IR");
@@ -382,7 +394,8 @@ impl Session {
             match event {
                 Event::AuthenticateContinuationRequestReceived { .. } => {
                     // the credentials once; a second go-ahead means the server wants something PLAIN doesn't have
-                    let data = if sent { AuthenticateData::Cancel } else { AuthenticateData::r#continue(message.clone()) };
+                    let data =
+                        if sent { AuthenticateData::Cancel } else { AuthenticateData::r#continue(message.clone()) };
                     sent = true;
                     let _ = self.client.set_authenticate_data(data);
                 }
@@ -403,7 +416,10 @@ impl Session {
                     self.note_alert(Some(&c), text.inner());
                 }
                 Event::StatusReceived { status: Status::Bye(b) } => {
-                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    return Err(ImapError::Lost(format!(
+                        "The {WHAT} closed the connection: {}",
+                        clean(b.text.inner())
+                    )));
                 }
                 _ => {}
             }
@@ -420,7 +436,8 @@ impl Session {
         let pair = |k: &str, v: &str| -> Option<(IString<'static>, NString<'static>)> {
             Some((IString::try_from(k.to_string()).ok()?, NString(Some(IString::try_from(v.to_string()).ok()?))))
         };
-        let parameters = [pair("name", "Brevduva"), pair("version", &app_version())].into_iter().collect::<Option<Vec<_>>>();
+        let parameters =
+            [pair("name", "Brevduva"), pair("version", &app_version())].into_iter().collect::<Option<Vec<_>>>();
         match self.run_status(CommandBody::Id { parameters }).await {
             Ok(_) | Err(ImapError::Refused(_)) => Ok(()),
             Err(e) => Err(e),
@@ -512,8 +529,8 @@ impl Session {
     /// know, a server's quirk) costs only itself (RFC 9051 §7: a client ignores what it doesn't understand). Too many
     /// in a row end the connection.
     async fn next_event(&mut self) -> Result<Option<Event>, ImapError> {
-        use imap_next::client::Error as E;
         use crate::wire::Error;
+        use imap_next::client::Error as E;
         match self.stream.next(&mut self.client).await {
             Ok(e) => {
                 self.unreadable = 0;
@@ -522,13 +539,18 @@ impl Session {
             Err(Error::State(E::MalformedMessage { discarded_bytes } | E::ExpectedCrlfGotLf { discarded_bytes })) => {
                 self.unreadable += 1;
                 if self.unreadable > MAX_UNREADABLE {
-                    return Err(ImapError::Lost(format!("The {WHAT} sent answers that couldn't be read; the connection was dropped.")));
+                    return Err(ImapError::Lost(format!(
+                        "The {WHAT} sent answers that couldn't be read; the connection was dropped."
+                    )));
                 }
                 let bytes = discarded_bytes.declassify();
                 // only the first line, and only its start: enough for the tag and outcome of a final answer
                 let end = bytes.iter().position(|b| *b == b'\r' || *b == b'\n').unwrap_or(bytes.len()).min(300);
                 self.skipped = bytes[..end].to_vec();
-                eprintln!("brevduva: skipped an answer from the mail server that couldn't be read ({} bytes)", bytes.len());
+                eprintln!(
+                    "brevduva: skipped an answer from the mail server that couldn't be read ({} bytes)",
+                    bytes.len()
+                );
                 Ok(None)
             }
             Err(e) => Err(lost(e)),
@@ -564,7 +586,11 @@ impl Session {
 
     fn note_alert(&mut self, code: Option<&Code<'_>>, text: &str) {
         let text = clean(text);
-        if matches!(code, Some(Code::Alert)) && !text.is_empty() && !self.alerts.contains(&text) && self.alerts.len() < 10 {
+        if matches!(code, Some(Code::Alert))
+            && !text.is_empty()
+            && !self.alerts.contains(&text)
+            && self.alerts.len() < 10
+        {
             self.alerts.push(text);
         }
     }
@@ -610,7 +636,10 @@ impl Session {
     }
 
     /// Sends one command and waits for its answer: the untagged data that came with it and the final OK.
-    pub async fn run(&mut self, body: CommandBody<'static>) -> Result<(Vec<Data<'static>>, StatusBody<'static>), ImapError> {
+    pub async fn run(
+        &mut self,
+        body: CommandBody<'static>,
+    ) -> Result<(Vec<Data<'static>>, StatusBody<'static>), ImapError> {
         match self.run_status(body).await? {
             Ok(done) => Ok(done),
             Err(no) => Err(refused(&no, "do this")),
@@ -622,12 +651,19 @@ impl Session {
     pub async fn run_coded(&mut self, body: CommandBody<'static>) -> Result<Vec<Data<'static>>, Coded> {
         match self.run_status(body).await {
             Ok(Ok((data, _))) => Ok(data),
-            Ok(Err(no)) => Err(Coded { code: no.code.as_ref().map(code_name).unwrap_or_default(), text: clean(no.text.inner()), error: refused(&no, "do this") }),
+            Ok(Err(no)) => Err(Coded {
+                code: no.code.as_ref().map(code_name).unwrap_or_default(),
+                text: clean(no.text.inner()),
+                error: refused(&no, "do this"),
+            }),
             Err(e) => Err(Coded { code: String::new(), text: String::new(), error: e }),
         }
     }
 
-    async fn run_status(&mut self, body: CommandBody<'static>) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
+    async fn run_status(
+        &mut self,
+        body: CommandBody<'static>,
+    ) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
         let opens = matches!(body, CommandBody::Select { .. } | CommandBody::Examine { .. });
         let leaves = matches!(body, CommandBody::Unselect | CommandBody::Close);
         self.in_flight = true;
@@ -644,7 +680,10 @@ impl Session {
         r
     }
 
-    async fn run_status_now(&mut self, body: CommandBody<'static>) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
+    async fn run_status_now(
+        &mut self,
+        body: CommandBody<'static>,
+    ) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
         let tag = self.tag();
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
         self.sent_whole = false;
@@ -697,7 +736,10 @@ impl Session {
                     });
                 }
                 Event::StatusReceived { status: Status::Bye(b) } => {
-                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    return Err(ImapError::Lost(format!(
+                        "The {WHAT} closed the connection: {}",
+                        clean(b.text.inner())
+                    )));
                 }
                 Event::CommandRejected { handle: h, status, .. } if h == handle => {
                     let body = match status {
@@ -769,7 +811,10 @@ impl Session {
                     return Err(refused(&body, "wait for new mail"));
                 }
                 Event::StatusReceived { status: Status::Bye(b) } => {
-                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    return Err(ImapError::Lost(format!(
+                        "The {WHAT} closed the connection: {}",
+                        clean(b.text.inner())
+                    )));
                 }
                 _ => {}
             }
@@ -813,7 +858,10 @@ impl Session {
                 Event::DataReceived { .. } if end == IdleEnd::Quiet => end = IdleEnd::Changed,
                 Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => return Ok(end),
                 Event::StatusReceived { status: Status::Bye(b) } => {
-                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    return Err(ImapError::Lost(format!(
+                        "The {WHAT} closed the connection: {}",
+                        clean(b.text.inner())
+                    )));
                 }
                 _ => {}
             }
@@ -892,7 +940,10 @@ impl Session {
                     }
                 }
                 Event::StatusReceived { status: Status::Bye(b) } => {
-                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    return Err(ImapError::Lost(format!(
+                        "The {WHAT} closed the connection: {}",
+                        clean(b.text.inner())
+                    )));
                 }
                 _ => {}
             }
@@ -902,7 +953,9 @@ impl Session {
 }
 
 fn too_many() -> ImapError {
-    ImapError::Lost(format!("The {WHAT} sent more than {MAX_UNTAGGED} answers to one command; the connection was dropped."))
+    ImapError::Lost(format!(
+        "The {WHAT} sent more than {MAX_UNTAGGED} answers to one command; the connection was dropped."
+    ))
 }
 
 fn too_much() -> ImapError {
@@ -960,7 +1013,9 @@ pub(crate) fn login_refused(code: &str, text: &str) -> ImapError {
     let failed = || ImapError::Refused(plain("AUTHENTICATIONFAILED").unwrap_or_default().into());
     let words = clean(text);
     match code {
-        "ALERT" if !words.is_empty() => ImapError::Refused(format!("The mail server did not accept the sign-in. It said: {words}")),
+        "ALERT" if !words.is_empty() => {
+            ImapError::Refused(format!("The mail server did not accept the sign-in. It said: {words}"))
+        }
         "" | "ALERT" | "AUTHENTICATIONFAILED" => failed(),
         c if plain(c).is_some() => describe(c, text, "sign in"),
         _ => failed(),
@@ -978,12 +1033,18 @@ fn plain(code: &str) -> Option<&'static str> {
         "LIMIT" => "The mail server refused because a limit was reached (too many messages or folders at once).",
         "INUSE" => "The mail server says this folder is in use by something else right now. Try again in a moment.",
         "UNAVAILABLE" => "The mail server cannot reach this mailbox right now. Try again later.",
-        "SERVERBUG" => "The mail server had an internal error with this folder. Its administrator can find the details in the mail server's log.",
+        "SERVERBUG" => {
+            "The mail server had an internal error with this folder. Its administrator can find the details in the mail server's log."
+        }
         "CORRUPTION" => "The mail server found this folder damaged. Its administrator can repair it.",
-        "AUTHENTICATIONFAILED" => "The mail server did not accept the sign-in. Check the password (or app password) in the account settings.",
+        "AUTHENTICATIONFAILED" => {
+            "The mail server did not accept the sign-in. Check the password (or app password) in the account settings."
+        }
         "AUTHORIZATIONFAILED" => "The mail server accepted the sign-in but does not let this account in.",
         "EXPIRED" => "The password for this account has expired on the mail server.",
-        "PRIVACYREQUIRED" => "The mail server requires an encrypted connection. Change the security setting of this account.",
+        "PRIVACYREQUIRED" => {
+            "The mail server requires an encrypted connection. Change the security setting of this account."
+        }
         "CONTACTADMIN" => "The mail server asks you to contact its administrator.",
         "CANNOT" => "The mail server cannot do this.",
         "EXPUNGEISSUED" => "Some of these messages were deleted on the mail server meanwhile.",
@@ -996,7 +1057,9 @@ fn code_name(code: &Code<'_>) -> String {
         Code::Alert => "ALERT".into(),
         Code::OverQuota => "OVERQUOTA".into(),
         Code::TryCreate => "TRYCREATE".into(),
-        Code::Other(o) => String::from_utf8_lossy(o.inner()).split_whitespace().next().unwrap_or("").to_ascii_uppercase(),
+        Code::Other(o) => {
+            String::from_utf8_lossy(o.inner()).split_whitespace().next().unwrap_or("").to_ascii_uppercase()
+        }
         _ => String::new(),
     }
 }
@@ -1031,7 +1094,8 @@ pub(crate) fn describe(code: &str, text: &str, what: &str) -> ImapError {
             || code == "AUTHENTICATIONFAILED";
         return ImapError::Refused(if generic { p.into() } else { format!("{p} (The mail server said: {text})") });
     }
-    if !text.is_empty() && !text.eq_ignore_ascii_case("command failed") && !text.eq_ignore_ascii_case("command failed.") {
+    if !text.is_empty() && !text.eq_ignore_ascii_case("command failed") && !text.eq_ignore_ascii_case("command failed.")
+    {
         return ImapError::Refused(format!("The {WHAT} refused to {what}: {text}"));
     }
     ImapError::Refused(format!("The {WHAT} refused to {what}."))
@@ -1053,7 +1117,10 @@ mod tests {
     #[test]
     fn words_for_refusals() {
         assert_eq!(clean("[2026-11-27 21:45:47] Mailbox is busy (0.011 + 0.000 + 0.010 secs)."), "Mailbox is busy");
-        assert_eq!(plain("OVERQUOTA").unwrap(), "The mailbox is full: it is over its storage quota on the mail server.");
+        assert_eq!(
+            plain("OVERQUOTA").unwrap(),
+            "The mailbox is full: it is over its storage quota on the mail server."
+        );
     }
 
     /// A draft or sent copy with a 152 KB attachment failed over TLS with "failed to write whole buffer": imap-next
@@ -1167,7 +1234,11 @@ mod tests {
         use crate::scripted::{scripted_from, server};
         let port = scripted_from("* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] ready", vec![]).await;
         assert!(matches!(Session::open(&server(port)).await, Err(ImapError::Refused(m)) if m == LOGIN_DISABLED));
-        let port = scripted_from("* OK ready", vec![("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 LOGINDISABLED", "{tag} OK done"])]).await;
+        let port = scripted_from(
+            "* OK ready",
+            vec![("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 LOGINDISABLED", "{tag} OK done"])],
+        )
+        .await;
         assert!(matches!(Session::open(&server(port)).await, Err(ImapError::Refused(m)) if m == LOGIN_DISABLED));
         let port = scripted_from("* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] ready", vec![]).await;
         let acl = crate::acl::AclSession::open(&server(port)).await;
@@ -1180,13 +1251,20 @@ mod tests {
         use crate::scripted::{scripted_from, server};
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
-            vec![("AUTHENTICATE PLAIN", vec!["{tag} OK in"]), ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE MOVE QRESYNC UIDPLUS", "{tag} OK done"])],
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["{tag} OK in"]),
+                ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE MOVE QRESYNC UIDPLUS", "{tag} OK done"]),
+            ],
         )
         .await;
         let s = Session::open(&server(port)).await.unwrap();
         assert!(s.has("UIDPLUS") && s.capabilities().move_ && s.capabilities().qresync);
         // the OK's own list counts, without asking
-        let port = scripted_from("* OK [CAPABILITY IMAP4rev1] ready", vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"])]).await;
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1] ready",
+            vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"])],
+        )
+        .await;
         assert!(Session::open(&server(port)).await.unwrap().capabilities().idle);
     }
 
@@ -1203,8 +1281,12 @@ mod tests {
         assert_eq!(sign_in_way(&caps("IMAP4rev1 AUTH=LOGIN AUTH=XOAUTH2"), true).unwrap(), SignIn::Login);
         assert_eq!(sign_in_way(&caps("IMAP4rev1"), true).unwrap(), SignIn::Login);
         assert_eq!(sign_in_way(&caps("IMAP4rev1 LOGINDISABLED AUTH=PLAIN"), true).unwrap(), SignIn::Plain);
-        assert!(matches!(sign_in_way(&caps("IMAP4rev1 STARTTLS LOGINDISABLED AUTH=PLAIN"), false), Err(ImapError::Refused(m)) if m == LOGIN_DISABLED));
-        assert!(matches!(sign_in_way(&caps("IMAP4rev1 LOGINDISABLED AUTH=GSSAPI"), true), Err(ImapError::Refused(m)) if m == NO_PASSWORD_WAY));
+        assert!(
+            matches!(sign_in_way(&caps("IMAP4rev1 STARTTLS LOGINDISABLED AUTH=PLAIN"), false), Err(ImapError::Refused(m)) if m == LOGIN_DISABLED)
+        );
+        assert!(
+            matches!(sign_in_way(&caps("IMAP4rev1 LOGINDISABLED AUTH=GSSAPI"), true), Err(ImapError::Refused(m)) if m == NO_PASSWORD_WAY)
+        );
         assert_eq!(plain_message("u", "p"), b"\0u\0p");
     }
 
@@ -1227,7 +1309,8 @@ mod tests {
         use crate::scripted::{scripted_from, server};
         use base64::Engine;
         let expected: &'static str = Box::leak(
-            format!("={}", base64::engine::general_purpose::STANDARD.encode("\0anna@example.test\0lösenord✓")).into_boxed_str(),
+            format!("={}", base64::engine::general_purpose::STANDARD.encode("\0anna@example.test\0lösenord✓"))
+                .into_boxed_str(),
         );
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
@@ -1238,7 +1321,13 @@ mod tests {
             ],
         )
         .await;
-        let mut s = Session::open(&Server { username: "anna@example.test".into(), password: "lösenord✓".into(), ..server(port) }).await.unwrap();
+        let mut s = Session::open(&Server {
+            username: "anna@example.test".into(),
+            password: "lösenord✓".into(),
+            ..server(port)
+        })
+        .await
+        .unwrap();
         assert!(s.capabilities().qresync);
         assert_eq!(s.take_alerts(), ["Welcome back"]);
     }
@@ -1267,7 +1356,11 @@ mod tests {
         // a second go-ahead (the server wants more than PLAIN has): the exchange is called off
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
-            vec![("AUTHENTICATE PLAIN", vec!["+ "]), ("=AHUAcA==", vec!["+ more"]), ("=*", vec!["{tag} BAD Authentication canceled"])],
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["+ "]),
+                ("=AHUAcA==", vec!["+ more"]),
+                ("=*", vec!["{tag} BAD Authentication canceled"]),
+            ],
         )
         .await;
         assert!(Session::open(&server(port)).await.is_err());
@@ -1278,8 +1371,13 @@ mod tests {
     #[tokio::test]
     async fn the_app_says_who_it_is() {
         use crate::scripted::{scripted_from, server};
-        assert!(app_version().starts_with(|c: char| c.is_ascii_digit()) && app_version().contains('.'), "{}", app_version());
-        let id: &'static str = Box::leak(format!("ID (\"name\" \"Brevduva\" \"version\" \"{}\")", app_version()).into_boxed_str());
+        assert!(
+            app_version().starts_with(|c: char| c.is_ascii_digit()) && app_version().contains('.'),
+            "{}",
+            app_version()
+        );
+        let id: &'static str =
+            Box::leak(format!("ID (\"name\" \"Brevduva\" \"version\" \"{}\")", app_version()).into_boxed_str());
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
             vec![
@@ -1293,7 +1391,10 @@ mod tests {
         s.run(CommandBody::Noop).await.unwrap();
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
-            vec![("AUTHENTICATE PLAIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 ID] in"]), ("ID", vec!["{tag} NO not now"])],
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 ID] in"]),
+                ("ID", vec!["{tag} NO not now"]),
+            ],
         )
         .await;
         assert!(Session::open(&server(port)).await.is_ok());
@@ -1314,13 +1415,18 @@ mod tests {
             let mut line = String::new();
             io.read_line(&mut line).await.unwrap();
             let tag = line.split(' ').next().unwrap().to_string();
-            io.get_mut().write_all(format!("{tag} OK [CAPABILITY IMAP4rev1 COMPRESS=DEFLATE] in\r\n").as_bytes()).await.unwrap();
+            io.get_mut()
+                .write_all(format!("{tag} OK [CAPABILITY IMAP4rev1 COMPRESS=DEFLATE] in\r\n").as_bytes())
+                .await
+                .unwrap();
             line.clear();
             io.read_line(&mut line).await.unwrap();
             assert!(line.contains("COMPRESS DEFLATE"), "{line}");
             let tag = line.split(' ').next().unwrap().to_string();
             let mut first = Vec::with_capacity(256);
-            Compress::new(Compression::default(), false).compress_vec(b"* OK [ALERT] Maintenance tonight\r\n", &mut first, FlushCompress::Sync).unwrap();
+            Compress::new(Compression::default(), false)
+                .compress_vec(b"* OK [ALERT] Maintenance tonight\r\n", &mut first, FlushCompress::Sync)
+                .unwrap();
             let mut answer = format!("{tag} OK compressing\r\n").into_bytes();
             answer.extend(first);
             io.get_mut().write_all(&answer).await.unwrap();
@@ -1334,7 +1440,10 @@ mod tests {
         });
         let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
         assert!(s.compressed());
-        tokio::time::timeout(std::time::Duration::from_secs(5), s.run(CommandBody::Noop)).await.expect("not stalled").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), s.run(CommandBody::Noop))
+            .await
+            .expect("not stalled")
+            .unwrap();
         assert_eq!(s.take_alerts(), vec!["Maintenance tonight".to_string()]);
     }
 
@@ -1351,13 +1460,21 @@ mod tests {
         .await;
         let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
         let stop = tokio::sync::Notify::new();
-        let end = tokio::time::timeout(std::time::Duration::from_secs(5), s.idle(std::time::Duration::from_secs(60), &stop)).await;
+        let end =
+            tokio::time::timeout(std::time::Duration::from_secs(5), s.idle(std::time::Duration::from_secs(60), &stop))
+                .await;
         assert_eq!(end.expect("not left waiting").unwrap(), IdleEnd::Changed);
         assert!(s.run(CommandBody::Noop).await.is_ok());
         // refused after the go-ahead: an error, not a wait
-        let port = scripted(vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"]), ("IDLE", vec!["+ idling", "{tag} NO no more"])]).await;
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"]),
+            ("IDLE", vec!["+ idling", "{tag} NO no more"]),
+        ])
+        .await;
         let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
-        let end = tokio::time::timeout(std::time::Duration::from_secs(5), s.idle(std::time::Duration::from_secs(60), &stop)).await;
+        let end =
+            tokio::time::timeout(std::time::Duration::from_secs(5), s.idle(std::time::Duration::from_secs(60), &stop))
+                .await;
         assert!(matches!(end.expect("not left waiting"), Err(ImapError::Refused(_))));
     }
 
@@ -1404,7 +1521,8 @@ mod tests {
         assert_eq!(refusal(vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."]).await, check);
         assert_eq!(refusal(vec!["{tag} NO Login failed"]).await, check);
         assert_eq!(
-            refusal(vec!["{tag} NO [ALERT] Application-specific password required: https://example.test/apppasswords"]).await,
+            refusal(vec!["{tag} NO [ALERT] Application-specific password required: https://example.test/apppasswords"])
+                .await,
             "The mail server did not accept the sign-in. It said: Application-specific password required: https://example.test/apppasswords"
         );
         // an alert just before a refusal that gives no reason of its own
@@ -1412,9 +1530,17 @@ mod tests {
             refusal(vec!["* NO [ALERT] Please sign in with your web browser first", "{tag} NO Login failed"]).await,
             "The mail server did not accept the sign-in. It said: Please sign in with your web browser first"
         );
-        assert_eq!(refusal(vec!["{tag} NO [UNAVAILABLE] Temporary authentication failure."]).await, format!("{} (The mail server said: Temporary authentication failure.)", plain("UNAVAILABLE").unwrap()));
-        assert_eq!(refusal(vec!["{tag} NO [EXPIRED] Password expired"]).await, format!("{} (The mail server said: Password expired)", plain("EXPIRED").unwrap()));
-        assert!(refusal(vec!["{tag} NO [CONTACTADMIN] Account locked"]).await.starts_with(plain("CONTACTADMIN").unwrap()));
+        assert_eq!(
+            refusal(vec!["{tag} NO [UNAVAILABLE] Temporary authentication failure."]).await,
+            format!("{} (The mail server said: Temporary authentication failure.)", plain("UNAVAILABLE").unwrap())
+        );
+        assert_eq!(
+            refusal(vec!["{tag} NO [EXPIRED] Password expired"]).await,
+            format!("{} (The mail server said: Password expired)", plain("EXPIRED").unwrap())
+        );
+        assert!(
+            refusal(vec!["{tag} NO [CONTACTADMIN] Account locked"]).await.starts_with(plain("CONTACTADMIN").unwrap())
+        );
         // a code the client doesn't know is no reason
         assert_eq!(refusal(vec!["{tag} NO [XSOMETHING] nope"]).await, check);
     }
@@ -1430,7 +1556,15 @@ mod tests {
                 ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1", "{tag} OK done"]),
                 ("LOGIN", vec!["{tag} OK [ALERT] Your password expires in 3 days"]),
                 ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1", "{tag} OK done"]),
-                ("NOOP", vec!["* OK [ALERT] Your mailbox is almost full", "* OK [ALERT] Your mailbox is almost full", "* OK still here", "{tag} OK done"]),
+                (
+                    "NOOP",
+                    vec![
+                        "* OK [ALERT] Your mailbox is almost full",
+                        "* OK [ALERT] Your mailbox is almost full",
+                        "* OK still here",
+                        "{tag} OK done",
+                    ],
+                ),
             ],
         )
         .await;
@@ -1450,13 +1584,7 @@ mod tls_tests {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
 
     fn server(port: u16, security: Security, host: &str) -> Server {
-        Server {
-            host: host.into(),
-            port,
-            security,
-            username: "u@example.test".into(),
-            password: "test".into(),
-        }
+        Server { host: host.into(), port, security, username: "u@example.test".into(), password: "test".into() }
     }
 
     /// A made-up mail of about `size` bytes: a base64 "attachment" in lines of 76.
@@ -1486,7 +1614,8 @@ mod tls_tests {
         let ca = std::env::var("BREVDUVA_TLS_TEST_CA").expect("BREVDUVA_TLS_TEST_CA");
         // run.sh runs this twice: with the server as it is, then with COMPRESS=DEFLATE on too
         let compress = std::env::var("BREVDUVA_TLS_TEST_COMPRESS").is_ok_and(|v| v == "1");
-        let roots: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&ca).expect("the CA file").map(|c| c.expect("a certificate")).collect();
+        let roots: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_file_iter(&ca).expect("the CA file").map(|c| c.expect("a certificate")).collect();
         crate::tls::TEST_ROOTS.set(roots).expect("set once");
 
         for (port, security, host) in [
@@ -1494,12 +1623,20 @@ mod tls_tests {
             (12143, Security::Starttls, "localhost"),
             (12993, Security::Tls, "127.0.0.1"),
         ] {
-            let s = Session::open(&server(port, security, host)).await.unwrap_or_else(|e| panic!("{security:?} {host}: {e}"));
+            let s = Session::open(&server(port, security, host))
+                .await
+                .unwrap_or_else(|e| panic!("{security:?} {host}: {e}"));
             assert!(s.has("IMAP4REV1"), "{:?}", s.capabilities);
             assert_eq!(s.compressed(), compress, "{:?}", s.capabilities);
-            println!("{security:?} to {host}:{port}: signed in, {} capabilities, compressed: {}", s.capabilities.len(), s.compressed());
+            println!(
+                "{security:?} to {host}:{port}: signed in, {} capabilities, compressed: {}",
+                s.capabilities.len(),
+                s.compressed()
+            );
             s.logout().await;
-            let mut a = crate::acl::AclSession::open(&server(port, security, host)).await.unwrap_or_else(|e| panic!("ACL {security:?}: {e}"));
+            let mut a = crate::acl::AclSession::open(&server(port, security, host))
+                .await
+                .unwrap_or_else(|e| panic!("ACL {security:?}: {e}"));
             assert_eq!(a.compressed(), compress);
             assert!(a.run(&["NOOP"]).await.is_ok());
             a.logout().await;
@@ -1508,11 +1645,16 @@ mod tls_tests {
         // a message larger than rustls's 64 KB send buffer, as a draft or a sent copy with an attachment: saved whole
         // (it used to fail with "failed to write whole buffer" over TLS)
         for (port, security) in [(12993, Security::Tls), (12143, Security::Starttls)] {
-            let mut s = Session::open(&server(port, security, "localhost")).await.unwrap_or_else(|e| panic!("{security:?}: {e}"));
+            let mut s = Session::open(&server(port, security, "localhost"))
+                .await
+                .unwrap_or_else(|e| panic!("{security:?}: {e}"));
             assert_eq!(s.compressed(), compress);
             for size in [10_000, 200_000, 1_200_000, 25 * 1024 * 1024] {
                 let raw = big_message(size);
-                let uid = s.append("INBOX", &["\\Seen"], &raw).await.unwrap_or_else(|e| panic!("{security:?}, {size} bytes: {e}"));
+                let uid = s
+                    .append("INBOX", &["\\Seen"], &raw)
+                    .await
+                    .unwrap_or_else(|e| panic!("{security:?}, {size} bytes: {e}"));
                 println!("{security:?}: saved a message of {} bytes (UID {uid:?}, compressed: {compress})", raw.len());
                 // and read back whole
                 s.examine("INBOX").await.unwrap();
@@ -1521,20 +1663,33 @@ mod tls_tests {
             }
             s.logout().await;
         }
-        for (port, security, host) in [(12465, Security::Tls, "localhost"), (12587, Security::Starttls, "localhost"), (12465, Security::Tls, "127.0.0.1")] {
-            crate::smtp::check(&server(port, security, host)).await.unwrap_or_else(|e| panic!("SMTP {security:?} {host}: {}", e.0));
+        for (port, security, host) in [
+            (12465, Security::Tls, "localhost"),
+            (12587, Security::Starttls, "localhost"),
+            (12465, Security::Tls, "127.0.0.1"),
+        ] {
+            crate::smtp::check(&server(port, security, host))
+                .await
+                .unwrap_or_else(|e| panic!("SMTP {security:?} {host}: {}", e.0));
             println!("SMTP {security:?} to {host}:{port}: signed in");
         }
-        let bad = crate::smtp::check(&Server { password: "wrong".into(), ..server(12587, Security::Starttls, "localhost") }).await.expect_err("refused");
+        let bad =
+            crate::smtp::check(&Server { password: "wrong".into(), ..server(12587, Security::Starttls, "localhost") })
+                .await
+                .expect_err("refused");
         assert!(bad.0.contains("did not accept the sign-in"), "{}", bad.0);
         // without TLS the server won't take the password
         // Dovecot says LOGINDISABLED without TLS: the password is never sent (RFC 9051 §6.2.3)
         let plain = Session::open(&server(12143, Security::None, "localhost")).await.err().expect("refused");
         assert_eq!(plain.to_string(), LOGIN_DISABLED);
-        let plain = crate::acl::AclSession::open(&server(12143, Security::None, "localhost")).await.err().expect("refused");
+        let plain =
+            crate::acl::AclSession::open(&server(12143, Security::None, "localhost")).await.err().expect("refused");
         assert_eq!(plain.to_string(), LOGIN_DISABLED);
         println!("no TLS: {plain}");
-        let bad = Session::open(&Server { password: "wrong".into(), ..server(12993, Security::Tls, "localhost") }).await.err().expect("refused");
+        let bad = Session::open(&Server { password: "wrong".into(), ..server(12993, Security::Tls, "localhost") })
+            .await
+            .err()
+            .expect("refused");
         assert!(bad.to_string().contains("did not accept the sign-in"), "{bad}");
         println!("wrong password: {bad}");
     }

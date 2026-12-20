@@ -136,7 +136,14 @@ pub struct SignatureInfo {
 
 impl SignatureInfo {
     pub fn new(protocol: Protocol, status: SignatureStatus, message: impl Into<String>) -> SignatureInfo {
-        SignatureInfo { protocol, status, message: message.into(), signer: None, signer_data: None, revocation_unchecked: false }
+        SignatureInfo {
+            protocol,
+            status,
+            message: message.into(),
+            signer: None,
+            signer_data: None,
+            revocation_unchecked: false,
+        }
     }
 }
 

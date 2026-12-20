@@ -24,24 +24,141 @@ pub struct SafeHtml {
 }
 
 const STYLE_PROPS: &[&str] = &[
-    "color", "background-color", "background", "font", "font-family", "font-size", "font-weight", "font-style", "text-align",
-    "text-decoration", "line-height", "letter-spacing", "vertical-align", "white-space", "width", "max-width", "min-width",
-    "height", "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "margin", "margin-top",
-    "margin-right", "margin-bottom", "margin-left", "border", "border-top", "border-right", "border-bottom", "border-left",
-    "border-color", "border-style", "border-width", "border-radius", "border-collapse", "border-spacing", "display",
+    "color",
+    "background-color",
+    "background",
+    "font",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-align",
+    "text-decoration",
+    "line-height",
+    "letter-spacing",
+    "vertical-align",
+    "white-space",
+    "width",
+    "max-width",
+    "min-width",
+    "height",
+    "padding",
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+    "border-color",
+    "border-style",
+    "border-width",
+    "border-radius",
+    "border-collapse",
+    "border-spacing",
+    "display",
     "list-style-type",
 ];
 /// sanitize-html's own list (its defaults), and what NCMail adds
 const TAGS: &[&str] = &[
-    "address", "article", "aside", "footer", "header", "h1", "h2", "h3", "h4", "h5", "h6", "hgroup", "main", "nav", "section",
-    "blockquote", "dd", "div", "dl", "dt", "figcaption", "figure", "hr", "li", "menu", "ol", "p", "pre", "ul", "a", "abbr", "b",
-    "bdi", "bdo", "br", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "rb", "rp", "rt", "rtc", "ruby", "s", "samp",
-    "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr", "caption", "col", "colgroup", "table", "tbody", "td",
-    "tfoot", "th", "thead", "tr", "img", "center", "font",
+    "address",
+    "article",
+    "aside",
+    "footer",
+    "header",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hgroup",
+    "main",
+    "nav",
+    "section",
+    "blockquote",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "hr",
+    "li",
+    "menu",
+    "ol",
+    "p",
+    "pre",
+    "ul",
+    "a",
+    "abbr",
+    "b",
+    "bdi",
+    "bdo",
+    "br",
+    "cite",
+    "code",
+    "data",
+    "dfn",
+    "em",
+    "i",
+    "kbd",
+    "mark",
+    "q",
+    "rb",
+    "rp",
+    "rt",
+    "rtc",
+    "ruby",
+    "s",
+    "samp",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "time",
+    "u",
+    "var",
+    "wbr",
+    "caption",
+    "col",
+    "colgroup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "img",
+    "center",
+    "font",
 ];
 /// Tags whose content goes with them
 const DROPPED: &[&str] = &["script", "style", "textarea", "option", "xmp"];
-const GENERIC: &[&str] = &["style", "align", "valign", "bgcolor", "width", "height", "border", "cellpadding", "cellspacing", "colspan", "rowspan", "dir", "lang"];
+const GENERIC: &[&str] = &[
+    "style",
+    "align",
+    "valign",
+    "bgcolor",
+    "width",
+    "height",
+    "border",
+    "cellpadding",
+    "cellspacing",
+    "colspan",
+    "rowspan",
+    "dir",
+    "lang",
+];
 
 /// A style value that is allowed: no expression(), javascript:, @import, behavior or CSS escapes; without remote content,
 /// no url() or image-set() either.
@@ -137,7 +254,12 @@ fn without_data_urls(v: &str) -> String {
 }
 
 fn decode_attr(s: &str) -> String {
-    s.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    s.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// Whether any style attribute in cleaned HTML loads something remote.
@@ -193,7 +315,9 @@ pub fn sanitize(html: &str, allow_remote: bool) -> SafeHtml {
                 (_, "style") => clean_style(value, allow_remote).map(Cow::Owned),
                 // links only with an explicit scheme: a relative or protocol-relative one would point into this app or at a
                 // host the link check can't see
-                ("a", "href") => has_scheme(value, &["http:", "https:", "mailto:", "tel:"]).then_some(Cow::Borrowed(value)),
+                ("a", "href") => {
+                    has_scheme(value, &["http:", "https:", "mailto:", "tel:"]).then_some(Cow::Borrowed(value))
+                }
                 // pictures only from the web or in the mail itself: a relative one ("/api/...", "api/...", even "http:/api")
                 // would be fetched from this app, with its sign-in; the app's own pictures are data: URLs by now
                 ("img", "src") => {
@@ -212,7 +336,10 @@ pub fn sanitize(html: &str, allow_remote: bool) -> SafeHtml {
             }
         });
     // the attributes this sets, in the order NCMail writes them (dropping a link's address reorders them here)
-    let out = b.clean(html).to_string().replace(r#"rel="noopener noreferrer" target="_blank""#, r#"target="_blank" rel="noopener noreferrer""#);
+    let out = b
+        .clean(html)
+        .to_string()
+        .replace(r#"rel="noopener noreferrer" target="_blank""#, r#"target="_blank" rel="noopener noreferrer""#);
     let has_remote_images = remote.load(Ordering::Relaxed) || style_loads_remote(&out);
     SafeHtml { v: VERSION, html: out, has_remote_images }
 }
@@ -229,10 +356,18 @@ mod tests {
         );
         assert!(!s.html.contains("onclick") && !s.html.contains("script") && !s.html.contains("p{}"), "{}", s.html);
         assert!(s.html.contains(r#"style="color:red""#), "{}", s.html);
-        assert!(s.html.contains(r#"<a href="https://e.test/" rel="noopener noreferrer" target="_blank">link</a>"#) || s.html.contains(r#"href="https://e.test/""#), "{}", s.html);
+        assert!(
+            s.html.contains(r#"<a href="https://e.test/" rel="noopener noreferrer" target="_blank">link</a>"#)
+                || s.html.contains(r#"href="https://e.test/""#),
+            "{}",
+            s.html
+        );
         assert!(!s.html.contains("/api/x"), "{}", s.html);
         assert!(s.html.contains("https://e.test/p.png") && s.has_remote_images);
-        let local = sanitize(r#"<img src="https://e.test/p.png"><p style="background: url(https://e.test/b.png); color: blue">x</p>"#, false);
+        let local = sanitize(
+            r#"<img src="https://e.test/p.png"><p style="background: url(https://e.test/b.png); color: blue">x</p>"#,
+            false,
+        );
         assert!(!local.html.contains("e.test"), "{}", local.html);
         assert!(local.has_remote_images);
         assert!(!sanitize(r#"<p style="background:url(data:image/png;base64,AA==)">x</p>"#, true).has_remote_images);

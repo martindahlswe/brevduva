@@ -131,7 +131,11 @@ fn read_results(v: &str) -> (String, Vec<ResInfo>) {
     let mut out = Vec::new();
     for p in parts {
         let mut it = p.into_iter();
-        let (Some(Token::Value(method)), Some(Token::Equals), Some(Token::Value(result))) = (it.next(), it.next(), it.next()) else { continue };
+        let (Some(Token::Value(method)), Some(Token::Equals), Some(Token::Value(result))) =
+            (it.next(), it.next(), it.next())
+        else {
+            continue;
+        };
         // "dkim/1": the method's version is no part of its name
         let method = method.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
         let mut r = ResInfo { method, result: result.to_ascii_lowercase(), props: Vec::new() };
@@ -214,7 +218,9 @@ pub fn parse_authserv_ids(s: &str) -> Result<Vec<String>, &'static str> {
             continue;
         }
         if !valid_authserv_id(&id) {
-            return Err("Enter a mail server name such as mx.example.com: letters, digits, dots and hyphens, no spaces.");
+            return Err(
+                "Enter a mail server name such as mx.example.com: letters, digits, dots and hyphens, no spaces.",
+            );
         }
         if !out.contains(&id) {
             out.push(id);
@@ -295,17 +301,22 @@ pub fn suggest_authserv_id(recent: &[Received]) -> Option<String> {
 /// nothing (RFC 8601 §5, §7.1), and with nothing trusted there are no results. Received-SPF is a fallback for the SPF
 /// result only (it never makes a sender authenticated: that needs the SPF domain from a trusted header).
 pub fn parse_auth(values: &[String], received_spf: Option<&str>, trusted: &[String]) -> AuthResult {
-    let trusted: Vec<String> = trusted.iter().map(|t| t.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
-    let chosen = values.iter().map(|v| read_results(v)).find(|(id, _)| trusted.contains(&id.trim_end_matches('.').to_string()));
+    let trusted: Vec<String> =
+        trusted.iter().map(|t| t.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
+    let chosen =
+        values.iter().map(|v| read_results(v)).find(|(id, _)| trusted.contains(&id.trim_end_matches('.').to_string()));
     let rs = received_spf.unwrap_or("");
     let Some((_, results)) = chosen else {
-        let spf = rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase();
+        let spf =
+            rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase();
         return AuthResult { spf, present: !rs.is_empty(), ..Default::default() };
     };
     let first = |m: &str| results.iter().find(|r| r.method == m);
     let spf = match first("spf") {
         Some(r) => r.result.clone(),
-        None => rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase(),
+        None => {
+            rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase()
+        }
     };
     AuthResult {
         spf,
@@ -317,11 +328,17 @@ pub fn parse_auth(values: &[String], received_spf: Option<&str>, trusted: &[Stri
             .filter(|r| r.method == "dkim" && r.result == "pass")
             .map(|r| {
                 let d = r.prop("header.d");
-                if d.is_empty() { domain_part(r.prop("header.i")) } else { d.trim_end_matches('.').to_ascii_lowercase() }
+                if d.is_empty() {
+                    domain_part(r.prop("header.i"))
+                } else {
+                    d.trim_end_matches('.').to_ascii_lowercase()
+                }
             })
             .collect(),
         from_domain: first("dmarc").map(|r| domain_part(r.prop("header.from"))).unwrap_or_default(),
-        dkim_domain: first("dkim").map(|r| r.prop("header.d").trim_end_matches('.').to_ascii_lowercase()).unwrap_or_default(),
+        dkim_domain: first("dkim")
+            .map(|r| r.prop("header.d").trim_end_matches('.').to_ascii_lowercase())
+            .unwrap_or_default(),
         spf_domain: first("spf").map(|r| domain_part(r.prop("smtp.mailfrom"))).unwrap_or_default(),
         several_from: false,
     }
@@ -339,8 +356,21 @@ fn aligned(a: &str, b: &str) -> bool {
 /// Suffixes under which anyone can have a name of their own (shared hosting), on top of the country ones
 /// (co.uk, com.au, ...) that `discover::base_domain` knows. Not a full public suffix list: the common ones.
 const SHARED_SUFFIXES: [&str; 16] = [
-    "github.io", "gitlab.io", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev", "web.app",
-    "firebaseapp.com", "appspot.com", "blogspot.com", "azurewebsites.net", "cloudfront.net", "onrender.com", "fly.dev",
+    "github.io",
+    "gitlab.io",
+    "herokuapp.com",
+    "netlify.app",
+    "vercel.app",
+    "pages.dev",
+    "workers.dev",
+    "web.app",
+    "firebaseapp.com",
+    "appspot.com",
+    "blogspot.com",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "onrender.com",
+    "fly.dev",
     "glitch.me",
 ];
 
@@ -381,7 +411,11 @@ pub fn auth_warnings(a: &AuthResult, from_domain: &str) -> Vec<Warning> {
         out.push(Warning { kind: "auth", level: "bad", message: format!("This message failed the sender checks (DMARC): the server that sent it is not allowed to send mail as {d}. It may be forged.") });
     } else if failed(&a.spf) && a.dkim != "pass" {
         let dkim = if a.dkim.is_empty() { String::new() } else { format!(", DKIM {}", a.dkim) };
-        out.push(Warning { kind: "auth", level: "bad", message: format!("This message did not pass the sender checks (SPF {}{dkim}). It may be forged.", a.spf) });
+        out.push(Warning {
+            kind: "auth",
+            level: "bad",
+            message: format!("This message did not pass the sender checks (SPF {}{dkim}). It may be forged.", a.spf),
+        });
     } else if a.spf == "softfail" && a.dkim != "pass" {
         out.push(Warning { kind: "auth", level: "warn", message: "The sending server is not clearly allowed to send for this address (SPF softfail), and there is no valid signature (DKIM).".into() });
     }
@@ -389,17 +423,67 @@ pub fn auth_warnings(a: &AuthResult, from_domain: &str) -> Vec<Warning> {
 }
 
 pub const BRANDS: [&str; 16] = [
-    "paypal.com", "microsoft.com", "office.com", "outlook.com", "google.com", "gmail.com", "apple.com", "icloud.com", "amazon.com",
-    "facebook.com", "linkedin.com", "dropbox.com", "docusign.com", "netflix.com", "github.com", "nextcloud.com",
+    "paypal.com",
+    "microsoft.com",
+    "office.com",
+    "outlook.com",
+    "google.com",
+    "gmail.com",
+    "apple.com",
+    "icloud.com",
+    "amazon.com",
+    "facebook.com",
+    "linkedin.com",
+    "dropbox.com",
+    "docusign.com",
+    "netflix.com",
+    "github.com",
+    "nextcloud.com",
 ];
 const BRAND_TLDS: [&str; 23] = [
-    "microsoft", "google", "apple", "amazon", "azure", "office", "windows", "bing", "skype", "xbox", "aws", "youtube", "android",
-    "chrome", "gmail", "linkedin", "facebook", "meta", "ibm", "oracle", "sap", "ing", "bmw",
+    "microsoft",
+    "google",
+    "apple",
+    "amazon",
+    "azure",
+    "office",
+    "windows",
+    "bing",
+    "skype",
+    "xbox",
+    "aws",
+    "youtube",
+    "android",
+    "chrome",
+    "gmail",
+    "linkedin",
+    "facebook",
+    "meta",
+    "ibm",
+    "oracle",
+    "sap",
+    "ing",
+    "bmw",
 ];
 const TRUSTED_INFRA: [&str; 18] = [
-    "microsoft.com", "microsoftonline.com", "office365.com", "onmicrosoft.com", "outlook.com", "office.com", "amazonses.com",
-    "google.com", "googlemail.com", "gmail.com", "sendgrid.net", "mailchimp.com", "mcsv.net", "mandrillapp.com", "salesforce.com",
-    "atlassian.net", "github.com", "nextcloud.com",
+    "microsoft.com",
+    "microsoftonline.com",
+    "office365.com",
+    "onmicrosoft.com",
+    "outlook.com",
+    "office.com",
+    "amazonses.com",
+    "google.com",
+    "googlemail.com",
+    "gmail.com",
+    "sendgrid.net",
+    "mailchimp.com",
+    "mcsv.net",
+    "mandrillapp.com",
+    "salesforce.com",
+    "atlassian.net",
+    "github.com",
+    "nextcloud.com",
 ];
 
 /// Edit distance, or 3 for lengths more than 2 apart.
@@ -408,7 +492,13 @@ pub fn lev(a: &str, b: &str) -> usize {
     if a.len().abs_diff(b.len()) > 2 {
         return 3;
     }
-    let mut d: Vec<Vec<usize>> = (0..=a.len()).map(|i| { let mut r = vec![0; b.len() + 1]; r[0] = i; r }).collect();
+    let mut d: Vec<Vec<usize>> = (0..=a.len())
+        .map(|i| {
+            let mut r = vec![0; b.len() + 1];
+            r[0] = i;
+            r
+        })
+        .collect();
     for (j, cell) in d[0].iter_mut().enumerate() {
         *cell = j;
     }
@@ -451,7 +541,13 @@ pub fn domain_warnings(domain: &str, known: &[String]) -> Vec<Warning> {
     let reg = organisational(&domain);
     let mut out = Vec::new();
     if !domain.is_ascii() || domain.split('.').any(|l| l.starts_with("xn--")) {
-        out.push(Warning { kind: "lookalike", level: "warn", message: format!("The sender's domain ({domain}) uses unusual characters that can imitate a familiar name.") });
+        out.push(Warning {
+            kind: "lookalike",
+            level: "warn",
+            message: format!(
+                "The sender's domain ({domain}) uses unusual characters that can imitate a familiar name."
+            ),
+        });
     }
     if known.iter().any(|k| *k == reg || domain == *k || domain.ends_with(&format!(".{k}"))) {
         return out;
@@ -464,7 +560,10 @@ pub fn domain_warnings(domain: &str, known: &[String]) -> Vec<Warning> {
         }
         let (sa, sb) = (skeleton(a), skeleton(b));
         let (la, lb) = (a.chars().count(), b.chars().count());
-        let similar = (lev(a, b) == 1 && la >= 6 && lb >= 6) || sa == sb || sa.split('-').any(|p| p == sb) || (la > lb + 3 && sa.contains(&sb));
+        let similar = (lev(a, b) == 1 && la >= 6 && lb >= 6)
+            || sa == sb
+            || sa.split('-').any(|p| p == sb)
+            || (la > lb + 3 && sa.contains(&sb));
         if similar {
             out.push(Warning { kind: "lookalike", level: "bad", message: format!("The sender's domain ({reg}) looks like {k}, but it is not the same. This is a common way to trick people.") });
             break;
@@ -494,11 +593,19 @@ mod tests {
 
     #[test]
     fn only_the_brevduva_name_sets_authserv_ids() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|p| p.0 == name).map(|p| p.1.to_string());
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| pairs.iter().find(|p| p.0 == name).map(|p| p.1.to_string())
+        };
         assert_eq!(authserv_ids_from(env(&[(concat!("NCMAIL", "_AUTHSERV_ID"), "mx.old.test")])), Vec::<String>::new());
-        assert_eq!(authserv_ids_from(env(&[("BREVDUVA_AUTHSERV_ID", " MX.New.test, b.test")])), ["mx.new.test", "b.test"]);
         assert_eq!(
-            authserv_ids_from(env(&[(concat!("NCMAIL", "_AUTHSERV_ID"), "mx.old.test"), ("BREVDUVA_AUTHSERV_ID", "mx.new.test")])),
+            authserv_ids_from(env(&[("BREVDUVA_AUTHSERV_ID", " MX.New.test, b.test")])),
+            ["mx.new.test", "b.test"]
+        );
+        assert_eq!(
+            authserv_ids_from(env(&[
+                (concat!("NCMAIL", "_AUTHSERV_ID"), "mx.old.test"),
+                ("BREVDUVA_AUTHSERV_ID", "mx.new.test")
+            ])),
             ["mx.new.test"]
         );
         assert!(!include_str!("auth.rs").contains(concat!("NCMAIL", "_")), "no old NCMail environment name is read");
@@ -518,9 +625,13 @@ mod tests {
         assert_eq!(a.dkim_pass, ["shop.test"]);
         assert_eq!(a.spf_domain, "news.shop.test");
         assert!(sender_authenticated(&a, "shop.test"));
-        let bad = parse_auth(&["mx.example.test; spf=fail smtp.mailfrom=x@evil.test; dkim=none".into()], None, &trusted());
+        let bad =
+            parse_auth(&["mx.example.test; spf=fail smtp.mailfrom=x@evil.test; dkim=none".into()], None, &trusted());
         let w = auth_warnings(&bad, "bank.test");
-        assert_eq!(w[0].message, "This message did not pass the sender checks (SPF fail, DKIM none). It may be forged.");
+        assert_eq!(
+            w[0].message,
+            "This message did not pass the sender checks (SPF fail, DKIM none). It may be forged."
+        );
         assert!(!parse_auth(&[], None, &trusted()).present);
         assert_eq!(parse_auth(&[], Some("Softfail (x)"), &trusted()).spf, "softfail");
     }
@@ -555,7 +666,11 @@ mod tests {
         assert!(a.dkim_pass.is_empty());
         assert!(!sender_authenticated(&a, "bank.test"));
         // a property written in another result's comment isn't that result's
-        let a = parse_auth(&["mx.example.test; spf=pass (smtp.mailfrom=bank.test) smtp.mailfrom=x@evil.test".into()], None, &trusted());
+        let a = parse_auth(
+            &["mx.example.test; spf=pass (smtp.mailfrom=bank.test) smtp.mailfrom=x@evil.test".into()],
+            None,
+            &trusted(),
+        );
         assert_eq!(a.spf_domain, "evil.test");
         assert_eq!(authserv_id("mx.example.test (the server) 1; none"), MX);
         assert_eq!(passed_dkim("mx.example.test; dkim/1=pass header.i=@Shop.test."), ["shop.test"]);
@@ -584,19 +699,28 @@ mod tests {
         let env = vec!["mx.corp.test".to_string()];
         assert_eq!(trusted_authserv_ids(&env, &saved, "imap.gmail.com"), ["mx.corp.test", "imap.gmail.com"]);
         let ar = "mx.google.com; dmarc=pass header.from=bank.test".to_string();
-        let believed = |trusted: &[String]| sender_authenticated(&parse_auth(std::slice::from_ref(&ar), None, trusted), "bank.test");
+        let believed = |trusted: &[String]| {
+            sender_authenticated(&parse_auth(std::slice::from_ref(&ar), None, trusted), "bank.test")
+        };
         assert!(believed(&trusted_authserv_ids(&[], &saved, "imap.gmail.com")));
         assert!(!believed(&trusted_authserv_ids(&env, &saved, "imap.gmail.com")), "the environment decides");
         let by_host = "imap.gmail.com; dmarc=pass header.from=bank.test".to_string();
-        assert!(!sender_authenticated(&parse_auth(&[by_host], None, &trusted_authserv_ids(&[], &saved, "imap.gmail.com")), "bank.test"));
+        assert!(!sender_authenticated(
+            &parse_auth(&[by_host], None, &trusted_authserv_ids(&[], &saved, "imap.gmail.com")),
+            "bank.test"
+        ));
     }
 
     /// A mail server name is a token like a host name: no spaces, no line breaks, not too long, not too many.
     #[test]
     fn mail_server_names_are_checked() {
-        assert_eq!(parse_authserv_ids(" MX.Google.com. , mx.google.com,, spf.example_1.test ").unwrap(), ["mx.google.com", "spf.example_1.test"]);
+        assert_eq!(
+            parse_authserv_ids(" MX.Google.com. , mx.google.com,, spf.example_1.test ").unwrap(),
+            ["mx.google.com", "spf.example_1.test"]
+        );
         assert_eq!(parse_authserv_ids("  ").unwrap(), Vec::<String>::new());
-        for bad in ["mx google.com", "mx.google.com\r\nX-Evil: 1", "mx;evil", "-mx.test", ".mx.test", "a\tb", "ä.test"] {
+        for bad in ["mx google.com", "mx.google.com\r\nX-Evil: 1", "mx;evil", "-mx.test", ".mx.test", "a\tb", "ä.test"]
+        {
             assert!(parse_authserv_ids(bad).is_err(), "{bad:?}");
         }
         assert!(parse_authserv_ids(&"a".repeat(254)).is_err());
@@ -606,14 +730,20 @@ mod tests {
     }
 
     fn received(top: &str, from: &str) -> Received {
-        Received { auth_results: vec![top.to_string(), "evil.test; dmarc=pass".to_string()], from_domain: from.to_string() }
+        Received {
+            auth_results: vec![top.to_string(), "evil.test; dmarc=pass".to_string()],
+            from_domain: from.to_string(),
+        }
     }
 
     /// The name offered is the topmost authserv-id that most recent messages carry, from several senders; a header a
     /// sender wrote further down, a name on only a few messages, or one from just one or two senders is not offered.
     #[test]
     fn the_suggestion_is_the_receiving_servers_name_on_most_mail() {
-        let mut recent: Vec<Received> = ["a.test", "b.test", "c.test", "a.test", "d.test"].iter().map(|d| received("mx.google.com; spf=pass", d)).collect();
+        let mut recent: Vec<Received> = ["a.test", "b.test", "c.test", "a.test", "d.test"]
+            .iter()
+            .map(|d| received("mx.google.com; spf=pass", d))
+            .collect();
         recent.push(Received { auth_results: vec!["forged.test; dmarc=pass".into()], from_domain: "spam.test".into() });
         recent.push(Received { auth_results: Vec::new(), from_domain: "plain.test".into() });
         assert_eq!(suggest_authserv_id(&recent).as_deref(), Some("mx.google.com"));
@@ -624,7 +754,9 @@ mod tests {
         mixed.extend((0..5).map(|i| received("other.test; none", &format!("o{i}.test"))));
         assert_eq!(suggest_authserv_id(&mixed), None);
         // one sender writing the same forged name many times
-        let flood: Vec<Received> = (0..10).map(|i| received("forged.test; dmarc=pass", if i % 2 == 0 { "spam.test" } else { "SPAM.test" })).collect();
+        let flood: Vec<Received> = (0..10)
+            .map(|i| received("forged.test; dmarc=pass", if i % 2 == 0 { "spam.test" } else { "SPAM.test" }))
+            .collect();
         assert_eq!(suggest_authserv_id(&flood), None);
         // a name that can't be one
         let odd: Vec<Received> = (0..6).map(|i| received("\"mx google.com\"; none", &format!("s{i}.test"))).collect();

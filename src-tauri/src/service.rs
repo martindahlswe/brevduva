@@ -11,13 +11,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use tauri::{AppHandle, Manager};
 
 use brevduva_tauri_adapter::Adapter;
 
-use crate::{MAIN, Shared, bundled, data_dir, keystore, log, repo_root};
+use crate::{bundled, data_dir, keystore, log, repo_root, Shared, MAIN};
 
 /// The core while it runs, with its routes.
 pub struct Running {
@@ -58,7 +58,9 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<([u8; 32], 
     let (text, how) = match keystore::get_in(store, data) {
         Some(k) => {
             // a plain copy of the same key, left by an earlier start that could not remove it
-            if std::fs::read_to_string(&plain).is_ok_and(|p| p.trim() == k.trim()) && std::fs::remove_file(&plain).is_ok() {
+            if std::fs::read_to_string(&plain).is_ok_and(|p| p.trim() == k.trim())
+                && std::fs::remove_file(&plain).is_ok()
+            {
                 log("removed the plain secret-key file: the key is in the app's own keychain entry");
             }
             (k, "the app's own keychain entry")
@@ -67,8 +69,12 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<([u8; 32], 
             let text = std::fs::read_to_string(&plain).map_err(|e| format!("could not read the data key: {e}"))?;
             match keystore::keep(store, data, text.trim()) {
                 Ok(()) => match std::fs::remove_file(&plain) {
-                    Ok(()) => log("moved the data key from the plain secret-key file into the app's own keychain entry"),
-                    Err(e) => log(&format!("the data key is in the app's own keychain entry, but secret-key could not be removed: {e}")),
+                    Ok(()) => {
+                        log("moved the data key from the plain secret-key file into the app's own keychain entry")
+                    }
+                    Err(e) => log(&format!(
+                        "the data key is in the app's own keychain entry, but secret-key could not be removed: {e}"
+                    )),
                 },
                 Err(e) => {
                     log(&format!("warning: the data key stays in the plain secret-key file, as it could not be kept in the keychain ({e}); it is tried again at the next start"));
@@ -80,15 +86,21 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<([u8; 32], 
         None if data.join("secret-key.enc").is_file() => {
             // Electron's safeStorage (0.11 and before; and on Linux without a keyring the app's own entry can't be kept,
             // so it's read from there each time): read, then kept in the app's own entry where there is one, as 0.12 did
-            let (key, how) = crate::safestorage::read_data_key(data).map_err(|e| format!("could not read the data key Electron kept: {e}"))?;
+            let (key, how) = crate::safestorage::read_data_key(data)
+                .map_err(|e| format!("could not read the data key Electron kept: {e}"))?;
             log(&format!("read the key with {how}"));
             match keystore::keep(store, data, &key) {
                 Ok(()) => log("the key is now kept in the app's own keychain entry"),
-                Err(e) => log(&format!("could not keep the key in the keychain ({e}): it's read from secret-key.enc again next time")),
+                Err(e) => log(&format!(
+                    "could not keep the key in the keychain ({e}): it's read from secret-key.enc again next time"
+                )),
             }
             (key, "secret-key.enc")
         }
-        None if store.used() && keystore::kept_before(data) && (data.join(brevduva_core::store::FILE).exists() || data.join("postgres").exists()) => {
+        None if store.used()
+            && keystore::kept_before(data)
+            && (data.join(brevduva_core::store::FILE).exists() || data.join("postgres").exists()) =>
+        {
             return Err(crate::lang::tr(KEY_UNREADABLE).to_string());
         }
         None => {
@@ -109,7 +121,9 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<([u8; 32], 
                         o.mode(0o600);
                     }
                     use std::io::Write;
-                    o.open(&plain).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| format!("could not keep the data key: {e}"))?;
+                    o.open(&plain)
+                        .and_then(|mut f| f.write_all(text.as_bytes()))
+                        .map_err(|e| format!("could not keep the data key: {e}"))?;
                     (text, "a new key")
                 }
             }
@@ -131,7 +145,9 @@ const KEY_UNREADABLE: &str = "The key to your stored passwords is kept in this c
 fn web_build(app: &AppHandle) -> PathBuf {
     match bundled(app) {
         Some(res) => res.join("web"),
-        None => std::env::var_os("BREVDUVA_WEB").map(PathBuf::from).unwrap_or_else(|| repo_root().join("ui").join("dist")),
+        None => {
+            std::env::var_os("BREVDUVA_WEB").map(PathBuf::from).unwrap_or_else(|| repo_root().join("ui").join("dist"))
+        }
     }
 }
 
@@ -141,10 +157,14 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
     log(&format!("data folder: {}", data.display()));
     let web = web_build(app);
     if !web.join("index.html").is_file() {
-        return Err(format!("{} is missing: build the page first (pnpm --dir ui build)", web.join("index.html").display()));
+        return Err(format!(
+            "{} is missing: build the page first (pnpm --dir ui build)",
+            web.join("index.html").display()
+        ));
     }
     let d = data.clone();
-    let (key, key_in_file) = tauri::async_runtime::spawn_blocking(move || data_key(&d)).await.map_err(|e| e.to_string())??;
+    let (key, key_in_file) =
+        tauri::async_runtime::spawn_blocking(move || data_key(&d)).await.map_err(|e| e.to_string())??;
 
     // a move 1.x finished but stopped before renaming postgres/: renamed now, as 1.x would have (oldfolder.rs)
     if crate::oldfolder::look(&data) == crate::oldfolder::Folder::Moved {
@@ -154,8 +174,13 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
         }
     }
     // 0.x's database, kept by 1.x's move for going back, removed once it's 90 days old (leftovers.rs)
-    match crate::leftovers::remove_kept_database(&data, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)) {
-        Ok(gone) => gone.iter().for_each(|p| log(&format!("removed the old database kept since the move: {}", p.display()))),
+    match crate::leftovers::remove_kept_database(
+        &data,
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
+    ) {
+        Ok(gone) => {
+            gone.iter().for_each(|p| log(&format!("removed the old database kept since the move: {}", p.display())))
+        }
         Err(e) => log(&format!("could not remove the old database kept since the move: {e}")),
     }
 
@@ -172,7 +197,8 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
         }
     });
 
-    let core = brevduva_core::Core::open(&data, key).await.map_err(|e| format!("could not open the mail storage: {e}"))?;
+    let core =
+        brevduva_core::Core::open(&data, key).await.map_err(|e| format!("could not open the mail storage: {e}"))?;
     // the window says once that the key stays in a file (and forgets it once the key is in the keychain)
     if let Err(e) = core.set_data_key_in_file(key_in_file).await {
         log(&format!("could not note where the data key is: {e}"));
@@ -220,7 +246,10 @@ pub fn answer(app: &AppHandle, req: tauri::http::Request<Vec<u8>>, responder: ta
     if req.uri().path() == crate::pagemove::IMPORT_PATH {
         if let Some(html) = crate::pagemove::import_page() {
             let mut r = tauri::http::Response::new(html.into_bytes());
-            r.headers_mut().insert(tauri::http::header::CONTENT_TYPE, tauri::http::HeaderValue::from_static("text/html; charset=utf-8"));
+            r.headers_mut().insert(
+                tauri::http::header::CONTENT_TYPE,
+                tauri::http::HeaderValue::from_static("text/html; charset=utf-8"),
+            );
             responder.respond(r);
             return;
         }
@@ -243,7 +272,11 @@ pub fn answer(app: &AppHandle, req: tauri::http::Request<Vec<u8>>, responder: ta
 /// One stream per webview: a page that loads again (or reconnects) asks anew, and the stream it had stops, as its
 /// channel's callback went with the old page and sending to it would go on succeeding.
 #[tauri::command]
-pub async fn events(app: AppHandle, webview: tauri::Webview, channel: tauri::ipc::Channel<String>) -> Result<(), String> {
+pub async fn events(
+    app: AppHandle,
+    webview: tauri::Webview,
+    channel: tauri::ipc::Channel<String>,
+) -> Result<(), String> {
     let a = adapter(&app).ok_or("Brevduva is starting")?;
     let handle = a.forward_events(move |data| channel.send(data).is_ok());
     keep_stream(webview.label(), handle);
@@ -259,7 +292,8 @@ fn keep_stream(label: &str, handle: tokio::task::AbortHandle) {
 }
 
 /// Each webview's live updates (`events`), by its label.
-static STREAMS: std::sync::Mutex<Option<std::collections::HashMap<String, tokio::task::AbortHandle>>> = std::sync::Mutex::new(None);
+static STREAMS: std::sync::Mutex<Option<std::collections::HashMap<String, tokio::task::AbortHandle>>> =
+    std::sync::Mutex::new(None);
 
 /// A window closed: its stream stops, and is forgotten (each window has a label of its own, so it would stay forever).
 pub fn window_gone(label: &str) {
@@ -292,12 +326,23 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
         };
         let Ok(req) = tauri::http::Request::builder().uri(path).body(Vec::new()) else { return };
         let res = a.answer(req).await;
-        let disposition = res.headers().get(tauri::http::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let disposition = res
+            .headers()
+            .get(tauri::http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         if !res.status().is_success() || !disposition.to_ascii_lowercase().starts_with("attachment") {
-            let why = serde_json::from_slice::<serde_json::Value>(res.body()).ok().and_then(|v| v["error"].as_str().map(str::to_owned)).unwrap_or_else(|| res.status().to_string());
+            let why = serde_json::from_slice::<serde_json::Value>(res.body())
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| res.status().to_string());
             log(&format!("could not download {}: {why}", url.path()));
             let _ = app.run_on_main_thread(move || {
-                rfd::MessageDialog::new().set_title(crate::lang::tr("Download")).set_description(crate::lang::trf("Brevduva could not download this: {0}", &[&why.to_string()])).show();
+                rfd::MessageDialog::new()
+                    .set_title(crate::lang::tr("Download"))
+                    .set_description(crate::lang::trf("Brevduva could not download this: {0}", &[&why.to_string()]))
+                    .show();
             });
             return;
         }
@@ -326,7 +371,13 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
                     Ok(()) => log(&format!("downloaded {name} to {}", to.display())),
                     Err(e) => {
                         log(&format!("could not save {name}: {e}"));
-                        rfd::MessageDialog::new().set_title(crate::lang::tr("Download")).set_description(crate::lang::trf("Brevduva could not save {0}: {1}", &[&name, &e.to_string()])).show();
+                        rfd::MessageDialog::new()
+                            .set_title(crate::lang::tr("Download"))
+                            .set_description(crate::lang::trf(
+                                "Brevduva could not save {0}: {1}",
+                                &[&name, &e.to_string()],
+                            ))
+                            .show();
                     }
                 }
             }
@@ -347,7 +398,11 @@ fn file_name(disposition: &str) -> String {
     }
     let name = utf8.or(plain).unwrap_or_default();
     let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
-    if name.is_empty() || name == "." || name == ".." { "download".into() } else { name }
+    if name.is_empty() || name == "." || name == ".." {
+        "download".into()
+    } else {
+        name
+    }
 }
 
 #[cfg(test)]
@@ -356,7 +411,10 @@ mod tests {
 
     #[test]
     fn file_names_from_the_routes() {
-        assert_eq!(file_name("attachment; filename=\"r_sum_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"), "résumé.pdf");
+        assert_eq!(
+            file_name("attachment; filename=\"r_sum_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"),
+            "résumé.pdf"
+        );
         assert_eq!(file_name("attachment; filename=\"Hello.eml\""), "Hello.eml");
         assert_eq!(file_name("attachment; filename*=UTF-8''..%2F..%2Fetc%2Fpasswd"), "passwd");
         assert_eq!(file_name("attachment"), "download");
@@ -399,7 +457,11 @@ mod tests {
                 return None;
             }
             let got = self.entries.borrow().get(&format!("{service}|{account}")).cloned();
-            if self.wrong { got.map(|k| format!("{k}x")) } else { got }
+            if self.wrong {
+                got.map(|k| format!("{k}x"))
+            } else {
+                got
+            }
         }
         fn set(&self, service: &str, account: &str, key: &str) -> Result<(), String> {
             if self.none {
@@ -411,7 +473,11 @@ mod tests {
     }
 
     fn folder(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("brevduva-key-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!(
+            "brevduva-key-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
