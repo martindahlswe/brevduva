@@ -963,8 +963,12 @@ mod tests {
         // past the moments jiff holds: the zone's offset at the end of them, which is what chrono's rules gave
         assert_eq!(l(9999, 12, 31, 23, 0, 0), 253_402_293_600_000);
         assert_eq!(l(12000, 1, 1, 0, 0, 0), 316_516_201_200_000);
-        assert_eq!(l(-12000, 1, 1, 0, 0, 0), -440_850_646_408_000);
-        assert_eq!(l(0, 1, 1, 0, 0, 0), -62_167_222_408_000);
+        // long ago the zone's offset is its local mean time, which the tz data on each computer has
+        // differently (Stockholm's own or Berlin's), so those are read in a fixed +01:00 zone
+        let fixed = TimeZone::fixed(jiff::tz::offset(1));
+        assert_eq!(local_ms_in(&fixed, -12000, 1, 1, 0, 0, 0), -440_850_646_800_000);
+        assert_eq!(local_ms_in(&fixed, 0, 1, 1, 0, 0, 0), -62_167_222_800_000);
+        assert_eq!(local_ms_in(&fixed, 1, 1, 1, 0, 0, 0), -62_135_600_400_000);
         assert_eq!(l(262_142, 12, 31, 0, 0, 0), 8_210_266_786_800_000);
         assert_eq!(l(262_143, 1, 1, 0, 0, 0), 8_210_266_876_800_000);
     }

@@ -404,13 +404,18 @@ mod tests {
         assert_eq!(rfc2822(&t.to_zoned_datetime(tz())), "Fri, 5 Dec 2025 11:00:00 +0100");
         let t = moment(1_765_533_600_000).unwrap().to_zoned_datetime(TimeZone::fixed(jiff::tz::offset(-5)));
         assert_eq!(rfc2822(&t), "Fri, 12 Dec 2025 05:00:00 -0500");
-        // Stockholm's local mean time before 1879 was +00:53:28, Tehran's +03:25:44: rounded to the minute
+        // offsets in whole seconds (old local mean times: Berlin +00:53:28, Tehran +03:25:44,
+        // New York -04:56:02) are rounded to the minute; fixed zones, since each computer's tz data
+        // has these old times differently
         let old = moment(-23_969_954_632_291).unwrap();
-        assert_eq!(rfc2822(&old.to_zoned_datetime(tz())), "Fri, 4 Jun 1210 00:09:35 +0053");
-        let tehran = TimeZone::get("Asia/Tehran").unwrap();
-        assert_eq!(rfc2822(&old.to_zoned_datetime(tehran)), "Fri, 4 Jun 1210 02:41:51 +0326");
-        let ny = TimeZone::get("America/New_York").unwrap();
-        assert_eq!(rfc2822(&old.to_zoned_datetime(ny)), "Thu, 3 Jun 1210 18:20:05 -0456");
+        let at = |secs| {
+            let zone = TimeZone::fixed(jiff::tz::Offset::from_seconds(secs).unwrap());
+            rfc2822(&old.to_zoned_datetime(zone))
+        };
+        assert_eq!(at(3208), "Fri, 4 Jun 1210 00:09:35 +0053");
+        assert_eq!(at(12344), "Fri, 4 Jun 1210 02:41:51 +0326");
+        assert_eq!(at(-17762), "Thu, 3 Jun 1210 18:20:05 -0456");
+        assert_eq!(at(-17790), "Thu, 3 Jun 1210 18:19:37 -0457");
     }
 
     #[test]
