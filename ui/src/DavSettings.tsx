@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "./api.ts";
 import { ncAt, ncName, useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
@@ -7,7 +7,7 @@ import type { AccountSummary } from "@brevduva/shared";
 import { InvitationSettings, ReminderSettings } from "./CalendarSettings.tsx";
 import { SubscriptionSettings } from "./Subscriptions.tsx";
 import { BookingPages } from "./ShareCalendar.tsx";
-import { Field, useRun } from "./settingsKit.tsx";
+import { Field, useLoad, useRun } from "./settingsKit.tsx";
 import { otherServer } from "./davAddress.ts";
 import { N_, serverText, t, tNode, tn } from "./i18n.ts";
 
@@ -34,7 +34,7 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
   const [version, setVersion] = useState(0);
   const { run, busy, note, setErr } = useRun();
   const load = () => api<DavAccount[]>("/dav/accounts").then((l) => { setList(l); setVersion((v) => v + 1); });
-  useEffect(() => { load().catch((e) => setErr(e.message)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const loaded = useLoad(load, []);
   const reload = () => { load().catch((e) => setErr(e.message)); };
   // each connected Nextcloud whose calendars and contacts are not used yet
   const unused = list ? nc.connections.filter((c) => !list.some((a) => a.useNextcloud && ncAt(nc, a.url)?.id === c.id)) : [];
@@ -45,6 +45,7 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
   const ncAccounts = list?.filter((a) => a.useNextcloud) ?? [], others = list?.filter((a) => !a.useNextcloud) ?? [];
   return (
     <div className="stack">
+      {!list && loaded.view(t("Loading calendar and contact servers…"))}
       {note}
       {ncAccounts.map((a) => <AccountCard key={a.id} account={a} host={many ? ncAt(nc, a.url)?.host : undefined} onChanged={reload} />)}
       {unused.map((c) => (

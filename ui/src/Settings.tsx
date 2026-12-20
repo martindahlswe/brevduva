@@ -25,6 +25,7 @@ import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { N_, systemLang, t, tn, tNode, useLang } from "./i18n.ts";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
+import { searchSettings, placeLabel, type SearchEntry } from "./settingsSearch.ts";
 import { PREFS, TABS, accountInitial, dateStyleExample, ncSubtitle, samePage, sectionOf, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
 import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
@@ -429,7 +430,18 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   const dialog = useDialog();
   useLang();
   // another page: unsaved edits on this one are asked about first
-  const onPage = async (p: SettingsPage) => { if (!samePage(p, page) && (await confirmDiscard(dialog))) setPage(p); };
+  const onPage = async (p: SettingsPage) => { if (samePage(p, page)) return true; if (!(await confirmDiscard(dialog))) return false; setPage(p); return true; };
+  // searching: the cards found stand in for the menu; choosing one opens its page and points at it
+  const [query, setQuery] = useState("");
+  const [mark, setMark] = useState<{ card: string; at: number } | null>(null);
+  const found = query.trim() ? searchSettings(query, { accounts: accounts.length > 0 }) : null;
+  const goTo = async (e: SearchEntry) => {
+    const id = page.kind === "account" && accounts.some((a) => a.id === page.id) ? page.id : accounts[0]?.id;
+    const to: SettingsPage = e.at.kind === "account" ? { kind: "account", id: id!, tab: e.at.tab } : { kind: e.at.kind };
+    if (await onPage(to)) setMark({ card: t(e.card), at: Date.now() });
+  };
+  const panelRef = useRef<HTMLElement>(null);
+  useFoundCard(panelRef, mark);
   const account = page.kind === "account" ? accounts.find((a) => a.id === page.id) : undefined;
   const nav = (active: boolean, onClick: () => void, label: React.ReactNode, sub?: string, open = false) => (
     <button className={`snav-item${active ? " active" : ""}${open ? " open" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick}>
@@ -490,6 +502,20 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     <div className="settings">
       <nav className="settings-nav" aria-label={t("Settings")}>
         <h2>{t("Settings")}</h2>
+        <div className="snav-search">
+          <Icon name="search" size={14} />
+          <input type="search" value={query} placeholder={t("Search settings")} aria-label={t("Search settings")} spellCheck={false}
+            onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery(""); } else if (e.key === "Enter" && found?.[0]) goTo(found[0]); }} />
+        </div>
+        {found ? (
+          <div className="snav-results" role="list" aria-label={t("Settings found")}>
+            {found.length ? found.map((e) => (
+              <div role="listitem" key={`${e.at.kind}:${"tab" in e.at ? e.at.tab : ""}:${e.card}`}>
+                {nav(false, () => goTo(e), t(e.card), e.at.kind === "account" ? `${accounts.find((a) => a.id === (page.kind === "account" ? page.id : "")) ?.name ?? accounts[0]?.name} · ${placeLabel(e.at)}` : placeLabel(e.at))}
+              </div>
+            )) : <p className="hint snav-none">{t("No settings match “{query}”.", { query: query.trim() })}</p>}
+          </div>
+        ) : <>
         {group("settings", t("Preferences"), PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), t(p.label))}</div>))}
         {group("cloud", t("Connections"), <>
           {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
@@ -509,14 +535,40 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
           })}
           {nav(page.kind === "add", () => onPage({ kind: "add" }), <span className="icon-label"><Icon name="plus" size={14} /> {t("Add account")}</span>)}
         </>)}
+        </>}
       </nav>
       <Resizer cssVar="--settings-nav-w" storageKey="brevduva.w.settingsNav" min={200} max={440} label={t("Resize settings list")} />
-      <section className="settings-panel">
+      <section className="settings-panel" ref={panelRef}>
         <header className="settings-head">{section && <div className="settings-crumb">{section}</div>}<h2>{title}</h2><p className="hint">{blurb}</p></header>
         {panel}
       </section>
     </div>
   );
+}
+
+/**
+ * Points at the card a search chose: once its page shows it (a server-backed card may take a moment), it is scrolled to,
+ * opened if it was folded away, and lit up for a moment. Found by its title, as the page writes it.
+ */
+function useFoundCard(panel: React.RefObject<HTMLElement | null>, mark: { card: string; at: number } | null) {
+  useEffect(() => {
+    if (!mark) return;
+    let tries = 0, lit: HTMLElement | null = null, off: ReturnType<typeof setTimeout> | undefined;
+    const find = () => {
+      const heads: HTMLElement[] = panel.current ? Array.from(panel.current.querySelectorAll<HTMLElement>("h3, .fold-card-title")) : [];
+      const head = heads.find((h) => h.textContent?.trim() === mark.card || h.firstChild?.textContent?.trim() === mark.card);
+      if (!head) return false;
+      const card = (head.closest(".card") as HTMLElement | null) ?? head;
+      for (let d = head.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+      card.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      card.classList.add("search-found"); lit = card;
+      off = setTimeout(() => card.classList.remove("search-found"), 2500);
+      return true;
+    };
+    if (find()) return () => { clearTimeout(off); lit?.classList.remove("search-found"); };
+    const timer = setInterval(() => { if (find() || ++tries > 20) clearInterval(timer); }, 100);
+    return () => { clearInterval(timer); clearTimeout(off); lit?.classList.remove("search-found"); };
+  }, [mark, panel]);
 }
 
 /** The colour themes (themes.ts), each drawn as a small picture of the window: header, folder sidebar, list and accent. */

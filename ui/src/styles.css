@@ -649,6 +649,13 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 .settings { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .settings-nav { width: var(--settings-nav-w, 268px); flex-shrink: 0; border-right: 1px solid var(--c-border); background: var(--c-surface); padding: 20px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .settings-nav h2 { padding: 0 12px 4px; }
+/* searching Settings: the field under the title, and the cards found in place of the menu */
+.snav-search { position: relative; margin: 4px 2px 10px; }
+.snav-search > .icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--c-muted); pointer-events: none; }
+.snav-search > input { width: 100%; padding-left: 30px; }
+.snav-results { display: flex; flex-direction: column; gap: 2px; }
+.snav-none { padding: 6px 12px; margin: 0; }
+.card.search-found { box-shadow: 0 0 0 2px var(--c-primary); transition: box-shadow .3s; }
 /* ---- 10a. Settings pages: shared pieces (settingsKit.tsx) ----
    One heading style below a card's title, one way to mark a field optional, one colour input, the provider buttons and
    theme tiles, and small layout helpers that replace one-off inline styles. */
@@ -802,6 +809,7 @@ pre.source.card { overflow: auto; }
   .settings { flex-direction: column; }
   .settings-nav { width: 100%; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--c-border); padding: 8px; gap: 4px; flex-shrink: 0; }
   .settings-nav h2, .snav-group { display: none; }
+  .snav-search { margin: 0; flex: 0 0 160px; }
   .snav-section, .snav-items, .snav-tabs { display: contents; }
   .snav-item { width: auto; white-space: nowrap; } .snav-sub { display: none; }
   .settings-panel { padding: 18px 14px 48px; }

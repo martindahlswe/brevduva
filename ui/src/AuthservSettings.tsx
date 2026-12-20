@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
-import { Field, FoldCard, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, FoldCard, useLoad, useRun, useUnsaved } from "./settingsKit.tsx";
 import { t } from "./i18n.ts";
 
 type Authserv = { ids: string[]; host: string; environment: string[]; suggestion: string | null; trusted: string[] };
@@ -17,9 +17,10 @@ const validNames = (s: string) => s.length <= 2000
 export function AuthservSettings({ account }: { account: AccountSummary }) {
   const [st, setSt] = useState<Authserv | null>(null);
   const [text, setText] = useState("");
-  const { run, busy, note, setErr } = useRun();
+  const { run, busy, note } = useRun();
   const show = (x: Authserv) => { setSt(x); setText(x.ids.join(", ")); };
-  useEffect(() => { api<Authserv>(`/accounts/${account.id}/authserv`).then(show).catch((e) => setErr(e.message)); }, [account.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const loaded = useLoad(() => api<Authserv>(`/accounts/${account.id}/authserv`).then(show), [account.id]);
   const save = (ids: string) => run(async () => {
     show(await api<Authserv>(`/accounts/${account.id}/authserv`, { method: "PUT", body: JSON.stringify({ ids }) }));
   }, t("Saved"));
@@ -30,7 +31,8 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
   const suggestion = st?.suggestion ?? "";
   // folded away (few need it), unless a name is set or one is suggested: then it is worth seeing
   return (
-    <FoldCard title={t("Mail server name")} about={t("Whose sender checks (SPF, DKIM, DMARC) are believed.")} open={!!st && (st.ids.length > 0 || !!suggestion)}>
+    <FoldCard title={t("Mail server name")} about={t("Whose sender checks (SPF, DKIM, DMARC) are believed.")} open={(!!st && (st.ids.length > 0 || !!suggestion)) || !!loaded.error}>
+      {loaded.view(t("Loading the mail server name…"))}
       <p className="hint">
         {t("The name your own mail server writes when it checks a sender (SPF, DKIM and DMARC). Only results with this name are believed when the app decides whether a sender is who they say, for example before loading images by themselves, updating an invitation or offering one-click unsubscribe. A wrong name would let senders vouch for themselves, so only enter the name your mail provider gives.")}
       </p>

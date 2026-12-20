@@ -6,6 +6,38 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-20
+
+### Changed
+
+- **Settings are easier to find.** A search field at the top of Settings finds any setting by its name or by the words
+  you'd look for it with, in English or Swedish ("vacation", "dark mode", "IMAP", "semester"). Choosing a result opens
+  its page and points at it.
+- **One topic per page.** Notifications, Privacy, Appearance and Keyboard each have a page of their own, instead of
+  two shared pages. Links to the old pages still open the right one.
+- **Nextcloud in one card.** With one Nextcloud, its address, how it's connected and one Disconnect button share one
+  card. With several, the main one is marked and holds its address. The choice of app for Talk now sits under Talk.
+- **Settings few people need are folded away** as Advanced: the mail server name, extra connections for other
+  folders, and an account's port and security. They open by themselves when they're set to something other than the
+  usual, for example a connection that isn't encrypted.
+- Smart features has one button to choose a model file you already have, with typing its path folded away. Short
+  lists keep their buttons on the same line as each item. In quiet hours, the days you pick are filled in.
+
+### Fixed
+
+- **The app's own settings no longer disappear when a server doesn't answer.** If the mail service couldn't be
+  reached, Settings › Notifications hid quiet hours, reminders and VIPs, and the Settings window stayed blank. Now
+  only the setting that needs the server says so, with Try again, and the rest can be changed as usual.
+- Cards that load from a server (the mail server name, keys and certificates, calendar servers, reminders, subscribed
+  calendars) show that they're loading, and if loading fails they offer Try again, instead of an error that only
+  leaving the page could clear. Keys and certificates no longer show a loading placeholder forever after an error.
+- An account's name, address and servers are saved together with one Save bar, and leaving with unsaved changes
+  asks first, also for the mail server name.
+- Sync and search: large numbers show with separators in English ("18,240"), and the extra connections choice is
+  hidden for servers that report every folder's changes by themselves, where it changes nothing.
+- Buttons such as Remove and Rename in lists say which item they act on, for screen readers.
+- Texts say "Brevduva" instead of "Mail", and Swedish says "Allmänt" for Preferences.
+
 ## [1.6.1] - 2026-12-20
 
 ### Removed
@@ -1316,7 +1348,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.2
 [1.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.1
 [1.6.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.0
 [1.5.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.1

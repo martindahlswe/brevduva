@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { useDialog } from "./ui.tsx";
-import { Field, useRun } from "./settingsKit.tsx";
+import { Field, useLoad, useRun } from "./settingsKit.tsx";
 import { fmtDateTime } from "./format.ts";
 import { serverText, t, tn } from "./i18n.ts";
 
@@ -33,9 +33,9 @@ export function SubscriptionSettings({ onChanged }: { onChanged?: () => void }) 
   const [list, setList] = useState<Subscription[] | null>(null);
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
-  const { run, busy, note, setErr } = useRun();
+  const { run, busy, note } = useRun();
   const load = () => api<Subscription[]>("/calendar/subscriptions").then(setList);
-  useEffect(() => { load().catch((e) => setErr(e.message)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const loaded = useLoad(load, []);
   const after = async () => { await load(); onChanged?.(); };
 
   const add = (e: React.FormEvent) => {
@@ -56,6 +56,7 @@ export function SubscriptionSettings({ onChanged }: { onChanged?: () => void }) 
   return (
     <section className="card">
       <h3>{t("Subscribed calendars")}</h3>
+      {!list && loaded.view(t("Loading subscribed calendars…"))}
       <p className="hint">{t("Add a calendar from a web address, such as public holidays, school terms, a team's fixtures or an on-call rota. Subscribed calendars are read-only here and are checked for changes every hour.")}</p>
       {list?.map((s) => (
         <div key={s.id} className="dav-row sub-row">
