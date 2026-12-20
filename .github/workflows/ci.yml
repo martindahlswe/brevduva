@@ -31,14 +31,18 @@ jobs:
     name: What the change touches
     # A pull request that changes only documentation (docs/, any .md file, CHANGELOG.md included) or nix/source.json
     # can't change what the packages, the app or the Rust service do: those jobs are skipped for it (a skipped job counts
-    # as passed). The Nix job runs only when the Nix files or this workflow change: it builds the released package
-    # that nix/source.json names, not this checkout. A push to main is judged the same way, by the commit it adds
-    # (squash merges: one commit each), so merging a Nix or docs change doesn't wait for a Mac.
+    # as passed). One that changes only the web UI (ui/src) and its tests (ui/test) can't change the Rust build: it
+    # is packaged and started on Linux alone, without the Rust service's jobs; main still checks it on every system
+    # after the merge. The Nix job runs only when the Nix files or this workflow change: it builds the released package
+    # that nix/source.json names, not this checkout. A push to main is judged by the commit it adds (squash merges: one
+    # commit each), so merging a Nix or docs change doesn't wait for a Mac. The rules: scripts/ci-changes.mjs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
       nix: ${{ steps.diff.outputs.nix }}
+      full: ${{ steps.diff.outputs.full }}
+      systems: ${{ steps.diff.outputs.systems }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,27 +55,15 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          # a push of more than one commit (main only takes squash merges, so not expected): check everything
+          # a push of more than one commit (main only takes squash merges, so not expected): check everything (an
+          # empty list of files does)
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$(git rev-parse HEAD^1 2>/dev/null)" != "$BEFORE" ]; then
-            echo "code=true" >> "$GITHUB_OUTPUT"; echo "nix=true" >> "$GITHUB_OUTPUT"; exit 0
+            files=""
+          else
+            files="$(git diff --name-only HEAD^1 HEAD)"
           fi
-          files="$(git diff --name-only HEAD^1 HEAD)"
           echo "$files"
-          code=false; nix=false
-          # no list of files (should not happen): check everything
-          [ -n "$files" ] || { code=true; nix=true; }
-          while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            case "$f" in
-              docs/*|*.md|nix/source.json) ;;
-              *) code=true ;;
-            esac
-            case "$f" in
-              flake.nix|flake.lock|nix/*|.github/workflows/ci.yml) nix=true ;;
-            esac
-          done <<< "$files"
-          echo "code=$code nix=$nix"
-          echo "code=$code" >> "$GITHUB_OUTPUT"; echo "nix=$nix" >> "$GITHUB_OUTPUT"
+          echo "$files" | node scripts/ci-changes.mjs "$GITHUB_EVENT_NAME" | tee -a "$GITHUB_OUTPUT"
 
   checks:
     name: Typecheck and tests
@@ -100,9 +92,10 @@ jobs:
 
   package:
     name: Package and start (${{ matrix.os }})
-    # The Tauri app on each system, on every change: packaging catches what breaks a release (something a bundle cannot
-    # include, or something it shouldn't: PostgreSQL or Node, which 1.3 dropped), and starting it on an empty data folder
-    # what breaks the app (its database, mail service and window come up)
+    # The Tauri app on each system, on every change (a pull request that changes only the web UI: Linux alone, see the
+    # changes job): packaging catches what breaks a release (something a bundle cannot include, or something it
+    # shouldn't: PostgreSQL or Node, which 1.3 dropped), and starting it on an empty data folder what breaks the app
+    # (its database, mail service and window come up)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON(vars.RUNNERS || '{}')[matrix.os] || matrix.os }}
@@ -116,8 +109,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # as the release: macOS arm64, Windows x64, Linux x64 on the oldest supported Ubuntu
-        os: [macos-latest, ubuntu-22.04, windows-latest]
+        # as the release: macOS arm64, Windows x64, Linux x64 on the oldest supported Ubuntu (ALL_SYSTEMS in
+        # scripts/ci-changes.mjs)
+        os: ${{ fromJSON(needs.changes.outputs.systems) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -275,7 +269,7 @@ jobs:
     # The Rust service against the test stack's mail, calendar and contacts servers (testing/), its answers held to those
     # NCMail's service gave the same requests, recorded in adapters/http/conformance/recorded/
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.full == 'true'
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON(vars.RUNNERS || '{}')['ubuntu-22.04'] || 'ubuntu-22.04' }}
     timeout-minutes: 60
     steps:
@@ -342,7 +336,7 @@ jobs:
     # the test stack and the conformance comparison on a build that records what runs, and the Node tests (screens too).
     # It fails nothing: "CI passed" doesn't wait for it, and a failed step here only leaves the numbers out.
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.full == 'true'
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON(vars.RUNNERS || '{}')['ubuntu-22.04'] || 'ubuntu-22.04' }}
     timeout-minutes: 90
     continue-on-error: true
