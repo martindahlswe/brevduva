@@ -15,10 +15,12 @@ on:
 permissions:
   contents: read
 
-# a newer merge makes the older warm-up pointless
+# One warm-up at a time, each run to the end: cancelling the running one for a newer merge meant that while merges
+# came every few minutes, none finished and nothing was saved. GitHub keeps only the newest waiting run, so a burst of
+# merges costs at most one more warm-up, of the latest main.
 concurrency:
   group: warm-cache
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 # as ci.yml: part of the cache key (rust-cache hashes CMAKE_* and CARGO_*), and the same llama.cpp build
 env:

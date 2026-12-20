@@ -69,3 +69,7 @@ test("pnpm's cache is GitHub's runners' only (a kept runner keeps its store)", (
     assert.doesNotMatch(text, /^\s+cache: pnpm$/m, name);
   }
 });
+
+test("a warm-up runs to the end (a newer merge waits, it doesn't cancel it)", () => {
+  assert.match(warm, /\nconcurrency:\n {2}group: warm-cache\n {2}cancel-in-progress: false\n/);
+});
