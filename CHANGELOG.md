@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-20
+
 ### Removed
 
 - The option to follow your Nextcloud's theme, which never worked in Brevduva, is gone. The colour themes under
@@ -1305,7 +1307,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.1
 [1.6.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.0
 [1.5.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.1
 [1.5.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.0
