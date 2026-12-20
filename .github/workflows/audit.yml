@@ -1,0 +1,49 @@
+name: Audit
+
+# Known security problems in what Brevduva depends on: npm packages (pnpm audit) and Rust crates (cargo audit, the
+# RustSec advisory database). Weekly, and when a lockfile changes, instead of in every pull request's CI: a new advisory
+# is published upstream, not by the change, so it shouldn't fail an unrelated pull request. Not part of "CI passed": a
+# finding is a red run here, to be fixed in a pull request of its own.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  push:
+    branches: [main]
+    paths: [pnpm-lock.yaml, Cargo.lock, .github/workflows/audit.yml]
+  pull_request:
+    paths: [pnpm-lock.yaml, Cargo.lock, .github/workflows/audit.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    name: npm packages (high and above)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm audit --audit-level high
+
+  rust:
+    name: Rust crates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust and cargo-audit
+        run: |
+          # the version rust-toolchain.toml names (rustup reads it in the repository)
+          rustup toolchain install --no-self-update
+          cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit
