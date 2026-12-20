@@ -376,7 +376,10 @@ mod tests {
     #[test]
     #[ignore]
     fn the_real_electrons_blobs() {
-        let Ok(dir) = std::env::var("BREVDUVA_SAFESTORAGE_FIXTURES") else { return };
+        let Ok(dir) = std::env::var("BREVDUVA_SAFESTORAGE_FIXTURES") else {
+            eprintln!("skipped: BREVDUVA_SAFESTORAGE_FIXTURES is not set");
+            return;
+        };
         let mut n = 0;
         for e in std::fs::read_dir(dir).unwrap() {
             let d = e.unwrap().path();

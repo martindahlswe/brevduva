@@ -34,6 +34,19 @@ Tests that need more than the code are marked `#[ignore]` with the reason, and r
 - "needs the test stack's Dovecot": start the test servers first.
 - "needs a model file": set `BREVDUVA_TEST_MODEL` to the path of a GGUF model.
 
+CI runs the ones that need the test servers after the conformance comparison. With the test servers up (and nothing
+else on their ports), one at a time because some share a test user:
+
+```bash
+cargo test -p brevduva-core --lib -- --ignored --test-threads=1 live_sync:: live_shared::
+cargo test -p brevduva-mail --lib -- --ignored --test-threads=1 notify::tests::dovecot_takes_the_shared_namespaces notify::live::
+cargo test -p brevduva-sieve --lib -- --ignored --test-threads=1 managesieve::
+cargo test -p brevduva-dav --lib -- --ignored client::live::
+```
+
+A test switched off for want of a file or a variable says "skipped" when it is run without it, instead of passing
+silently.
+
 CI uses `--profile ci` (release optimisation without LTO), which is much faster to build than `--release`. CI also
 packages and starts the app from that same build (`BREVDUVA_PROFILE=ci`, so `stage.mjs --bundle`, the start checks and
 `bundle-contents.sh` use `target/ci`), so the tests only compile the test programs on top of it. The release itself is
@@ -60,6 +73,17 @@ node adapters/http/conformance/compare.mjs
 ```
 
 [adapters/http/conformance/README.md](../adapters/http/conformance/README.md) explains what is recorded, why, and how to update the answers.
+
+## Coverage
+
+CI's "Coverage (report only)" job runs the Rust tests, the ones that need the test servers and the conformance
+comparison on a build that records what runs (`-C instrument-coverage`), and the Node tests, screens included. It puts
+how many lines each crate and UI folder has covered in the run's summary (`scripts/coverage.mjs`, from LCOV files of
+LLVM's and Node's coverage). The tests themselves don't count: a Rust file is cut at its `#[cfg(test)]` line, and the
+fake servers and test kits (`fake_*.rs`, `live_*.rs`, `scripted.rs`, `testkit.rs`) are left out. The job fails
+nothing, and "CI passed" doesn't wait for it.
+
+`pnpm test:coverage` shows the same for the UI's `.ts` files on your own machine.
 
 ## Window checks
 

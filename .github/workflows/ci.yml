@@ -336,6 +336,98 @@ jobs:
           cargo test -p brevduva-sieve --lib -- --ignored --test-threads=1 managesieve::
           cargo test -p brevduva-dav --lib -- --ignored client::live::
 
+  coverage:
+    name: Coverage (report only)
+    # How much of the code the tests run (scripts/coverage.mjs), in the run's summary: the Rust tests, the ones that need
+    # the test stack and the conformance comparison on a build that records what runs, and the Node tests (screens too).
+    # It fails nothing: "CI passed" doesn't wait for it, and a failed step here only leaves the numbers out.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON(vars.RUNNERS || '{}')['ubuntu-22.04'] || 'ubuntu-22.04' }}
+    timeout-minutes: 90
+    continue-on-error: true
+    env:
+      CARGO_TARGET_DIR: target/coverage
+      RUSTFLAGS: -C instrument-coverage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Linux packages Tauri builds with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev
+      - run: pnpm build
+      - name: The Node tests' coverage
+        run: |
+          node --experimental-strip-types --test --experimental-test-coverage --test-coverage-include-all \
+            '--test-coverage-include=ui/src/**' '--test-coverage-include=ui/shared/**' '--test-coverage-include=src-tauri/notice/**' \
+            --test-reporter=lcov --test-reporter-destination=ui.lcov --test-reporter=dot --test-reporter-destination=stdout \
+            test/*.test.ts
+          node --experimental-strip-types --import ./test/components/setup.mjs --test --experimental-test-coverage \
+            '--test-coverage-include=ui/src/**' '--test-coverage-include=ui/shared/**' \
+            --test-reporter=lcov --test-reporter-destination=screens.lcov --test-reporter=dot --test-reporter-destination=stdout \
+            test/components/*.test.tsx
+      - name: Rust, with LLVM's coverage tools
+        run: |
+          # rustup when the machine's PATH leaves it out (as in the jobs above)
+          if ! command -v rustup >/dev/null; then
+            for d in "${CARGO_HOME:-$HOME/.cargo}/bin" /opt/homebrew/opt/rustup/bin /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$d/rustup" ]; then break; fi; d=
+            done
+            if [ -z "$d" ]; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+              d="${CARGO_HOME:-$HOME/.cargo}/bin"
+            fi
+            export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
+          fi
+          rustup toolchain install stable --profile minimal --no-self-update --component llvm-tools-preview
+          rustup default stable
+          echo "LLVM_BIN=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin" >> "$GITHUB_ENV"
+          echo "LLVM_PROFILE_FILE=$RUNNER_TEMP/profiles/%p-%m.profraw" >> "$GITHUB_ENV"
+      - name: The Rust build from main's last coverage run
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: "false"
+      - name: The test stack's mail servers
+        run: |
+          for i in 1 2 3; do pnpm test:up && exit 0; sleep 20; done
+          exit 1
+      - name: The Rust tests, recorded
+        run: |
+          cargo test --workspace --no-fail-fast
+          cargo test --workspace --no-run --message-format=json \
+            | node -e 'for (const l of require("fs").readFileSync(0, "utf8").split("\n")) { try { const m = JSON.parse(l); if (m.profile?.test && m.executable) console.log(m.executable); } catch {} }' > rust-objects.txt
+      - name: The conformance comparison, recorded
+        run: |
+          cargo build -p brevduva-http
+          echo "$CARGO_TARGET_DIR/debug/brevduva-service" >> rust-objects.txt
+          node adapters/http/conformance/compare.mjs
+      # the same ones as linux-x64's "The Rust tests against the test stack"
+      - name: The Rust tests that need the test stack, recorded
+        run: |
+          cargo test -p brevduva-core --lib -- --ignored --test-threads=1 live_sync:: live_shared::
+          cargo test -p brevduva-mail --lib -- --ignored --test-threads=1 notify::tests::dovecot_takes_the_shared_namespaces notify::live::
+          cargo test -p brevduva-sieve --lib -- --ignored --test-threads=1 managesieve::
+          cargo test -p brevduva-dav --lib -- --ignored client::live::
+      - name: The numbers
+        if: always()
+        run: |
+          "$LLVM_BIN/llvm-profdata" merge -sparse "$RUNNER_TEMP"/profiles/*.profraw -o rust.profdata
+          objects=(); while read -r o; do [ -f "$o" ] && objects+=(-object "$o"); done < rust-objects.txt
+          "$LLVM_BIN/llvm-cov" export -format=lcov "${objects[@]}" -instr-profile=rust.profdata \
+            --ignore-filename-regex='(\.cargo|/rustc/|/rustlib/|target/)' > rust.lcov
+          node scripts/coverage.mjs rust.lcov ui.lcov screens.lcov
+
   passed:
     name: CI passed
     # One check for the ruleset to require: every job above passed, or was skipped because the change can't affect it
