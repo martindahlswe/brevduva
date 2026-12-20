@@ -494,7 +494,8 @@ static UNSENT: Mutex<Option<HashMap<String, (String, String)>>> = Mutex::new(Non
 
 /// A reply typed into the notification of message `id`: sent by the service as the composer sends one, and the
 /// notification goes. An empty one opens the composer instead; one that can't be sent leaves a notice whose click
-/// opens the composer with it.
+/// opens the composer with it. (macOS and Windows: Linux's notifications take no typed reply.)
+#[cfg_attr(all(unix, not(target_os = "macos")), allow(dead_code))]
 pub(crate) fn replied(app: &AppHandle, id: &str, text: &str) {
     eprintln!("[spike] notification reply: {id}");
     if text.trim().is_empty() {
