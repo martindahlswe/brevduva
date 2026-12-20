@@ -95,10 +95,13 @@ roxmltree = "0.21"
 # the smart features: a language model run on this computer (llama.cpp through its Rust binding, core/llm)
 llama-cpp-2 = { version = "0.1.161", default-features = false }
 
-# the app's release build: small and fast (profiles only count here, at the workspace root)
+# the app's release build: small and fast (profiles only count here, at the workspace root). Thin LTO over 16 codegen
+# units, not fat LTO over one: measured on 1.6.1 (Apple silicon), the build from scratch took 175 s instead of 377 s
+# and a rebuild after a change to the app 60 s instead of 205 s; the app starts as fast (0.27–0.31 s to its
+# database) and is 2.7 MB larger to download (19.9 MB instead of 17.3 MB compressed)
 [profile.release]
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 
 # CI's Rust tests (cargo test --profile ci): the release build's optimisation, without its whole-program link step (LTO,
