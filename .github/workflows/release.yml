@@ -118,8 +118,8 @@ jobs:
             fi
             echo "rustup from $d"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
           fi
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+          # the version rust-toolchain.toml names (rustup reads it in the repository)
+          rustup toolchain install --no-self-update
           npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.13.0
           bin="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
           if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -w "$bin").cmd"; fi

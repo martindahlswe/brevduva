@@ -1,0 +1,8 @@
+# The Rust that builds Brevduva, here and in CI: one version, so a new Rust release changes nothing until it is
+# chosen (a pull request that only bumps this line, and builds everything once). rustup reads this file in the
+# repository; CI installs it with `rustup toolchain install`. test/toolchain.test.ts keeps it a pinned version.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+# the formatter and the linter, which a stable toolchain from rustup has and a minimal one lacks
+components = ["rustfmt", "clippy"]

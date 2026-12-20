@@ -24,8 +24,9 @@ calendars and contacts are handled by a Rust core on SQLite, which runs inside t
 
 ## Setting up
 
-You need Node.js 22 or later (CI uses the version in `.nvmrc`), pnpm, git and Rust, plus what [Tauri needs on your
-system](https://tauri.app/start/prerequisites/).
+You need Node.js 22 or later (CI uses the version in `.nvmrc`), pnpm, git and Rust through rustup (it installs the
+version `rust-toolchain.toml` names the first time you build), plus what [Tauri needs on your
+system](https://tauri.app/start/prerequisites/). A Rust update is a pull request that changes only that file.
 
 ```bash
 git clone https://github.com/martindahlswe/brevduva.git
