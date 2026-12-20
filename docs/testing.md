@@ -39,6 +39,10 @@ packages and starts the app from that same build (`BREVDUVA_PROFILE=ci`, so `sta
 `bundle-contents.sh` use `target/ci`), so the tests only compile the test programs on top of it. The release itself is
 always built with `release`.
 
+On GitHub's runners (pull requests) CI starts from the Rust build `warm-cache.yml` saves after each merge to main;
+runners kept between jobs keep their own build folder and use no cache. `test/workflows.test.ts` checks that the two
+workflows still build the same things under the same cache keys.
+
 ## UI and script tests
 
 `pnpm test` runs `test/*.test.ts` with Node's own test runner (`node --test`, TypeScript by stripping types). Most test
