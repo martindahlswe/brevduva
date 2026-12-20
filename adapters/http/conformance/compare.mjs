@@ -1512,7 +1512,14 @@ try {
 } finally {
   for (const p of proxies) await p.down().catch(() => {});
   for (const n of ncs) await n.close().catch(() => {});
-  rust.child.kill();
+  // Ctrl-C's signal: the service stops cleanly on it, so a coverage build (CI's coverage job) writes what it recorded
+  if (rust.child.exitCode === null) {
+    rust.child.kill("SIGINT");
+    await new Promise((done) => {
+      const late = setTimeout(() => { rust.child.kill(); done(); }, 15_000);
+      rust.child.once("exit", () => { clearTimeout(late); done(); });
+    });
+  }
   rmSync(data, { recursive: true, force: true });
 }
 const asked = checks.filter((c) => !c.run).length;

@@ -60,6 +60,8 @@ the message list and the calendar): it is quicker to test there than through a r
 When you change how the core answers the UI, also run the conformance comparison, and for changes to windows, menus
 or the tray, the window checks: both are in [docs/testing.md](docs/testing.md).
 
+Every new or changed feature comes with tests, and every bug fix with a test that fails without it.
+
 Pull requests go against `main` and are squash-merged.
 
 CI builds the packages for macOS, Linux and Windows from every pull request. A pull request that changes only

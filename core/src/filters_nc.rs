@@ -542,7 +542,10 @@ mod tests {
     async fn live_filters_through_nextcloud() {
         use crate::accounts::{AccountInput, ServerInput};
         use crate::store::rusqlite::params;
-        let Ok(spec) = std::env::var("BREVDUVA_NC_LIVE") else { return };
+        let Ok(spec) = std::env::var("BREVDUVA_NC_LIVE") else {
+            eprintln!("skipped: BREVDUVA_NC_LIVE is not set");
+            return;
+        };
         let user = std::env::var("BREVDUVA_NC_LIVE_USER").unwrap_or_else(|_| "u38@example.test".into());
         let [base, nc_user, nc_pw] = spec.splitn(3, '|').map(str::to_string).collect::<Vec<_>>().try_into().unwrap();
         let dir = tempfile::tempdir().unwrap();
