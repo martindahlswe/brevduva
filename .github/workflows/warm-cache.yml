@@ -1,0 +1,105 @@
+name: Warm cache
+
+# The Rust build that pull requests start from. A pull request's CI runs on GitHub's runners and can only use what a
+# run on main saved there; main's own CI may run on kept runners instead (vars.RUNNERS), which keep their build folder
+# and save nothing. So after every merge this builds, on GitHub's runners, what CI's package and server jobs build, and
+# saves it under the keys those jobs restore (rust-cache's shared-key: package and linux-x64). Nothing here is checked:
+# it isn't part of "CI passed", and a runner that can't be had (macOS now and then) only leaves that system's pull
+# requests building from the run before.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer merge makes the older warm-up pointless
+concurrency:
+  group: warm-cache
+  cancel-in-progress: true
+
+# as ci.yml: part of the cache key (rust-cache hashes CMAKE_* and CARGO_*), and the same llama.cpp build
+env:
+  GGML_AVX: "ON"
+  GGML_AVX2: "ON"
+  GGML_FMA: "ON"
+  GGML_F16C: "ON"
+  CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: "ON"
+
+jobs:
+  package:
+    name: Package build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    # what ci.yml's package job builds: the packages' ci-profile build (bench feature) and every crate's tests
+    env:
+      BREVDUVA_PROFILE: ci
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Linux packages Tauri builds with
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev file rpm
+      - name: Rust and Tauri's command-line tool
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.13.0
+          bin="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -w "$bin").cmd"; fi
+          echo "BREVDUVA_TAURI=$bin" >> "$GITHUB_ENV"
+      - name: The Rust build pull requests start from
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: package
+          cache-bin: "false"
+      - run: pnpm build
+      - name: The packages' build
+        shell: bash
+        run: node src-tauri/stage.mjs --bundle --bench
+      - name: The tests' build
+        run: cargo test --profile ci --workspace --no-run
+
+  linux-x64:
+    name: Server tests build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    # what ci.yml's linux-x64 job builds: the Rust service and the crates' tests in the debug build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: The Rust build pull requests start from
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-x64
+          cache-bin: "false"
+      - run: cargo build -p brevduva-http
+      # one crate at a time, as ci.yml runs them (together, Cargo could pick other features and build other things)
+      - name: The server tests' build
+        run: |
+          cargo test -p brevduva-core --lib --no-run
+          cargo test -p brevduva-mail --lib --no-run
+          cargo test -p brevduva-sieve --lib --no-run
+          cargo test -p brevduva-dav --lib --no-run
