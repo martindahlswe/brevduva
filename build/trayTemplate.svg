@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="190 170 730 640">
   <!-- The menu bar icon on a Mac: a template image (black and transparent only; macOS colours it for light and dark menu
-       bars). The pigeon of icon.svg with its letter, the eye and the near wing cut out. scripts/tray-icons.cjs makes the PNGs. -->
+       bars). The pigeon of icon.svg with its letter, the eye and the near wing cut out. scripts/tray-icons.mjs makes the PNGs. -->
   <defs><mask id="m"><rect x="0" y="0" width="1024" height="1024" fill="#fff"/>
     <circle cx="810" cy="430" r="22" fill="#000"/>
     <path d="M430 520 C 400 400, 440 270, 560 190 C 600 290, 600 420, 540 530 C 510 560, 460 560, 430 520 Z" fill="none" stroke="#000" stroke-width="26"/>
