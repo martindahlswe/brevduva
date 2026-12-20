@@ -3,7 +3,7 @@
 // Rust: lines from a file's #[cfg(test)] module on, tests/ folders and the test-only files (live_*, fake_*, scripted.rs,
 // testkit.rs) are left out, so the tests themselves don't count as covered code. Prints a Markdown table, also to $GITHUB_STEP_SUMMARY when set.
 // Report only: it fails on nothing.
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 
 const root = resolve(new URL("..", import.meta.url).pathname);
@@ -31,10 +31,32 @@ function read(path) {
   return files;
 }
 
-const totals = new Map();
-const perFile = [];
+// one file in several LCOV files (the UI's tests and its screens' tests): a line counts as run if any of them ran it
+const merged = new Map();
 for (const path of process.argv.slice(2)) {
   for (const [file, lines] of read(path)) {
+    const m = merged.get(file) ?? new Map();
+    for (const [n, c] of lines) m.set(n, Math.max(m.get(n) ?? 0, c));
+    merged.set(file, m);
+  }
+}
+// UI files no test loads aren't in Node's LCOV at all (a screen no test renders): they count with every line that isn't
+// blank or only a comment, none of them run
+for (const dir of ["ui/src", "ui/shared"]) {
+  if (!existsSync(resolve(root, dir))) continue;
+  for (const rel of readdirSync(resolve(root, dir), { recursive: true })) {
+    const file = resolve(root, dir, rel);
+    if (!/\.(ts|tsx)$/.test(file) || /\.d\.ts$|\.test\.tsx?$/.test(file) || file.includes("node_modules") || merged.has(file)) continue;
+    const m = new Map();
+    readFileSync(file, "utf8").split("\n").forEach((s, i) => { if (s.trim() && !/^\s*(\/\/|\/?\*)/.test(s)) m.set(i + 1, 0); });
+    merged.set(file, m);
+  }
+}
+
+const totals = new Map();
+const perFile = [];
+{
+  for (const [file, lines] of merged) {
     const rel = relative(root, file);
     if (rel.startsWith("..") || rel.includes("node_modules") || rel.startsWith("test/") || rel.includes("/tests/")) continue;
     // test-only files: live tests, and the fake servers and kits other crates' tests use (test-support feature)
