@@ -2,7 +2,7 @@
  * Repeat rules (RFC 5545 RRULE) as the custom repeat dialog shows them, and back: every N days, weeks, months or years;
  * chosen weekdays; "the 2nd Tuesday", "the last weekday" or "the last day" of the month; ending never, on a day or after
  * a number of times. A rule this can't show (BYHOUR, several BYMONTHDAYs, BYWEEKNO and the like) reads as null: the
- * editor calls it "Custom repeat" and leaves it as it is. No DOM here, so the tests run it as it is (test/repeat.test.ts).
+ * editor calls it "Custom repeat" and leaves it as it is. No DOM here, so the tests run it as it is (ui/test/repeat.test.ts).
  * The words are English or Swedish (i18n.ts): Swedish says the rule its own way ("Varannan vecka på måndag och onsdag"),
  * so it has its own describer rather than translated pieces.
  */

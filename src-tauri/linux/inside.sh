@@ -8,11 +8,11 @@
 set -euo pipefail
 
 sync() {
-  mkdir -p /work/build /work/ui
+  mkdir -p /work/assets /work/ui
   rsync -a --delete --exclude target --exclude gen /repo/src-tauri/ /work/src-tauri/
   for d in core adapters; do rsync -a --delete /repo/$d/ /work/$d/; done
   cp /repo/Cargo.toml /repo/Cargo.lock /work/
-  rsync -a --delete /repo/build/ /work/build/
+  rsync -a --delete /repo/assets/ /work/assets/
   rsync -a --delete /repo/ui/dist/ /work/ui/dist/
   cp /repo/package.json /repo/CHANGELOG.md /work/ # (the shell builds the release notes in: updater.rs)
 }

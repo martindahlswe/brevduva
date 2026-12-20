@@ -370,12 +370,13 @@ jobs:
         run: |
           node --experimental-strip-types --test --experimental-test-coverage --test-coverage-include-all \
             '--test-coverage-include=ui/src/**' '--test-coverage-include=ui/shared/**' '--test-coverage-include=src-tauri/notice/**' \
+            '--test-coverage-exclude=**/test/**' \
             --test-reporter=lcov --test-reporter-destination=ui.lcov --test-reporter=dot --test-reporter-destination=stdout \
-            test/*.test.ts
-          node --experimental-strip-types --import ./test/components/setup.mjs --test --experimental-test-coverage \
+            ui/test/*.test.ts src-tauri/notice/test/*.test.ts scripts/test/*.test.ts
+          node --experimental-strip-types --import ./ui/test/components/setup.mjs --test --experimental-test-coverage \
             '--test-coverage-include=ui/src/**' '--test-coverage-include=ui/shared/**' \
             --test-reporter=lcov --test-reporter-destination=screens.lcov --test-reporter=dot --test-reporter-destination=stdout \
-            test/components/*.test.tsx
+            ui/test/components/*.test.tsx
       - name: Rust, with LLVM's coverage tools
         run: |
           # rustup when the machine's PATH leaves it out (as in the jobs above)

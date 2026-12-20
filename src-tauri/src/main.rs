@@ -133,7 +133,7 @@ fn repo_root() -> PathBuf {
 
 /// window.brevduvaDesktop, with how this window was made filled in.
 fn bridge_script() -> String {
-    let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../build/icon.svg"));
+    let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../assets/icon.svg"));
     let native = json!({
         // on a Mac the page's header is the title bar (traffic lights over it), as in src/main.ts
         "chrome": cfg!(target_os = "macos"),

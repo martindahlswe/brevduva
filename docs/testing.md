@@ -6,7 +6,7 @@ the window checks are partly run by CI and partly by hand.
 | Kind | Where | Run with | Needs |
 | --- | --- | --- | --- |
 | Rust tests | inside each crate (`#[cfg(test)]`, `tests/`) | `cargo test -p <crate>` | nothing; some need the test servers or a model file (below) |
-| UI and script tests | `test/*.test.ts` | `pnpm test` | Node only |
+| Node tests | `ui/test/`, `src-tauri/notice/test/`, `scripts/test/` | `pnpm test` | Node only |
 | Conformance | `adapters/http/conformance/` | `node adapters/http/conformance/compare.mjs` | the test servers, a debug build of `brevduva-http` |
 | Window checks | `src-tauri/checks/` | see below | a bench or debug build of the app |
 
@@ -53,13 +53,18 @@ packages and starts the app from that same build (`BREVDUVA_PROFILE=ci`, so `sta
 always built with `release`.
 
 On GitHub's runners (pull requests) CI starts from the Rust build `warm-cache.yml` saves after each merge to main;
-runners kept between jobs keep their own build folder and use no cache. `test/workflows.test.ts` checks that the two
+runners kept between jobs keep their own build folder and use no cache. `scripts/test/workflows.test.ts` checks that the two
 workflows still build the same things under the same cache keys.
 
-## UI and script tests
+## Node tests
 
-`pnpm test` runs `test/*.test.ts` with Node's own test runner (`node --test`, TypeScript by stripping types). Most test
-logic from `ui/src/` that doesn't need a browser (calendar drag, shortcuts, fuzzy search…); a few test the update notice.
+`pnpm test` runs three folders with Node's own test runner (`node --test`, TypeScript by stripping types):
+
+- `ui/test/`: logic from `ui/src/` that doesn't need a browser (calendar drag, shortcuts, fuzzy search…), and in
+  `ui/test/components/` some of the UI's screens, rendered (`pnpm test:components`).
+- `src-tauri/notice/test/`: the window's update notice and the 0.11 updater it came from.
+- `scripts/test/`: the build and release tooling (`version.mjs`, the Rust version pin, the tray icons, the build folder, the workflows'
+  caches).
 
 ## Conformance
 

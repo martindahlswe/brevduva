@@ -1,6 +1,6 @@
 /**
  * The pure parts of the smart folders (SmartFolders.tsx), "Make a filter from this message" (MakeFilter.tsx) and the
- * Tasks view (Tasks.tsx): no React, no page, so they are tested on their own (test/extras.test.ts).
+ * Tasks view (Tasks.tsx): no React, no page, so they are tested on their own (ui/test/extras.test.ts).
  */
 import { t } from "./i18n.ts";
 

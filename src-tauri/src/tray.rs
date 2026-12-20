@@ -135,12 +135,12 @@ fn line_index(id: &str) -> Option<usize> {
     id.strip_prefix(LINE).and_then(|i| i.parse::<usize>().ok())
 }
 
-/// The pictures in build/tray, built into the binary so a bundled app doesn't need the repository.
+/// The pictures in assets/tray, built into the binary so a bundled app doesn't need the repository.
 macro_rules! pictures {
     ($($name:literal),* $(,)?) => {
         fn picture(name: &str) -> Option<Image<'static>> {
             let bytes: &'static [u8] = match name {
-                $($name => include_bytes!(concat!("../../build/tray/", $name)),)*
+                $($name => include_bytes!(concat!("../../assets/tray/", $name)),)*
                 _ => return None,
             };
             Image::from_bytes(bytes).map_err(|e| eprintln!("[spike] tray picture {name}: {e}")).ok()

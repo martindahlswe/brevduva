@@ -1,1 +1,1 @@
-{ "extends": "./tsconfig.base.json", "compilerOptions": { "types": ["node"], "module": "ESNext", "moduleResolution": "Bundler", "jsx": "react-jsx" }, "include": ["test", "src-tauri/notice"] }
+{ "extends": "./tsconfig.base.json", "compilerOptions": { "types": ["node"], "module": "ESNext", "moduleResolution": "Bundler", "jsx": "react-jsx" }, "include": ["ui/test", "src-tauri/notice", "scripts/test"] }
