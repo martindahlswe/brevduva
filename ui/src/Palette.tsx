@@ -149,7 +149,7 @@ export function Palette({ onClose, folders, labels, saved, accountId, onFolder, 
           {!shown.length && <li className="palette-empty hint" role="presentation">{t("Nothing to do here yet. Open a message to act on it.")}</li>}
         </ul>
         <div className="sr-only" aria-live="polite">{tn("{count} result", "{count} results", shown.length)}</div>
-        <div className="palette-foot hint"><span>{tNode("{keys} to move", { keys: <><kbd>↑</kbd> <kbd>↓</kbd></> })}</span><span>{tNode("{key} to choose", { key: <kbd>Enter</kbd> })}</span><span>{t("Shortcuts can be changed in {where}", { where: settingsPath(t("Appearance and keyboard")) })}</span></div>
+        <div className="palette-foot hint"><span>{tNode("{keys} to move", { keys: <><kbd>↑</kbd> <kbd>↓</kbd></> })}</span><span>{tNode("{key} to choose", { key: <kbd>Enter</kbd> })}</span><span>{t("Shortcuts can be changed in {where}", { where: settingsPath(t("Keyboard")) })}</span></div>
       </div>
     </div>
   );

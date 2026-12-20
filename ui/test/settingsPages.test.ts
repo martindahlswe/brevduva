@@ -16,6 +16,12 @@ test("every page and tab has a name and a blurb, each id once", () => {
   assert.equal(s.tabOf("gone" as any).id, "account");
 });
 
+test("one topic a page, and the old pages' ids still there (links to them open the page they meant)", () => {
+  assert.deepEqual(s.PREFS.map((p) => p.id), ["reading", "writing", "notifications", "privacy", "look", "keyboard", "smart"]);
+  assert.deepEqual(s.PREFS.map((p) => p.label.split("|")[0]), ["Reading", "Writing", "Notifications", "Privacy", "Appearance", "Keyboard", "Smart features"]);
+  for (const id of ["notifications", "keyboard"] as const) assert.equal(s.sectionOf(id), "Preferences");
+});
+
 test("a page's section, and whether two pages are the same", () => {
   assert.equal(s.sectionOf("reading"), "Preferences");
   assert.equal(s.sectionOf("smart"), "Preferences");

@@ -16,7 +16,7 @@ const GROUPS = [N_("Move around"), N_("Go to"), N_("Act on messages"), N_("Views
 const NEXT_KEY = 900;
 
 /**
- * Settings › Appearance and keyboard: every command with its shortcut. Click Change and press the new keys (a sequence
+ * Settings › Keyboard: every command with its shortcut. Click Change and press the new keys (a sequence
  * too: press them one after the other); clashes are shown under the command; Reset puts one or all back. Kept on this
  * computer, like the theme (prefs.ts), and used at once by the keys, the palette and the list of shortcuts.
  */
@@ -110,7 +110,7 @@ type QuickCompose = { enabled: boolean; shortcut: string };
 const WAIT_HINT = { modifier: "", "needs-modifier": N_("Hold Ctrl, Alt or ⌘ (or the Windows key) with it."), unknown: N_("That key can't be used. Try a letter, a digit or F1–F12.") } as const;
 
 /**
- * Desktop app, Settings › Appearance and keyboard: the system-wide shortcut that opens a new message from anywhere
+ * Desktop app, Settings › Keyboard: the system-wide shortcut that opens a new message from anywhere
  * (quick.rs), on or off, and its keys, recorded as the app's own shortcuts are. Kept by the service
  * (/api/desktop/quick-compose); the app registers it with the system after each change and says when the system refuses.
  */

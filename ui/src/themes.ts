@@ -9,7 +9,7 @@ import "./themes/kde.css";
 import "./themes/gnome.css";
 
 /**
- * The colour themes offered under Settings > Appearance and keyboard (their CSS is in themes/). "Automatic" is the
+ * The colour themes offered under Settings > Appearance (their CSS is in themes/). "Automatic" is the
  * built-in look: a blue accent, light or dark as the system is set. The choice is kept in this browser (like the list
  * density) so it applies before the first paint.
  */

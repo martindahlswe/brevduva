@@ -26,7 +26,6 @@ const sv: Catalogue = {
   "Reminder set for {when}. If nobody replies by then, the message comes back to your Inbox.": "Påminnelse inställd till {when}. Om ingen har svarat då kommer meddelandet tillbaka till din inkorg.",
   "Reminder cancelled": "Påminnelsen togs bort",
   "Images from everyone at {domain} will load automatically. You can change this in {place}.": "Bilder från alla på {domain} visas automatiskt. Du kan ändra det under {place}.",
-  "Notifications and privacy": "Notiser och integritet",
   "Images from {sender} will load automatically. You can change this in {place}.": "Bilder från {sender} visas automatiskt. Du kan ändra det under {place}.",
   "Read receipt sent to {address}": "Läskvitto skickat till {address}",
   "Message actions": "Åtgärder för meddelandet",

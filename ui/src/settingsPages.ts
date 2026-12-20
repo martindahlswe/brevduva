@@ -7,13 +7,17 @@ import type { NcState } from "./nc.ts";
 import { N_, intlLocale, t } from "./i18n.ts";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
-export type PrefPage = "reading" | "writing" | "privacy" | "look" | "smart";
+export type PrefPage = "reading" | "writing" | "notifications" | "privacy" | "look" | "keyboard" | "smart";
 
 export const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: N_("Reading"), blurb: N_("How messages are listed, the split inbox, and what happens when a sender asks for a read receipt.") },
   { id: "writing", label: N_("Writing"), blurb: N_("Sending, rich or plain text, read receipts you ask for, templates and signatures.") },
-  { id: "privacy", label: N_("Notifications and privacy"), blurb: N_("Notifications for new mail and calendar events, quiet hours, VIPs, what is kept on this computer, and whose images load by themselves.") },
-  { id: "look", label: N_("Appearance and keyboard"), blurb: N_("Theme, message list, language, dates and times, and keyboard shortcuts.") },
+  // one topic a page (until 1.6.2 notifications shared a page with privacy, and the shortcuts one with the look):
+  // "privacy" and "look" are still those pages' ids, so a link to either still opens the page it means
+  { id: "notifications", label: N_("Notifications|on this computer"), blurb: N_("Notifications for new mail and calendar events, quiet hours, and your VIPs.") },
+  { id: "privacy", label: N_("Privacy"), blurb: N_("What is kept on this computer, whose images load by themselves, Spotlight and crash reports.") },
+  { id: "look", label: N_("Appearance"), blurb: N_("Theme, language, dates and times, and the message list.") },
+  { id: "keyboard", label: N_("Keyboard"), blurb: N_("Keyboard shortcuts, and the shortcut that opens a new message from anywhere.") },
   { id: "smart", label: N_("Smart features"), blurb: N_("Summaries, suggested replies, what you need to do, writing help, translation and search in plain words, by a language model on this computer. Off until you turn them on.") },
 ];
 

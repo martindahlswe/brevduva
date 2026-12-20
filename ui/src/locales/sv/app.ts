@@ -113,7 +113,6 @@ const sv: Catalogue = {
   "find": "hitta",
   // ---- the list of shortcuts (Help.tsx)
   "{palette} finds any command, folder, label or person. Right-click, the menu key or {keys} opens more actions for whatever has the focus. Shortcuts can be changed in {where}.": "{palette} hittar alla kommandon, mappar, etiketter och personer. Högerklick, menytangenten eller {keys} öppnar fler åtgärder för det som har fokus. Kortkommandon kan ändras under {where}.",
-  "Appearance and keyboard": "Utseende och tangentbord",
   "With messages selected, these act on the selection.": "När meddelanden är markerade gäller de här de markerade.",
   "Mouse": "Mus",
   "Right-click": "Högerklick",

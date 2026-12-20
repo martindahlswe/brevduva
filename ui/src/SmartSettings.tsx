@@ -1,3 +1,4 @@
+import { Icon } from "./icons.tsx";
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
@@ -46,6 +47,12 @@ export function SmartSettings() {
   // a processor the engine can't run on: nothing to download or choose (the server refuses it too)
   const unsupported = s.supported === false;
 
+  const pathRow = (
+    <div className="row smart-path-row">
+      <input className="grow" aria-label={t("Model file path")} placeholder={t("/path/to/model.gguf")} value={path} spellCheck={false} onChange={(e) => setPath(e.target.value)} />
+      <button className="btn sm" disabled={busy || unsupported || !path.trim() || path === s.file?.path} onClick={() => applyFile(path.trim())}>{t("Use this file")}</button>
+    </div>
+  );
   return (
     <>
       <section className="card">
@@ -113,11 +120,17 @@ export function SmartSettings() {
               <span><b>{t("A model file you already have")}</b>
                 <span className="field-hint">{t("Any instruct model in GGUF format that llama.cpp can run. Its licence is yours to check.")}</span></span>
             </label>
-            <div className="row list-row-actions">
-              {tauri && <button className="btn sm" disabled={busy || unsupported} onClick={chooseFile}>{t("Use a model file I already have…")}</button>}
-              <input className="grow" style={{ flex: "1 1 220px" }} aria-label={t("Model file path")} placeholder={t("/path/to/model.gguf")} value={path} spellCheck={false} onChange={(e) => setPath(e.target.value)} />
-              <button className="btn sm" disabled={busy || unsupported || !path.trim() || path === s.file?.path} onClick={() => applyFile(path.trim())}>{t("Use this file")}</button>
-            </div>
+            {/* one way to pick it: the system's file chooser in the desktop app (its path typed in, folded away, for those
+                who'd rather), or the path alone where there is no chooser */}
+            {tauri && <div className="row list-row-actions">
+              <button className="btn sm" disabled={busy || unsupported} onClick={chooseFile}>{t("Choose a file…")}</button>
+            </div>}
+            {tauri ? (
+              <details className="manual smart-path">
+                <summary><Icon name="chevronRight" size={14} />{t("Or type its path")}</summary>
+                {pathRow}
+              </details>
+            ) : pathRow}
             {s.file && !s.file.found && <div className="note warning">{t("The file {path} is no longer there.", { path: s.file.path })}</div>}
           </div>
         </div>

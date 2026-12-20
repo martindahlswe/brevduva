@@ -348,7 +348,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
 
   const fromDomain = m.fromAddr.split("@")[1]?.toLowerCase() ?? "";
   const alwaysImages = async (sender: string) => {
-    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: sender.startsWith("@") ? t("Images from everyone at {domain} will load automatically. You can change this in {place}.", { domain: sender.slice(1), place: settingsPath(t("Notifications and privacy")) }) : t("Images from {sender} will load automatically. You can change this in {place}.", { sender, place: settingsPath(t("Notifications and privacy")) }) }); }
+    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: sender.startsWith("@") ? t("Images from everyone at {domain} will load automatically. You can change this in {place}.", { domain: sender.slice(1), place: settingsPath(t("Privacy")) }) : t("Images from {sender} will load automatically. You can change this in {place}.", { sender, place: settingsPath(t("Privacy")) }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   // a read receipt is sent or declined once; either way it is not asked again
