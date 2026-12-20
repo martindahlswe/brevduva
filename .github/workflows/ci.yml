@@ -97,7 +97,8 @@ jobs:
           rustup toolchain install --no-self-update
       - name: The core has no HTTP, Tauri or UI dependencies
         run: bash scripts/check-core.sh
-      # the layout rustfmt.toml sets: run `cargo fmt --all` before committing
+      # the layout rustfmt.toml sets (the code was formatted once, in a commit .git-blame-ignore-revs names): run
+      # `cargo fmt --all` before committing
       - name: The Rust code is formatted
         run: cargo fmt --all --check
 

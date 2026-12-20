@@ -110,3 +110,10 @@ test("the dependency audits are audit.yml's: weekly and on lockfile changes, not
   assert.match(audit, /\n {2}schedule:\n {4}- cron:/);
   for (const lock of ["pnpm-lock.yaml", "Cargo.lock"]) assert.ok((audit.match(new RegExp(lock.replace(".", "\\."), "g")) ?? []).length >= 2, lock);
 });
+
+test("the one-time formatting commit is left out of git blame", () => {
+  const revs = readFileSync(new URL("../../.git-blame-ignore-revs", import.meta.url), "utf8");
+  const commits = revs.split("\n").filter((l) => l && !l.startsWith("#"));
+  assert.ok(commits.length >= 1);
+  for (const c of commits) assert.match(c, /^[0-9a-f]{40}$/, c);
+});
