@@ -86,12 +86,12 @@ pub(crate) async fn compress(req: Request, next: Next) -> Response {
     }
     if compressible(&ctype) {
         parts.headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
-        if bytes.len() >= THRESHOLD {
-            if let Some((enc, out)) = chosen(&accept).and_then(|e| encode(e, &bytes).map(|o| (e, o))) {
-                parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
-                parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(out.len()));
-                return Response::from_parts(parts, Body::from(out));
-            }
+        if bytes.len() >= THRESHOLD
+            && let Some((enc, out)) = chosen(&accept).and_then(|e| encode(e, &bytes).map(|o| (e, o)))
+        {
+            parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
+            parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(out.len()));
+            return Response::from_parts(parts, Body::from(out));
         }
     }
     Response::from_parts(parts, Body::from(bytes))

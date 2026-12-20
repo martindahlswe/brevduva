@@ -643,10 +643,11 @@ impl Core {
         let limits = limits(kind);
         let max_seconds = (LOAD + PREFILL + limits.time).as_secs();
         let view = JobView { id: id.clone(), kind, status: "waiting", tokens: 0, max_tokens: limits.tokens, max_seconds, result: None, error: None };
-        if matches!(kind, Kind::Summary | Kind::Actions) && !refresh {
-            if let Some(v) = self.cached(&key).await? {
-                return Ok(json!({ "job": JobView { status: "done", result: Some(v), ..view } }));
-            }
+        if matches!(kind, Kind::Summary | Kind::Actions)
+            && !refresh
+            && let Some(v) = self.cached(&key).await?
+        {
+            return Ok(json!({ "job": JobView { status: "done", result: Some(v), ..view } }));
         }
         if cached_only {
             return Ok(json!({ "job": null }));

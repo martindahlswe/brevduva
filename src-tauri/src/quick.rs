@@ -129,9 +129,15 @@ pub async fn refresh(app: &AppHandle) -> Option<String> {
         Some(s) => s.json(false, ROUTE).await,
         None => return quick(app).state.lock().unwrap().error.clone(),
     };
-    let enabled = setting.as_ref().map_or(true, |v| v["enabled"].as_bool() != Some(false));
-    let keys = setting.as_ref().and_then(|v| v["shortcut"].as_str()).unwrap_or(DEFAULT).to_string();
-    apply(app, enabled.then_some(keys))
+    apply(app, wanted(setting.as_ref()))
+}
+
+/// The keys to register for the setting as the service answered it (None: it couldn't be read), or None when it is
+/// turned off. Unread or unset, it is on, with the default keys.
+fn wanted(setting: Option<&Value>) -> Option<String> {
+    let enabled = setting.is_none_or(|v| v["enabled"].as_bool() != Some(false));
+    let keys = setting.and_then(|v| v["shortcut"].as_str()).unwrap_or(DEFAULT).to_string();
+    enabled.then_some(keys)
 }
 
 fn quick(app: &AppHandle) -> &Quick {
@@ -182,7 +188,7 @@ pub async fn quick_compose(app: AppHandle, webview: tauri::Webview, pause: Optio
 
 #[cfg(test)]
 mod tests {
-    use super::{shortcut, Quick};
+    use super::{shortcut, wanted, Quick, DEFAULT};
 
     /// Settings closed while recording new keys: the shortcut it let go of comes back, once, and only for that window.
     #[test]
@@ -198,6 +204,17 @@ mod tests {
         assert!(!q.resume_for("window-2"));
     }
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+
+    /// Off only when the setting says so; otherwise its keys, or the default ones.
+    #[test]
+    fn the_setting_gives_the_keys_to_register() {
+        use serde_json::json;
+        assert_eq!(wanted(None).as_deref(), Some(DEFAULT));
+        assert_eq!(wanted(Some(&json!({}))).as_deref(), Some(DEFAULT));
+        assert_eq!(wanted(Some(&json!({ "enabled": true, "shortcut": "Ctrl+Alt+KeyM" }))).as_deref(), Some("Ctrl+Alt+KeyM"));
+        assert_eq!(wanted(Some(&json!({ "enabled": false, "shortcut": "Ctrl+Alt+KeyM" }))), None);
+        assert_eq!(wanted(Some(&json!({ "enabled": "no" }))).as_deref(), Some(DEFAULT));
+    }
 
     #[test]
     fn the_cores_shortcuts_as_the_plugin_reads_them() {

@@ -452,7 +452,7 @@ mod tests {
             let mut x = 0x9e37_79b9u32;
             while big.len() < 1_300_000 {
                 // half text that compresses, half that doesn't
-                if big.len() % 2 == 0 {
+                if big.len().is_multiple_of(2) {
                     big.extend_from_slice(b"The quick brown fox jumps over the lazy dog, again and again.\r\n");
                 } else {
                     let line: Vec<u8> = (0..76)

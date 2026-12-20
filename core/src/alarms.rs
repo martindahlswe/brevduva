@@ -185,10 +185,10 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashS
         let rid_ms = (!o.recurrence_id.is_empty())
             .then(|| {
                 let mut t = Time::from_string(&o.recurrence_id).ok()?;
-                if !o.recurrence_id.ends_with('Z') {
-                    if let Some((_, Some(zone))) = master {
-                        t.zone = zone.clone();
-                    }
+                if !o.recurrence_id.ends_with('Z')
+                    && let Some((_, Some(zone))) = master
+                {
+                    t.zone = zone.clone();
                 }
                 Some(t.to_ms())
             })

@@ -386,10 +386,10 @@ const CODE_MAX: usize = 40;
 pub fn redact(s: &str) -> String {
     let p = patterns();
     let mut out = s.to_owned();
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).and_then(|h| h.into_string().ok()) {
-        if home.len() > 1 {
-            out = out.replace(&home, "~");
-        }
+    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).and_then(|h| h.into_string().ok())
+        && home.len() > 1
+    {
+        out = out.replace(&home, "~");
     }
     out = p.url.replace_all(&out, "<link>").into_owned();
     out = p.login.replace_all(&out, "$1 <removed>").into_owned();
