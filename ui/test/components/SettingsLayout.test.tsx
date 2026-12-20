@@ -166,3 +166,60 @@ test("Extra connections is folded as Advanced at the recommended value, open whe
   show(<ShowSettings start={{ kind: "account", id: "acc1", tab: "search" }} />);
   await waitFor(() => assert.equal(foldOf("New mail in other folders").open, true));
 });
+
+// ---------------------------------------------------------------- searching
+
+test("searching: the cards found replace the menu; choosing one opens its page and points at the card", async () => {
+  mockApi(BASE);
+  show(<ShowSettings start={{ kind: "reading" }} />);
+  const box = screen.getByRole("searchbox", { name: "Search settings" });
+  fireEvent.change(box, { target: { value: "do not disturb" } });
+  const list = screen.getByRole("list", { name: "Settings found" });
+  absent(screen.queryByRole("button", { name: "Smart features" }), "the menu makes way for the results");
+  fireEvent.click(within(list).getByRole("button", { name: /Quiet hours/ }));
+  await heading("Notifications");
+  const card = (await screen.findByRole("heading", { name: "Quiet hours" })).closest("section")!;
+  await waitFor(() => assert.ok(card.classList.contains("search-found")));
+  // Escape gives the menu back
+  fireEvent.keyDown(box, { key: "Escape" });
+  assert.ok(screen.getByRole("button", { name: "Smart features" }));
+});
+
+test("searching: nothing found says so; an account's card opens on an account, folded cards open", async () => {
+  mockApi({ ...BASE, "GET /accounts/acc1/authserv": AUTHSERV });
+  show(<ShowSettings start={{ kind: "reading" }} />);
+  const box = screen.getByRole("searchbox", { name: "Search settings" });
+  fireEvent.change(box, { target: { value: "zzzz" } });
+  assert.ok(screen.getByText("No settings match “zzzz”."));
+  fireEvent.change(box, { target: { value: "dkim" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  await heading("Work · Account and servers");
+  await waitFor(() => { const fold = foldOf("Mail server name"); assert.equal(fold.open, true); assert.ok(fold.classList.contains("search-found")); });
+});
+
+// ---------------------------------------------------------------- server-backed cards: loading, failing, Try again
+
+const DOWN = { status: 503, error: "The calendar service did not answer" };
+
+test("a card the server doesn't answer for says so with Try again, and loads when it answers", async () => {
+  let down = true;
+  mockApi({ ...BASE, "GET /calendar/settings": () => (down ? DOWN : { defaultReminder: 15 }), "GET /dav/accounts": [{ id: "d1", name: "Calendars", url: "https://dav.example.com", username: "anna", useNextcloud: false, calendars: [], addressBooks: [] }], "GET /calendar/subscriptions": [], "GET /calendar/calendars": [] });
+  show(<ShowSettings start={{ kind: "dav" }} />);
+  const card = (await screen.findByRole("heading", { name: "Reminders" })).closest("section")!;
+  assert.ok(await within(card).findByText(/Couldn't load this: The calendar service did not answer/));
+  absent(within(card).queryByRole("combobox"));
+  // the other cards on the page are there meanwhile
+  assert.ok(screen.getByRole("heading", { name: "Subscribed calendars" }));
+  down = false;
+  fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+  assert.ok(await within(card).findByRole("combobox", { name: "Default reminder for new events" }));
+  absent(within(card).queryByRole("alert"));
+});
+
+test("the mail server name, folded away, opens to say it couldn't be loaded", async () => {
+  mockApi({ ...BASE, "GET /accounts/acc1/authserv": { status: 503, error: "No answer" } });
+  show(<ShowSettings start={{ kind: "account", id: "acc1", tab: "account" }} />);
+  await waitFor(() => assert.equal(foldOf("Mail server name").open, true));
+  assert.ok(within(foldOf("Mail server name")).getByText(/Couldn't load this: No answer/));
+  assert.ok(within(foldOf("Mail server name")).getByRole("button", { name: "Try again" }));
+});

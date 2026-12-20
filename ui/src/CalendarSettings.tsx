@@ -2,15 +2,15 @@ import { useEffect, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
-import { Field, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, SaveBar, useLoad, useRun, useUnsaved } from "./settingsKit.tsx";
 import { t, tNode } from "./i18n.ts";
 import { REMINDERS } from "./calendarDates.ts";
 
 /** Settings > Calendars and contacts > Reminders: the reminder new events start with (saved as it is chosen). */
 export function ReminderSettings() {
   const [value, setValue] = useState<string | null>(null);
-  const { run, busy, note, setErr } = useRun();
-  useEffect(() => { api<{ defaultReminder: number | null }>("/calendar/settings").then((s) => setValue(String(s.defaultReminder))).catch((e) => setErr(e.message)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const { run, busy, note } = useRun();
+  const loaded = useLoad(() => api<{ defaultReminder: number | null }>("/calendar/settings").then((s) => setValue(String(s.defaultReminder))), []);
   const change = (v: string) => {
     const before = value;
     setValue(v);
@@ -20,6 +20,7 @@ export function ReminderSettings() {
   return (
     <section className="card">
       <h3>{t("Reminders")}</h3>
+      {loaded.view(t("Loading reminders…"))}
       {value !== null && (
         <div className="form-grid g1">
           <Field label={t("Default reminder for new events")} hint={t("All-day events start without one. You can change it for each event.")}>

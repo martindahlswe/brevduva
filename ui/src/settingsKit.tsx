@@ -1,6 +1,6 @@
 import { Icon } from "./icons.tsx";
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from "react";
-import { useDialog, useDismissToast, useToast } from "./ui.tsx";
+import { Skeleton, useDialog, useDismissToast, useToast } from "./ui.tsx";
 import { usePref } from "./prefs.ts";
 import type { Prefs } from "./prefs.ts";
 import { N_, intlLocale, t } from "./i18n.ts";
@@ -31,6 +31,30 @@ export function Field({ label, hint, optional, group, className, children }: {
     return <div className={cls}><label className="field-label" htmlFor={own ?? `${id}-c`}>{name}</label>{control}{tail}</div>;
   }
   return <label className={cls}><span className="field-label">{name}</span>{children}{tail}</label>;
+}
+
+/**
+ * What a card that asks the server shows until it has an answer: a placeholder while it loads, or what went wrong and
+ * Try again. `load` asks (and keeps the answer itself); `view(label)` is the placeholder or the error, null once loaded.
+ * The rest of the page, and the app's own settings, stay usable meanwhile.
+ */
+export function useLoad(load: () => Promise<unknown>, deps: React.DependencyList) {
+  const [loading, setLoading] = useState(true), [error, setError] = useState("");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const retry = useCallback(() => {
+    let live = true;
+    setError(""); setLoading(true);
+    load().then(() => { if (live) setLoading(false); }, (e: any) => { if (live) { setError(e?.message ?? String(e)); setLoading(false); } });
+    return () => { live = false; };
+  }, deps);
+  useEffect(retry, [retry]);
+  const view = (label: string) => error ? (
+    <div className="note error" role="alert">
+      {t("Couldn't load this: {error}", { error })}{" "}
+      <button type="button" className="btn sm" onClick={() => retry()}>{t("Try again")}</button>
+    </div>
+  ) : loading ? <Skeleton label={label} lines={2} /> : null;
+  return { loading, error, retry, view };
 }
 
 /**

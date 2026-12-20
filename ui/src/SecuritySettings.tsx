@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { EmptyState, Skeleton, useDialog, useToast } from "./ui.tsx";
-import { useRun } from "./settingsKit.tsx";
+import { EmptyState, useDialog, useToast } from "./ui.tsx";
+import { useLoad, useRun } from "./settingsKit.tsx";
 import { fmtMediumDate } from "./format.ts";
 import { EncryptionSetup, saveKeyBackup } from "./EncryptionSetup.tsx";
 import { serverText, t, tNode, tn } from "./i18n.ts";
@@ -64,7 +64,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
 
   const { setErr } = keys;
   const reload = useCallback(() => api<KeyList>(`/accounts/${account.id}/keys`).then(setList).catch((e) => setErr(e.message)), [account.id, setErr]);
-  useEffect(() => { reload(); }, [reload]);
+  const loaded = useLoad(() => api<KeyList>(`/accounts/${account.id}/keys`).then(setList), [account.id]);
 
   const run = async (fs: File[], pw?: string) => {
     if (!fs.length) return;
@@ -102,7 +102,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
         <p className="hint">
           {t("Used to sign your mail (so people know it is from you) and to read mail encrypted for you. Each sender address lists only the keys and certificates that were issued for exactly that address.")}
         </p>
-        {!list ? <Skeleton label={t("Loading keys and certificates…")} /> : list.identities.map((i) => (
+        {!list ? loaded.view(t("Loading keys and certificates…")) : list.identities.map((i) => (
           <div className="subcard" key={i.identityId}>
             <b>{i.name} <span className="hint">&lt;{i.email}&gt;</span></b>
             {i.keys.length === 0
