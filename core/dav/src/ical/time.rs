@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use chrono::{Datelike, Local, LocalResult, NaiveDate, TimeZone, Timelike};
+use brevduva_time::{self as bt, EPOCH_WALL, TimeZone};
 
 use super::{Comp, R, err, js_slice, strict_int};
 
@@ -258,13 +258,14 @@ impl Time {
 
     /// A moment (ms since 1970) as a time in UTC, or (`utc` false) in this computer's zone, floating.
     pub fn from_ms(ms: i64, utc: bool) -> Time {
-        let (y, mo, d, h, mi, s) = if utc {
-            let dt = chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().naive_utc();
-            (dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute(), dt.second())
+        // 1970-01-01 00:00 (as a wall-clock time, in either case) where the moment is past what can be read
+        let dt = if utc {
+            bt::utc_datetime(ms)
         } else {
-            let dt = Local.timestamp_millis_opt(ms).single().map(|d| d.naive_local()).unwrap_or_default();
-            (dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute(), dt.second())
-        };
+            bt::moment(ms).map(|t| t.to_zoned_datetime(TimeZone::system()).datetime())
+        }
+        .unwrap_or(EPOCH_WALL);
+        let (y, mo, d, h, mi, s) = (dt.year(), dt.month(), dt.day(), dt.hour(), dt.minute(), dt.second());
         let mut t = Time::blank();
         t.zone = if utc { Zone::Utc } else { Zone::Floating };
         t.set_year(y as i64);
@@ -277,7 +278,7 @@ impl Time {
     }
 
     pub fn now_utc() -> Time {
-        Time::from_ms(chrono::Utc::now().timestamp_millis(), true)
+        Time::from_ms(bt::now_ms(), true)
     }
 
     pub(crate) fn norm(&mut self) {
@@ -591,31 +592,30 @@ impl Time {
 /// A wall-clock time in this computer's zone as ms since 1970, as `new Date(y, m, d, h, mi, s)` reads it: the earlier of
 /// two (clocks going back), or with the offset from before a gap (clocks going forward).
 pub fn local_ms(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
-    let Some(date) = NaiveDate::from_ymd_opt(y as i32, mo as u32, d as u32) else {
-        return (days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s) * 1000;
-    };
-    let ndt = date.and_hms_opt(h as u32, mi as u32, s as u32).unwrap_or_default();
-    match Local.from_local_datetime(&ndt) {
-        LocalResult::Single(t) => t.timestamp_millis(),
-        LocalResult::Ambiguous(a, b) => {
-            // chrono counts the very end of a repeated hour as repeated too: keep the times that are that wall time
-            let real = |t: chrono::DateTime<Local>| {
-                Local.timestamp_millis_opt(t.timestamp_millis()).single().is_some_and(|x| x.naive_local() == ndt)
-            };
-            [a, b]
-                .into_iter()
-                .filter(|t| real(*t))
-                .map(|t| t.timestamp_millis())
-                .min()
-                .unwrap_or(a.timestamp_millis().min(b.timestamp_millis()))
-        }
-        LocalResult::None => {
-            let before = ndt - chrono::Duration::hours(24);
-            let off =
-                Local.from_local_datetime(&before).earliest().map(|t| t.offset().local_minus_utc() as i64).unwrap_or(0);
-            ndt.and_utc().timestamp_millis() - off * 1000
-        }
+    local_ms_in(&TimeZone::system(), y, mo, d, h, mi, s)
+}
+
+/// [`local_ms`] in a given zone. Outside the moments jiff can hold (years past ±9999) it is worked out with the zone's
+/// offset at the nearest end of that range; a day that is no day at all (30 February) is read as UTC, and a clock time
+/// that is none (25:00) as 1970-01-01 00:00, as it always has been.
+fn local_ms_in(tz: &TimeZone, y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
+    let utc = |y, mo, d, h, mi, s| (days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s) * 1000;
+    // a real day of the proleptic Gregorian calendar in the years chrono read (it repeats every 400 years)
+    let real_day = (-262_143..=262_142).contains(&y)
+        && bt::Date::new(2000 + y.rem_euclid(400) as i16, mo.clamp(0, 13) as i8, d.clamp(0, 32) as i8).is_ok();
+    if !real_day {
+        return utc(y, mo, d, h, mi, s);
     }
+    let clock = (0..24).contains(&h) && (0..60).contains(&mi) && (0..60).contains(&s);
+    let (y, mo, d, h, mi, s) = if clock { (y, mo, d, h, mi, s) } else { (1970, 1, 1, 0, 0, 0) };
+    let wall = bt::Date::new(y as i16, mo as i8, d as i8).ok().filter(|_| (-9999..=9999).contains(&y));
+    if let Some(t) =
+        wall.and_then(|day| tz.to_ambiguous_timestamp(day.at(h as i8, mi as i8, s as i8, 0)).compatible().ok())
+    {
+        return t.as_millisecond();
+    }
+    let edge = if y < 0 { bt::Timestamp::MIN } else { bt::Timestamp::MAX };
+    utc(y, mo, d, h, mi, s) - i64::from(tz.to_offset(edge).seconds()) * 1000
 }
 
 /// Timezone.convert_time.
@@ -783,7 +783,7 @@ impl Tz {
     }
 
     fn ensure_coverage(&self, year: i64) {
-        let min = Local::now().year() as i64;
+        let min = i64::from(bt::local_now().year());
         let end = year.max(min) + EXTRA_COVERAGE;
         let empty = self.changes.borrow().is_empty();
         if empty || self.expanded_until.get() < year {
@@ -943,6 +943,39 @@ fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// local_ms as it was with chrono, in a zone with summer time (values chrono gave).
+    #[test]
+    fn local_ms_reads_wall_clock_times_as_before() {
+        let z = TimeZone::get("Europe/Stockholm").unwrap();
+        let l = |y, mo, d, h, mi, s| local_ms_in(&z, y, mo, d, h, mi, s);
+        assert_eq!(l(2025, 12, 12, 11, 0, 0), 1_765_533_600_000);
+        // a time the clocks skip: with the offset from before (02:30 is 03:30 summer time); a repeated one: the earlier
+        assert_eq!(l(2026, 3, 29, 2, 30, 0), 1_774_747_800_000);
+        assert_eq!(l(2026, 10, 25, 2, 30, 0), 1_792_888_200_000);
+        assert_eq!(l(2026, 10, 25, 3, 0, 0), 1_792_893_600_000);
+        // no such day: read as UTC; no such clock time: 1970-01-01 00:00 here
+        assert_eq!(l(2026, 2, 30, 10, 0, 0), 1_772_445_600_000);
+        assert_eq!(l(2026, 13, 1, 0, 0, 0), 1_798_761_600_000);
+        assert_eq!(l(2026, 3, 1, 25, 0, 0), -3_600_000);
+        assert_eq!(l(2026, 3, 1, -1, 0, 0), -3_600_000);
+        assert_eq!(l(2026, 3, 1, 10, 0, 60), -3_600_000);
+        // past the moments jiff holds: the zone's offset at the end of them, which is what chrono's rules gave
+        assert_eq!(l(9999, 12, 31, 23, 0, 0), 253_402_293_600_000);
+        assert_eq!(l(12000, 1, 1, 0, 0, 0), 316_516_201_200_000);
+        assert_eq!(l(-12000, 1, 1, 0, 0, 0), -440_850_646_408_000);
+        assert_eq!(l(0, 1, 1, 0, 0, 0), -62_167_222_408_000);
+        assert_eq!(l(262_142, 12, 31, 0, 0, 0), 8_210_266_786_800_000);
+        assert_eq!(l(262_143, 1, 1, 0, 0, 0), 8_210_266_876_800_000);
+    }
+
+    #[test]
+    fn utc_times_from_ms_reach_the_end_of_9999() {
+        assert_eq!(Time::from_ms(1_765_533_600_250, true).to_string(), "2025-12-12T10:00:00Z");
+        assert_eq!(Time::from_ms(253_402_300_799_000, true).to_string(), "9999-12-31T23:59:59Z");
+        assert_eq!(Time::from_ms(253_402_300_800_000, true).to_string(), "1970-01-01T00:00:00Z");
+        assert_eq!(Time::from_ms(i64::MIN, false).to_string(), "1970-01-01T00:00:00");
+    }
 
     /// adjust as ical.js has it: a month at a time.
     fn adjust_month_by_month(t: &mut Raw, days: i64) {

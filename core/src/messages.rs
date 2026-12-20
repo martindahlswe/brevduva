@@ -196,7 +196,7 @@ pub struct ThreadMessage {
 }
 
 fn ms_of_iso(s: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp_millis())
+    brevduva_time::rfc3339_ms(s)
 }
 
 impl Core {

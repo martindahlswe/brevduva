@@ -77,7 +77,7 @@ mod tests {
         let ca = der(include_str!("../testdata/smime-test-ca.pem"));
         let mail = der(include_str!("../testdata/smime-test-mail.pem"));
         let web = der(include_str!("../testdata/smime-test-web.pem"));
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = brevduva_time::now_ms();
         let anchors: &[&[u8]] = &[&ca];
         assert_eq!(smime_trusted(&mail, &[], now, Some(anchors)).as_deref(), Some("Brevduva Test Email CA"));
         assert_eq!(smime_trusted(&mail, &[&ca], now, Some(anchors)).as_deref(), Some("Brevduva Test Email CA"));

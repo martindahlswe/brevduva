@@ -8,7 +8,7 @@ import { basename, relative, resolve } from "node:path";
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const areas = [
-  ["core/store/", "core/store"], ["core/mail/", "core/mail"], ["core/dav/", "core/dav"], ["core/secure/", "core/secure"],
+  ["core/store/", "core/store"], ["core/time/", "core/time"], ["core/mail/", "core/mail"], ["core/dav/", "core/dav"], ["core/secure/", "core/secure"],
   ["core/sieve/", "core/sieve"], ["core/nextcloud/", "core/nextcloud"], ["core/llm/", "core/llm"], ["core/src/", "core"],
   ["adapters/http/", "adapters/http"], ["adapters/tauri/", "adapters/tauri"], ["src-tauri/notice/", "src-tauri/notice (update notice)"], ["src-tauri/", "src-tauri"],
   ["ui/src/", "ui/src"], ["ui/shared/", "ui/shared"],

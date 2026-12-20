@@ -1,0 +1,13 @@
+[package]
+name = "brevduva-time"
+description = "Brevduva: dates and times (jiff), with the parsers that read dates exactly as the app always has"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+jiff = { workspace = true }

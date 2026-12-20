@@ -564,8 +564,8 @@ dependencies = [
  "block2",
  "brevduva-core",
  "brevduva-tauri-adapter",
+ "brevduva-time",
  "cbc",
- "chrono",
  "notify-rust",
  "objc2",
  "objc2-app-kit",
@@ -611,7 +611,7 @@ dependencies = [
  "brevduva-secure",
  "brevduva-sieve",
  "brevduva-store",
- "chrono",
+ "brevduva-time",
  "fs2",
  "futures-util",
  "getrandom 0.3.4",
@@ -633,10 +633,10 @@ name = "brevduva-dav"
 version = "1.6.3"
 dependencies = [
  "base64 0.22.1",
- "chrono",
+ "brevduva-time",
  "getrandom 0.3.4",
  "hickory-resolver",
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "mail-parser",
  "reqwest",
  "roxmltree",
@@ -682,6 +682,7 @@ version = "1.6.3"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
+ "brevduva-time",
  "chrono",
  "flate2",
  "futures-util",
@@ -723,8 +724,8 @@ dependencies = [
  "aes",
  "aes-gcm",
  "base64 0.22.1",
+ "brevduva-time",
  "cbc",
- "chrono",
  "core-foundation 0.10.1",
  "des",
  "ecdsa",
@@ -787,6 +788,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "brevduva-time"
+version = "1.6.3"
+dependencies = [
+ "jiff 1.1.1",
 ]
 
 [[package]]

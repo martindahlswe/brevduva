@@ -17,7 +17,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-use chrono::{Local, TimeZone};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -124,10 +123,7 @@ fn triggers(c: &Comp, z: &Zones) -> Triggers {
             }
         };
         // always UTC (RFC 9074)
-        let acknowledged = a
-            .first("acknowledged")
-            .and_then(|p| chrono::NaiveDateTime::parse_from_str(p.value.trim(), "%Y%m%dT%H%M%SZ").ok())
-            .map(|t| t.and_utc().timestamp_millis());
+        let acknowledged = a.first("acknowledged").and_then(|p| brevduva_time::ical_utc_ms(p.value.trim()));
         out.push((t, acknowledged));
     }
     out
@@ -140,7 +136,7 @@ pub fn occurrence_ms(s: &str, all_day: bool) -> Option<i64> {
         let f = t.fields();
         return Some(ical::time::local_ms(f.year, f.month, f.day, 0, 0, 0));
     }
-    chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp_millis())
+    brevduva_time::rfc3339_ms(s)
 }
 
 /// The alarms of one calendar object's events that go off in [from, to).
@@ -268,21 +264,19 @@ pub fn sort_out(fired: &mut HashMap<String, i64>, alarms: Vec<Alarm>, now: i64) 
     (due, missed)
 }
 
-fn local(ms: i64) -> chrono::DateTime<Local> {
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .unwrap_or_else(|| Local.timestamp_millis_opt(0).single().expect("the epoch"))
+/// A moment in this computer's zone (1970 where there is none).
+fn local(ms: i64) -> brevduva_time::ZonedDateTime {
+    brevduva_time::local(ms)
 }
 
 /// "today", "tomorrow", or the day ("Tue 15 Dec").
 fn day_word(now: i64, t: i64) -> String {
-    let days = (local(t).date_naive() - local(now).date_naive()).num_days();
+    let days = brevduva_time::days_between(local(now).date(), local(t).date());
     match days {
         0 => "today".into(),
         1 => "tomorrow".into(),
         -1 => "yesterday".into(),
-        _ => local(t).format("%a %-d %b").to_string(),
+        _ => local(t).strftime("%a %-d %b").to_string(),
     }
 }
 
@@ -315,9 +309,9 @@ pub fn describe(now: i64, start: i64, end: i64, all_day: bool, location: &str) -
         } else {
             format!("started {}", day_word(now, start))
         });
-        let same_day = local(start).date_naive() == local(end).date_naive();
+        let same_day = local(start).date() == local(end).date();
         let (s, e) =
-            (local(start).format("%H:%M"), local(end).format(if same_day { "%H:%M" } else { "%a %-d %b %H:%M" }));
+            (local(start).strftime("%H:%M"), local(end).strftime(if same_day { "%H:%M" } else { "%a %-d %b %H:%M" }));
         parts.push(if same_day { format!("{s}–{e}") } else { format!("{s} – {e}") });
     }
     let place: String = location.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
@@ -596,10 +590,18 @@ impl Core {
 mod tests {
     use super::*;
 
+    #[test]
+    fn occurrence_times_are_read_as_before() {
+        assert_eq!(occurrence_ms("2026-12-14T09:00:00Z", false), Some(1_797_238_800_000));
+        assert_eq!(occurrence_ms("2026-12-14T10:00:00+01:00", false), Some(1_797_238_800_000));
+        assert_eq!(occurrence_ms("2026-12-14T09:00", false), None);
+        assert_eq!(occurrence_ms("2026-12-14", true), Some(ical::time::local_ms(2026, 12, 14, 0, 0, 0)));
+    }
+
     const H: i64 = 3_600_000;
 
     fn utc(s: &str) -> i64 {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+        brevduva_time::rfc3339_ms(s).unwrap()
     }
 
     fn ics(events: &str) -> String {
@@ -850,7 +852,11 @@ mod tests {
 
     #[test]
     fn the_line_under_the_title() {
-        let at = |h: u32, m: u32| Local.with_ymd_and_hms(2026, 12, 14, h, m, 0).unwrap().timestamp_millis();
+        let at = |h: i8, m: i8| {
+            brevduva_time::local_earliest(brevduva_time::Date::new(2026, 12, 14).unwrap().at(h, m, 0, 0))
+                .unwrap()
+                .as_millisecond()
+        };
         assert_eq!(describe(at(12, 50), at(13, 0), at(14, 0), false, "Room 4"), "in 10 min · 13:00–14:00 · Room 4");
         assert_eq!(describe(at(11, 30), at(13, 0), at(14, 0), false, ""), "in 1 h 30 min · 13:00–14:00");
         assert_eq!(describe(at(13, 0), at(13, 0), at(14, 0), false, ""), "now · 13:00–14:00");

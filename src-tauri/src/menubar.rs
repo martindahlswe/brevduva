@@ -4,7 +4,6 @@
 //! minute, so the page needs no timer. Nothing here uses Tauri; main.rs draws it.
 
 use crate::lang::{tr, trf as tr2};
-use chrono::{DateTime, Duration, Local, TimeZone};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -81,14 +80,9 @@ fn text(v: &Value, max: usize) -> String {
 
 /// A time as the page sends it (an ISO string), in ms since the epoch.
 fn parse_time(s: &str) -> Option<i64> {
-    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
-        return Some(t.timestamp_millis());
-    }
-    // without a zone: local time, as JavaScript's Date.parse reads "2026-12-08T10:00:00"
-    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
-        .ok()
-        .and_then(|n| Local.from_local_datetime(&n).earliest())
-        .map(|t| t.timestamp_millis())
+    // without a zone: local time, as JavaScript's Date.parse reads "2026-12-08T10:00:00" (but for a time the clocks
+    // skip or repeat: see brevduva_time::local_earliest)
+    brevduva_time::rfc3339_ms(s).or_else(|| brevduva_time::local_iso_ms(s))
 }
 
 /// The state as sent by the page, or None when it is not one (anything from the page is checked).
@@ -142,12 +136,15 @@ pub fn parse(v: &Value) -> Option<State> {
 
 const MIN: i64 = 60_000;
 
-fn local(t: i64) -> DateTime<Local> {
-    Local.timestamp_millis_opt(t).single().unwrap_or_else(Local::now)
+/// A moment in this computer's zone (now where there is none).
+fn local(t: i64) -> brevduva_time::ZonedDateTime {
+    brevduva_time::moment(t)
+        .unwrap_or_else(brevduva_time::Timestamp::now)
+        .to_zoned_datetime(brevduva_time::TimeZone::system())
 }
 
 fn same_day(a: i64, b: i64) -> bool {
-    local(a).date_naive() == local(b).date_naive()
+    local(a).date() == local(b).date()
 }
 
 /// Cut a meeting's name for the menu bar, at a word when one is near.
@@ -244,9 +241,9 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
         lines.push(item(tr("No more meetings today").into(), None));
     }
     // at midnight "today" and "tomorrow" move on
-    let midnight = (local(now).date_naive() + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap();
-    if let Some(m) = Local.from_local_datetime(&midnight).earliest() {
-        later(m.timestamp_millis());
+    let midnight = local(now).date().tomorrow().ok().and_then(|d| brevduva_time::local_earliest(d.at(0, 0, 0, 0)));
+    if let Some(m) = midnight {
+        later(m.as_millisecond());
     }
 
     lines.push(Line::Separator);
@@ -276,7 +273,7 @@ pub fn count_name(n: u64) -> Option<String> {
 
 /// A time of day in local time, as HH:MM.
 pub fn clock(t: i64) -> String {
-    local(t).format("%H:%M").to_string()
+    local(t).strftime("%H:%M").to_string()
 }
 
 #[cfg(test)]
@@ -285,11 +282,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn at(h: u32, m: u32, day: u32) -> i64 {
-        Local.with_ymd_and_hms(2026, 12, day, h, m, 0).unwrap().timestamp_millis()
+    #[test]
+    fn times_from_the_page() {
+        assert_eq!(parse_time("2026-12-08T09:00:00.000Z"), Some(1_796_720_400_000));
+        assert_eq!(parse_time("2026-12-08T10:00:00+01:00"), Some(1_796_720_400_000));
+        assert_eq!(parse_time("2026-12-08T10:00:00"), Some(at(10, 0, 8)));
+        assert_eq!(parse_time("2026-12-08T10:00:00.5"), Some(at(10, 0, 8) + 500));
+        assert_eq!(parse_time("2026-12-08"), None);
+        assert_eq!(parse_time("10:00"), None);
+    }
+
+    fn at(h: i8, m: i8, day: i8) -> i64 {
+        let wall = brevduva_time::Date::new(2026, 12, day).unwrap().at(h, m, 0, 0);
+        brevduva_time::local_earliest(wall).unwrap().as_millisecond()
     }
     fn iso(t: i64) -> String {
-        local(t).with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        brevduva_time::iso_millis(t)
     }
     fn ev(id: &str, title: &str, s: i64, e: i64, place: Option<&str>, joinable: bool) -> Event {
         Event {

@@ -237,7 +237,7 @@ impl Core {
         }
         // a cursor that can't be read starts from the top
         let cur: Option<(i64, i64)> = cursor.and_then(|c| serde_json::from_str::<Value>(c).ok()).and_then(|j| {
-            let v = chrono::DateTime::parse_from_rfc3339(j.get("v")?.as_str()?).ok()?.timestamp_millis();
+            let v = brevduva_time::rfc3339_ms(j.get("v")?.as_str()?)?;
             let id = j
                 .get("id")
                 .and_then(|i| i.as_str().map(str::to_string).or_else(|| i.as_i64().map(|n| n.to_string())))?

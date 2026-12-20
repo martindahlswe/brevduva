@@ -43,7 +43,7 @@ pub struct TodoFields {
 }
 
 fn iso_utc(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    brevduva_time::format_utc(ms, "%Y-%m-%dT%H:%M:%SZ")
 }
 
 /// A day ("2027-01-02") or a moment ("2027-01-02T09:30:00Z", "…:00.000Z", with an offset).
@@ -53,14 +53,10 @@ pub fn due_ok(v: &str) -> bool {
 
 fn parse_due(v: &str) -> Option<Time> {
     if v.len() == 10 {
-        let d = chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()?;
-        return Some(Time::date(
-            chrono::Datelike::year(&d) as i64,
-            chrono::Datelike::month(&d) as i64,
-            chrono::Datelike::day(&d) as i64,
-        ));
+        let d = brevduva_time::ymd(v)?;
+        return Some(Time::date(i64::from(d.year()), i64::from(d.month()), i64::from(d.day())));
     }
-    let ms = chrono::DateTime::parse_from_rfc3339(v).ok()?.timestamp_millis();
+    let ms = brevduva_time::rfc3339_ms(v)?;
     Some(Time::from_ms(ms, true))
 }
 
@@ -222,6 +218,27 @@ pub fn update_todo(data: &str, uid: &str, f: &TodoFields) -> R<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn due_dates_are_read_and_written_as_before() {
+        for ok in [
+            "2027-01-02",
+            "2027-01-02T09:30:00Z",
+            "2027-01-02T09:30:00.000Z",
+            "2027-01-02T09:30:00+01:00",
+            "2027-01-02 09:30:00z",
+        ] {
+            assert!(due_ok(ok), "{ok}");
+        }
+        for bad in ["2027-02-30", "2027-01-02T09:30Z", "2027-01-02T09:30:00", "02-01-2027", "2027-1-2", "20270102"] {
+            assert!(!due_ok(bad), "{bad}");
+        }
+        let due = |v: &str| parse_due(v).map(|mut t| t.to_string());
+        assert_eq!(due("2027-01-02T10:30:00+01:00").as_deref(), Some("2027-01-02T09:30:00Z"));
+        assert_eq!(due("2027-01-02T09:30:00.999Z").as_deref(), Some("2027-01-02T09:30:00Z"));
+        assert_eq!(iso_utc(1_765_533_600_250), "2025-12-12T10:00:00Z");
+        assert_eq!(iso_utc(253_402_300_800_000), "1970-01-01T00:00:00Z");
+    }
 
     const NEXTCLOUD: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Nextcloud Tasks v0.16\r\nBEGIN:VTODO\r\nUID:abc-1\r\nCREATED:20261201T100000Z\r\nDTSTAMP:20261201T100000Z\r\n\
 SUMMARY:Pay the rent\\, again\r\nDESCRIPTION:Line one\\nLine two\r\nDUE;VALUE=DATE:20261231\r\nPRIORITY:1\r\nSTATUS:NEEDS-ACTION\r\nURL:https://cloud.example/index.php/apps/ncmail/?message=42\r\n\

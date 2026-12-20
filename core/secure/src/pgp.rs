@@ -20,7 +20,7 @@ use crate::types::{
 };
 
 fn now_secs() -> i64 {
-    chrono::Utc::now().timestamp()
+    brevduva_time::Timestamp::now().as_second()
 }
 
 fn hex(b: &[u8]) -> String {

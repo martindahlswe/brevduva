@@ -3,8 +3,9 @@
 
 [advisories]
 ignore = [
-    # chrono: unmaintained, no known security problem. Used for dates all over, and imap-codec/imap-types (the IMAP
-    # parser) depend on it too, so it stays until they move; replacing it in Brevduva is a change of its own.
+    # chrono: unmaintained, no known security problem. Brevduva no longer uses it itself (its dates are on jiff,
+    # core/time); only the IMAP parser does (imap-codec/imap-types, converted in core/mail/src/imap_dates.rs), so it
+    # stays until that moves.
     "RUSTSEC-2026-0543",
     # zvariant, zvariant_derive, zbus_names: unmaintained as separate crates (merged into zbus 6), no known security
     # problem. Linux only, through zbus 5, which tauri-plugin-single-instance 2 still requires.

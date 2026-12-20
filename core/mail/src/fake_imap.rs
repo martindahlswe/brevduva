@@ -26,7 +26,7 @@ pub struct Message {
     pub flags: Vec<String>,
     pub raw: Vec<u8>,
     pub modseq: u64,
-    pub internal_date: chrono::DateTime<chrono::Utc>,
+    pub internal_date: brevduva_time::Timestamp,
 }
 
 /// A folder: its UIDVALIDITY, next UID, highest mod-sequence, role, messages (by UID) and what was expunged when
@@ -53,7 +53,7 @@ impl Folder {
         }
     }
 
-    fn add(&mut self, raw: &[u8], flags: Vec<String>, internal_date: chrono::DateTime<chrono::Utc>) -> u32 {
+    fn add(&mut self, raw: &[u8], flags: Vec<String>, internal_date: brevduva_time::Timestamp) -> u32 {
         let uid = self.uid_next;
         self.uid_next += 1;
         self.highest_modseq += 1;
@@ -145,11 +145,11 @@ impl FakeImap {
 
     /// New mail in `path` (received now): its UID.
     pub fn deliver(&self, path: &str, raw: &[u8], flags: &[&str]) -> u32 {
-        self.deliver_dated(path, raw, flags, chrono::Utc::now())
+        self.deliver_dated(path, raw, flags, brevduva_time::Timestamp::now())
     }
 
     /// New mail in `path`, received at `date`: its UID.
-    pub fn deliver_dated(&self, path: &str, raw: &[u8], flags: &[&str], date: chrono::DateTime<chrono::Utc>) -> u32 {
+    pub fn deliver_dated(&self, path: &str, raw: &[u8], flags: &[&str], date: brevduva_time::Timestamp) -> u32 {
         let uid = self.lock().folders.get_mut(path).expect("a folder").add(
             raw,
             flags.iter().map(|f| f.to_string()).collect(),
@@ -558,8 +558,8 @@ fn flag_list(flags: &[String]) -> String {
     format!("({})", flags.join(" "))
 }
 
-fn imap_date(d: &chrono::DateTime<chrono::Utc>) -> String {
-    d.format("%d-%b-%Y %H:%M:%S +0000").to_string()
+fn imap_date(d: &brevduva_time::Timestamp) -> String {
+    brevduva_time::format_utc(d.as_millisecond(), "%d-%b-%Y %H:%M:%S +0000")
 }
 
 /// The answer to one command (not IDLE), and whether the connection ends after it.
@@ -730,7 +730,7 @@ fn append(st: &mut State, tag: &str, args: &[Tok]) -> Vec<u8> {
         .find_map(|t| if let Tok::List(l) = t { Some(l.iter().map(Tok::text).collect()) } else { None })
         .unwrap_or_default();
     let Some(Tok::Str(raw)) = args.last() else { return format!("{tag} BAD no message\r\n").into_bytes() };
-    let uid = f.add(raw, flags, chrono::Utc::now());
+    let uid = f.add(raw, flags, brevduva_time::Timestamp::now());
     format!("{tag} OK [APPENDUID {} {uid}] saved\r\n", f.uid_validity).into_bytes()
 }
 
@@ -738,7 +738,7 @@ fn append(st: &mut State, tag: &str, args: &[Tok]) -> Vec<u8> {
 fn matches(f: &Folder, i: usize, uid_star: u32, keys: &[Tok]) -> bool {
     let m = &f.messages[i];
     let has = |flag: &str| m.flags.iter().any(|x| x.eq_ignore_ascii_case(flag));
-    let day = |t: Option<&Tok>| t.and_then(|t| chrono::NaiveDate::parse_from_str(&t.text(), "%d-%b-%Y").ok());
+    let day = |t: Option<&Tok>| t.and_then(|t| brevduva_time::Date::strptime("%d-%b-%Y", t.text()).ok());
     let mut k = 0;
     while k < keys.len() {
         let key = keys[k].upper();
@@ -783,11 +783,13 @@ fn matches(f: &Folder, i: usize, uid_star: u32, keys: &[Tok]) -> bool {
             }
             "SINCE" => {
                 k += 1;
-                day(keys.get(k - 1)).is_some_and(|d| m.internal_date.date_naive() >= d)
+                day(keys.get(k - 1))
+                    .is_some_and(|d| brevduva_time::utc_date(m.internal_date.as_millisecond()).is_some_and(|x| x >= d))
             }
             "BEFORE" => {
                 k += 1;
-                day(keys.get(k - 1)).is_some_and(|d| m.internal_date.date_naive() < d)
+                day(keys.get(k - 1))
+                    .is_some_and(|d| brevduva_time::utc_date(m.internal_date.as_millisecond()).is_some_and(|x| x < d))
             }
             "NOT" => {
                 k += 1;

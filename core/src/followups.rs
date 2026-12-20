@@ -89,9 +89,7 @@ fn bad(m: &str) -> Error {
 
 fn when(i: &mut In, k: &str) -> Option<i64> {
     let s = i.string(k);
-    match s.as_deref().map(|s| {
-        chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis())
-    }) {
+    match s.as_deref().map(brevduva_time::rfc3339_utc_ms) {
         Some(None) => {
             i.issue(&[k], "Invalid datetime");
             None
@@ -358,7 +356,7 @@ impl Core {
         let r = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             s.select_kept(&path, crate::sync::kept_uidvalidity(kept)).await?;
             let Some(raw) = s.fetch_raw(uid as u32).await? else { return Ok(false) };
-            s.append(&inbox.1, &[], &dated(&raw, &chrono::Local::now().to_rfc2822())).await?;
+            s.append(&inbox.1, &[], &dated(&raw, &brevduva_time::rfc2822(&brevduva_time::local_now()))).await?;
             if in_inbox {
                 s.delete_many(&[uid as u32]).await?;
             }
@@ -569,7 +567,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             crate::mail::headers::to_row(f).date,
-            chrono::DateTime::parse_from_rfc2822("Sat, 12 Dec 2026 10:00:00 +0100").unwrap().timestamp_millis()
+            brevduva_time::rfc3339_ms("2026-12-12T10:00:00+01:00").unwrap()
         );
     }
 

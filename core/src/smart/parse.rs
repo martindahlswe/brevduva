@@ -216,7 +216,7 @@ pub fn summary(text: &str) -> Option<Summary> {
 /// A day the calendar has ("2026-12-20"), or nothing.
 fn day(s: &str) -> Option<String> {
     let s = s.trim();
-    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().map(|_| s.to_string())
+    brevduva_time::ymd(s).map(|_| s.to_string())
 }
 
 /// What to do, from the model's answer (an empty list is an answer too: nothing to do).

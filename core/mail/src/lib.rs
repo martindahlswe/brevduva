@@ -21,6 +21,7 @@ pub mod fake_imap;
 pub mod fake_smtp;
 pub mod headers;
 pub mod imap;
+mod imap_dates;
 pub mod inline_styles;
 pub mod invite;
 pub mod listunsub;

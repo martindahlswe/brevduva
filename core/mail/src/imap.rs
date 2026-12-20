@@ -14,13 +14,13 @@ use crate::{CONNECT_TIMEOUT, Capabilities, Security, Server, tls};
 pub use imap_next::imap_types::search::SearchKey;
 
 /// SEARCH BEFORE a day.
-pub fn before(day: chrono::NaiveDate) -> SearchKey<'static> {
-    SearchKey::Before(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
+pub fn before(day: brevduva_time::Date) -> SearchKey<'static> {
+    SearchKey::Before(crate::imap_dates::search_day(day))
 }
 
 /// SEARCH SINCE a day.
-pub fn since(day: chrono::NaiveDate) -> SearchKey<'static> {
-    SearchKey::Since(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
+pub fn since(day: brevduva_time::Date) -> SearchKey<'static> {
+    SearchKey::Since(crate::imap_dates::search_day(day))
 }
 
 /// What a search asks the server, in plain terms (see [`Term::key`]).
@@ -36,8 +36,8 @@ pub enum Term {
     Flagged,
     Answered,
     Keyword(String),
-    Since(chrono::NaiveDate),
-    Before(chrono::NaiveDate),
+    Since(brevduva_time::Date),
+    Before(brevduva_time::Date),
     Not(Box<Term>),
     /// any of these
     Or(Vec<Term>),

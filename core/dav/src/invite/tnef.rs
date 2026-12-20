@@ -315,9 +315,9 @@ fn js_round(x: f64) -> i64 {
 
 /// (year, month 0-11, day, hours, minutes, seconds) of a moment, in UTC.
 fn utc_parts(ms: i64) -> (i64, i64, i64, i64, i64, i64) {
-    let d = chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
-    use chrono::{Datelike, Timelike};
-    (d.year() as i64, d.month0() as i64, d.day() as i64, d.hour() as i64, d.minute() as i64, d.second() as i64)
+    let d = brevduva_time::utc_datetime(ms).unwrap_or(brevduva_time::EPOCH_WALL);
+    let i = |v: i8| i64::from(v);
+    (i64::from(d.year()), i(d.month()) - 1, i(d.day()), i(d.hour()), i(d.minute()), i(d.second()))
 }
 
 /// The repeat pattern ([MS-OXOCAL] 2.2.1.44.1 RecurrencePattern) as an RRULE and the deleted occurrences as EXDATEs. The
@@ -438,7 +438,7 @@ pub struct MailPeople {
 /// A meeting request or cancellation in a TNEF stream, as iCalendar; "" when the stream holds none. An error when the
 /// stream can't be read.
 pub fn tnef_to_ics(buf: &[u8], mail: &MailPeople) -> Result<String, &'static str> {
-    tnef_to_ics_at(buf, mail, chrono::Utc::now().timestamp_millis())
+    tnef_to_ics_at(buf, mail, brevduva_time::now_ms())
 }
 
 pub(crate) fn tnef_to_ics_at(buf: &[u8], mail: &MailPeople, now: i64) -> Result<String, &'static str> {
@@ -577,6 +577,14 @@ fn js_number(n: f64) -> String {
 mod tests {
     use super::*;
     use crate::invite::ics::parse_ics;
+
+    #[test]
+    fn utc_parts_of_a_moment() {
+        assert_eq!(utc_parts(1_765_533_600_000), (2025, 11, 12, 10, 0, 0));
+        assert_eq!(utc_parts(-1), (1969, 11, 31, 23, 59, 59));
+        assert_eq!(utc_parts(253_402_300_799_000), (9999, 11, 31, 23, 59, 59));
+        assert_eq!(utc_parts(i64::MAX), (1970, 0, 1, 0, 0, 0));
+    }
 
     /// 10 December 2026, 12:00 UTC: the DTSTAMP.
     const NOW: i64 = 1_796_904_000_000;
@@ -729,7 +737,7 @@ mod tests {
     }
 
     fn ms(s: &str) -> i64 {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+        brevduva_time::rfc3339_ms(s).unwrap()
     }
 
     /// A weekly meeting request as Outlook sends it in "rich text": class, times, subject, place, text, organizer,

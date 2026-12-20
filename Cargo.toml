@@ -6,6 +6,7 @@ members = [
   "src-tauri",
   "core",
   "core/store",
+  "core/time",
   "core/mail",
   "core/dav",
   "core/secure",
@@ -28,6 +29,7 @@ repository = "https://github.com/martindahlswe/brevduva"
 
 [workspace.dependencies]
 brevduva-store = { path = "core/store" }
+brevduva-time = { path = "core/time" }
 brevduva-mail = { path = "core/mail" }
 brevduva-dav = { path = "core/dav" }
 brevduva-secure = { path = "core/secure" }
@@ -61,9 +63,11 @@ tempfile = "3"
 # rustls with ring (no C toolchain beyond a compiler) and the system's certificate store (rustls-platform-verifier)
 imap-next = { version = "0.3", features = ["expose_stream", "starttls", "ext_condstore_qresync", "ext_namespace", "ext_id"] }
 mail-parser = { version = "1", default-features = false }
+# chrono only for the IMAP parser's own date types (imap-types uses it), converted in core/mail/src/imap_dates.rs
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-# the IANA time zones new events are written in (the system's database; on Windows one built in)
-jiff = "0.2"
+# dates and times everywhere else (core/time), and the IANA time zones new events are written in (the system's
+# database; on Windows one built in)
+jiff = "1"
 # lettre is the SMTP client only: TLS for it is made with rustls as for IMAP (core/mail/src/tls.rs), on every platform
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

@@ -429,7 +429,7 @@ pub fn is_vcalendar1(text: &str) -> bool {
 }
 
 pub fn from_vcalendar(text: &str, fallback_organizer: Option<&Addr>) -> String {
-    from_vcalendar_at(text, fallback_organizer, chrono::Utc::now().timestamp_millis())
+    from_vcalendar_at(text, fallback_organizer, brevduva_time::now_ms())
 }
 
 fn organizer_line(a: &Addr) -> String {

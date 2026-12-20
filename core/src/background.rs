@@ -926,7 +926,7 @@ mod live {
 
     /// A message mailed just now (so that it makes its folder busy).
     fn recent(subject: &str) -> Vec<u8> {
-        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S +0000");
+        let date = brevduva_time::format_utc(brevduva_time::now_ms(), "%a, %d %b %Y %H:%M:%S +0000");
         format!("From: ann@example.test\r\nTo: me@example.test\r\nSubject: {subject}\r\nDate: {date}\r\n\r\nx\r\n")
             .into_bytes()
     }

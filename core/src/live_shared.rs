@@ -72,7 +72,7 @@ async fn clean_up(owner: &str, tag: &str) {
 
 /// An hour from now, as the composer's send later writes it.
 fn an_hour_ahead() -> String {
-    (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    brevduva_time::iso_millis(brevduva_time::now_ms() + 3_600_000)
 }
 
 #[tokio::test]

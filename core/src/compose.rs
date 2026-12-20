@@ -689,17 +689,13 @@ impl Core {
             );
         }
         let send_at = i.string("sendAt");
-        let at = send_at.as_deref().map(|s| {
-            chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis())
-        });
+        let at = send_at.as_deref().map(brevduva_time::rfc3339_utc_ms);
         if let Some(None) = at {
             i.issue(&["sendAt"], "Invalid datetime");
         }
         let security = security_in(&mut i, true);
         let follow_up = i.string("followUpAt");
-        let follow_up = follow_up.as_deref().map(|s| {
-            chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis())
-        });
+        let follow_up = follow_up.as_deref().map(brevduva_time::rfc3339_utc_ms);
         if let Some(None) = follow_up {
             i.issue(&["followUpAt"], "Invalid datetime");
         }

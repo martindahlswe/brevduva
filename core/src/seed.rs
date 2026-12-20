@@ -108,7 +108,7 @@ fn newsletter(now: i64) -> Vec<u8> {
     let html = format!(
         r#"<!doctype html><html><body style="margin:0;background:#f3f4f6"><center><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="background:#fff"><tr><td style="padding:32px 24px;background:#111827;color:#fff;font:700 28px Helvetica,Arial,sans-serif">The Weekly Digest</td></tr>{rows}<tr><td style="padding:24px;font:12px Helvetica,Arial,sans-serif;color:#9ca3af">You get this because you signed up. <a href="https://example.org/unsubscribe">Unsubscribe</a></td></tr></table></center></body></html>"#
     );
-    let date = chrono::DateTime::from_timestamp_millis(now).unwrap_or_default().to_rfc2822();
+    let date = brevduva_time::rfc2822(&brevduva_time::utc(now));
     [
         "From: The Weekly Digest <digest@example.org>".to_string(),
         "To: Bench <bench@example.org>".into(),

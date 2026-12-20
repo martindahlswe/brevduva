@@ -26,15 +26,20 @@ pub(crate) fn js_iso(ms: i64) -> Option<String> {
     if ms.abs() > 8_640_000_000_000_000 {
         return None;
     }
-    let d = chrono::DateTime::from_timestamp_millis(ms)?;
-    use chrono::Datelike;
-    let y = d.year();
+    // worked out here rather than with jiff, whose years end at ±9999: JS's go on (+010000-01-01T00:00:00.000Z), and
+    // these did to ±262143 (the years chrono, used here before, had)
+    let (days, in_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+    let (y, m, d) = brevduva_time::civil_from_days(days);
+    if !(-262_143..=262_142).contains(&y) {
+        return None;
+    }
     let year = if (0..=9999).contains(&y) {
         format!("{y:04}")
     } else {
         format!("{}{:06}", if y < 0 { "-" } else { "+" }, y.abs())
     };
-    Some(format!("{year}{}", d.format("-%m-%dT%H:%M:%S%.3fZ")))
+    let (h, mi, s, milli) = (in_day / 3_600_000, in_day / 60_000 % 60, in_day / 1000 % 60, in_day % 1000);
+    Some(format!("{year}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{milli:03}Z"))
 }
 
 /// The ISO time without dashes, colons and milliseconds: an iCalendar UTC time (20261210T120000Z).
@@ -54,6 +59,23 @@ pub(crate) fn js_iso_stamp(ms: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn js_iso_writes_what_javascript_does() {
+        assert_eq!(js_iso(0).as_deref(), Some("1970-01-01T00:00:00.000Z"));
+        assert_eq!(js_iso(-1).as_deref(), Some("1969-12-31T23:59:59.999Z"));
+        assert_eq!(js_iso(1_765_533_600_250).as_deref(), Some("2025-12-12T10:00:00.250Z"));
+        assert_eq!(js_iso(utc_ms(9999, 11, 31, 23, 59, 59) + 999).as_deref(), Some("9999-12-31T23:59:59.999Z"));
+        assert_eq!(js_iso(utc_ms(10000, 0, 1, 0, 0, 0)).as_deref(), Some("+010000-01-01T00:00:00.000Z"));
+        assert_eq!(js_iso(utc_ms(-1, 0, 1, 0, 0, 0)).as_deref(), Some("-000001-01-01T00:00:00.000Z"));
+        assert_eq!(js_iso(utc_ms(262_142, 11, 31, 23, 59, 59)).as_deref(), Some("+262142-12-31T23:59:59.000Z"));
+        assert_eq!(js_iso(utc_ms(-262_143, 0, 1, 0, 0, 0)).as_deref(), Some("-262143-01-01T00:00:00.000Z"));
+        // past the years chrono had (where this was worked out before), as then: none
+        assert_eq!(js_iso(utc_ms(262_143, 0, 1, 0, 0, 0)), None);
+        assert_eq!(js_iso(utc_ms(-262_143, 0, 1, 0, 0, 0) - 1), None);
+        assert_eq!(js_iso(8_640_000_000_000_001), None);
+        assert_eq!(js_iso_stamp(1_765_533_600_250).as_deref(), Some("20251212T100000Z"));
+    }
 
     #[test]
     fn js_dates() {

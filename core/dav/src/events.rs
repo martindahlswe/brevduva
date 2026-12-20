@@ -174,9 +174,7 @@ fn when(t: &Time) -> i64 {
 }
 
 pub fn iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
-        .unwrap_or_default()
+    brevduva_time::utc_datetime(ms).map(|_| brevduva_time::iso_millis(ms)).unwrap_or_default()
 }
 
 fn time_out(t: &Time) -> String {
@@ -881,8 +879,8 @@ fn zone_for(root: &mut Comp, f: &EventFields, z: &Zones) -> R<Option<Zone>> {
         .start
         .as_deref()
         .and_then(js_date_parse)
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|d| chrono::Datelike::year(&d) as i64)
+        .and_then(brevduva_time::utc_date)
+        .map(|d| i64::from(d.year()))
         .unwrap_or(2026);
     let Some(vtz) = tzdb::vtimezone(tzid, year) else { return Ok(None) };
     let at = root.comps.iter().position(|c| c.name != "vtimezone").unwrap_or(root.comps.len());
@@ -2029,6 +2027,15 @@ pub fn free_busy_request(uid: &str, organizer: &str, people: &[String], from: i6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_times_as_before() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso(1_765_533_600_250), "2025-12-12T10:00:00.250Z");
+        assert_eq!(iso(253_402_300_799_999), "9999-12-31T23:59:59.999Z");
+        // past 9999 (chrono wrote +10000-01-01…): none, as past chrono's years
+        assert_eq!(iso(253_402_300_800_000), "");
+    }
 
     const DAY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:w\r\nSUMMARY:Standup\r\nDTSTART:20240101T090000Z\r\nDTEND:20240101T091500Z\r\n\
         RRULE:FREQ=WEEKLY;BYDAY=MO,WE\r\nEXDATE:20240103T090000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20240108T090000Z\r\nSUMMARY:Moved\r\n\

@@ -87,7 +87,7 @@ static REMINDERS: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 /// This run (ms, at its first reminder): the system keeps notifications across restarts, so a reminder's id names the
 /// run too, or an old notification's buttons would act on a new reminder with the same number.
-static LAUNCH: LazyLock<i64> = LazyLock::new(|| chrono::Utc::now().timestamp_millis());
+static LAUNCH: LazyLock<i64> = LazyLock::new(brevduva_time::now_ms);
 
 /// Asks the service what to announce and withdraws what has been read; called with each reading of the unread count.
 pub async fn check(app: &AppHandle, service: &crate::tray::Service) {
@@ -109,7 +109,7 @@ pub async fn check(app: &AppHandle, service: &crate::tray::Service) {
         });
     }
     if let Some((body, quiet)) = &news.more {
-        let id = format!("more-{}", chrono::Utc::now().timestamp_millis());
+        let id = format!("more-{}", brevduva_time::now_ms());
         show_note(&Note { id: &id, title: tr("New mail"), subtitle: "", body, kind: Kind::Plain, quiet: *quiet });
     }
     let _ = app;
@@ -180,7 +180,7 @@ fn mail_subtitle(account: &str, folder: &str) -> String {
 /// Event reminders: asks the service at the turn of each minute (a little after, so an alarm at 12:50:00 is due).
 pub async fn remind(app: AppHandle) {
     loop {
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = brevduva_time::now_ms();
         tokio::time::sleep(Duration::from_millis(next_minute_in(now))).await;
         let Some(service) = crate::tray::service(&app) else { continue };
         let Some(r) = service.json(true, "/api/desktop/reminders").await else { continue };
@@ -197,7 +197,7 @@ pub async fn remind(app: AppHandle) {
             1 => show_reminder(missed[0].clone(), tr("Missed: ")),
             _ => {
                 let body = missed_body(&missed);
-                let id = format!("missed-{}", chrono::Utc::now().timestamp_millis());
+                let id = format!("missed-{}", brevduva_time::now_ms());
                 show(&id, tr("Missed reminders"), "", &body);
             }
         }
@@ -343,11 +343,17 @@ fn reminder_acted(app: &AppHandle, id: &str, action: &str) {
     }
 }
 
+/// A moment as chrono's `to_rfc3339` wrote it in UTC, which the page reads: `2026-12-20T09:30:00+00:00`, with
+/// `.250` only when there are milliseconds; "" past the year 9999.
+fn rfc3339(ms: i64) -> String {
+    let Some(t) = brevduva_time::utc_datetime(ms) else { return String::new() };
+    let frac = if t.subsec_nanosecond() == 0 { "" } else { "%.3f" };
+    t.strftime(&format!("%Y-%m-%dT%H:%M:%S{frac}+00:00")).to_string()
+}
+
 /// What the page opens for a reminder: its event (that occurrence), and with `join` its online meeting.
 fn reminder_event(r: &Value, join: bool) -> Value {
-    let start = chrono::DateTime::from_timestamp_millis(r["start"].as_i64().unwrap_or(0))
-        .map(|d| d.to_rfc3339())
-        .unwrap_or_default();
+    let start = rfc3339(r["start"].as_i64().unwrap_or(0));
     if join {
         json!({ "event": r["eventId"], "start": start, "join": true })
     } else {
@@ -1087,6 +1093,14 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reminder_starts_are_written_as_before() {
+        assert_eq!(rfc3339(1_765_533_600_000), "2025-12-12T10:00:00+00:00");
+        assert_eq!(rfc3339(1_765_533_600_250), "2025-12-12T10:00:00.250+00:00");
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(rfc3339(i64::MAX), "");
+    }
 
     fn parts(link: &str) -> (String, Option<String>) {
         let u = tauri::Url::parse(link).unwrap();
