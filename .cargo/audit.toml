@@ -1,0 +1,14 @@
+# cargo audit's settings (.github/workflows/audit.yml). Only notices with no fixed release and nothing Brevduva can
+# switch to on its own are listed here, each with its reason; look again whenever the crate that brings it in moves on.
+
+[advisories]
+ignore = [
+    # chrono: unmaintained, no known security problem. Used for dates all over, and imap-codec/imap-types (the IMAP
+    # parser) depend on it too, so it stays until they move; replacing it in Brevduva is a change of its own.
+    "RUSTSEC-2026-0543",
+    # zvariant, zvariant_derive, zbus_names: unmaintained as separate crates (merged into zbus 6), no known security
+    # problem. Linux only, through zbus 5, which tauri-plugin-single-instance 2 still requires.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
+    "RUSTSEC-2026-0371",
+]

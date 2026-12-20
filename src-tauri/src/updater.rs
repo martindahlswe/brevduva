@@ -782,4 +782,16 @@ mod tests {
     fn the_changelog_has_this_version() {
         assert!(!changelog_section(CHANGELOG, env!("CARGO_PKG_VERSION")).is_empty());
     }
+
+    /// The updater is built without its "zip" feature (Cargo.toml), which only unpacks a zipped Windows installer:
+    /// releases sign and publish the setup .exe itself, so no update ever needs it.
+    #[test]
+    fn windows_updates_are_not_zipped() {
+        let release = include_str!("../../.github/workflows/release.yml");
+        assert!(release.contains("x64-setup.exe.sig"));
+        assert!(!release.contains("setup.exe.zip") && !release.contains(".msi.zip"));
+        let manifest = include_str!("../Cargo.toml");
+        let updater = manifest.lines().find(|l| l.starts_with("tauri-plugin-updater")).unwrap();
+        assert!(updater.contains("default-features = false") && !updater.contains("\"zip\""));
+    }
 }

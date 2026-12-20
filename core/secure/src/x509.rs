@@ -45,14 +45,16 @@ impl Hash {
             Hash::Sha512 => rsa::Pkcs1v15Sign::new::<Sha512>(),
         }
     }
-    fn pss(self, salt: usize) -> rsa::Pss {
+    /// Checks an RSA-PSS signature over the digest `h` with this hash and salt length.
+    fn verify_pss(self, k: &rsa::PublicKey, h: &[u8], sig: &[u8], salt: usize) -> bool {
         match self {
-            Hash::Sha1 => rsa::Pss::new_with_salt::<Sha1>(salt),
-            Hash::Sha224 => rsa::Pss::new_with_salt::<Sha224>(salt),
-            Hash::Sha256 => rsa::Pss::new_with_salt::<Sha256>(salt),
-            Hash::Sha384 => rsa::Pss::new_with_salt::<Sha384>(salt),
-            Hash::Sha512 => rsa::Pss::new_with_salt::<Sha512>(salt),
+            Hash::Sha1 => k.verify(rsa::Pss::<Sha1>::new_with_salt(salt), h, sig),
+            Hash::Sha224 => k.verify(rsa::Pss::<Sha224>::new_with_salt(salt), h, sig),
+            Hash::Sha256 => k.verify(rsa::Pss::<Sha256>::new_with_salt(salt), h, sig),
+            Hash::Sha384 => k.verify(rsa::Pss::<Sha384>::new_with_salt(salt), h, sig),
+            Hash::Sha512 => k.verify(rsa::Pss::<Sha512>::new_with_salt(salt), h, sig),
         }
+        .is_ok()
     }
 }
 
@@ -135,9 +137,13 @@ impl PublicKey {
         }
     }
 
-    pub fn rsa(&self) -> Option<rsa::RsaPublicKey> {
+    pub fn rsa(&self) -> Option<rsa::PublicKey> {
         match self {
-            PublicKey::Rsa { n, e, .. } => rsa::RsaPublicKey::new(rsa::BigUint::from_bytes_be(n), rsa::BigUint::from_bytes_be(e)).ok(),
+            PublicKey::Rsa { n, e, .. } => {
+                // public numbers, so variable time is fine; without DER's leading zero, so the size is the key's
+                let num = |b: &[u8]| rsa::BoxedUint::from_be_slice_vartime(&b[b.iter().position(|&x| x != 0).unwrap_or(b.len())..]);
+                rsa::PublicKey::new(num(n), num(e)).ok()
+            }
             _ => None,
         }
     }
@@ -151,7 +157,7 @@ impl PublicKey {
                 let h = hash.digest(data);
                 if pss.is_some() || *pss_key {
                     let salt = pss.unwrap_or(h.len());
-                    k.verify(hash.pss(salt), &h, sig).is_ok() || (pss.is_none() && k.verify(hash.pss(0), &h, sig).is_ok())
+                    hash.verify_pss(&k, &h, sig, salt) || (pss.is_none() && hash.verify_pss(&k, &h, sig, 0))
                 } else {
                     k.verify(hash.pkcs1(), &h, sig).is_ok()
                 }
@@ -198,11 +204,11 @@ impl PublicKey {
 }
 
 fn uncompressed(curve: &str, p: &[u8]) -> Option<Vec<u8>> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     Some(match curve {
-        P256 => p256::PublicKey::from_sec1_bytes(p).ok()?.to_encoded_point(false).as_bytes().to_vec(),
-        P384 => p384::PublicKey::from_sec1_bytes(p).ok()?.to_encoded_point(false).as_bytes().to_vec(),
-        P521 => p521::PublicKey::from_sec1_bytes(p).ok()?.to_encoded_point(false).as_bytes().to_vec(),
+        P256 => p256::PublicKey::from_sec1_bytes(p).ok()?.to_sec1_point(false).as_bytes().to_vec(),
+        P384 => p384::PublicKey::from_sec1_bytes(p).ok()?.to_sec1_point(false).as_bytes().to_vec(),
+        P521 => p521::PublicKey::from_sec1_bytes(p).ok()?.to_sec1_point(false).as_bytes().to_vec(),
         _ => p.to_vec(),
     })
 }
@@ -899,6 +905,32 @@ mod tests {
         let mut odd = e.clone();
         odd.sig_alg = "1.2.3.4".into();
         assert!(!odd.signed_by(&c.key));
+    }
+
+    /// RSA-PSS: a signature with the salt it was made with checks, one changed in a bit doesn't, and a PSS key is
+    /// checked as PSS without being told (its salt the digest's length).
+    #[test]
+    fn rsa_pss_signatures_are_checked() {
+        use rsa::pkcs8::DecodePrivateKey;
+        let pem = include_str!("../testdata/rsa-2048.pem");
+        let c = cert(pem);
+        let private = pem.find("-----BEGIN PRIVATE KEY-----").map(|i| &pem[i..]).unwrap();
+        let k = rsa::PrivateKey::from_pkcs8_pem(private).unwrap();
+        let data = b"signed with PSS";
+        let h = Hash::Sha256.digest(data);
+        let sig = k.sign_with_rng(&mut rand::rng(), rsa::Pss::<Sha256>::new_with_salt(32), &h).unwrap();
+        assert!(c.key.verify(Hash::Sha256, data, &sig, Some(32)));
+        assert!(!c.key.verify(Hash::Sha256, data, &sig, None), "PKCS#1 v1.5 was asked for");
+        assert!(!c.key.verify(Hash::Sha384, data, &sig, Some(32)));
+        let mut bad = sig.clone();
+        bad[5] ^= 1;
+        assert!(!c.key.verify(Hash::Sha256, data, &bad, Some(32)));
+        let PublicKey::Rsa { n, e, .. } = c.key.clone() else { panic!("an RSA certificate") };
+        let pss_key = PublicKey::Rsa { n, e, pss: true };
+        assert!(pss_key.verify(Hash::Sha256, data, &sig, None));
+        // and PKCS#1 v1.5 still checks on the same key
+        let v15 = k.sign(rsa::Pkcs1v15Sign::new::<Sha256>(), &h).unwrap();
+        assert!(c.key.verify(Hash::Sha256, data, &v15, None));
     }
 
     #[test]

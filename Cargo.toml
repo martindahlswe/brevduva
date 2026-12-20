@@ -39,7 +39,7 @@ brevduva-http = { path = "adapters/http" }
 brevduva-tauri-adapter = { path = "adapters/tauri" }
 
 # phase 2 (docs/history/rust-tauri-plan.md): SQLite compiled in (bundled), so every system runs the same SQLite
-rusqlite = { version = "0.37", features = ["bundled", "collation", "functions"] }
+rusqlite = { version = "0.44", features = ["bundled", "collation", "functions"] }
 # folding accents for the "text" collation (already in the build through url)
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 aes-gcm = "0.11"
@@ -69,25 +69,25 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-platform-verifier = "0.6"
-hickory-resolver = { version = "0.25", default-features = false, features = ["tokio", "system-config"] }
+hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
 regex = "1"
 ammonia = "4"
 # step 10: OpenPGP (rPGP, pure Rust) and the RustCrypto pieces S/MIME is built from (the same versions rPGP uses)
-pgp = { version = "0.21", default-features = false }
-rand = "0.8"
-rsa = "0.9"
-sha1 = "0.10"
-md-5 = "0.10"
-p256 = { version = "0.13", features = ["ecdsa"] }
-p384 = { version = "0.13", features = ["ecdsa"] }
-p521 = { version = "0.13", features = ["ecdsa"] }
-ecdsa = { version = "0.16", features = ["der", "verifying"] }
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
-des = "0.8"
-rc2 = "0.8"
-pbkdf2 = { version = "0.12", features = ["hmac"] }
-hmac = "0.12"
+pgp = { version = "0.23", default-features = false }
+rand = "0.10"
+rsa = "0.10"
+sha1 = "0.11"
+md-5 = "0.11"
+p256 = { version = "0.14", features = ["ecdsa"] }
+p384 = { version = "0.14", features = ["ecdsa"] }
+p521 = { version = "0.14.1", features = ["ecdsa"] }
+ecdsa = { version = "0.17.1", features = ["der"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+des = "0.9"
+rc2 = "0.9"
+pbkdf2 = { version = "0.13", features = ["hmac"] }
+hmac = "0.13"
 webpki-root-certs = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
 url = "2"

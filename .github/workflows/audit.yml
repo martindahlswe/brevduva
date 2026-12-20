@@ -3,16 +3,17 @@ name: Audit
 # Known security problems in what Brevduva depends on: npm packages (pnpm audit) and Rust crates (cargo audit, the
 # RustSec advisory database). Weekly, and when a lockfile changes, instead of in every pull request's CI: a new advisory
 # is published upstream, not by the change, so it shouldn't fail an unrelated pull request. Not part of "CI passed": a
-# finding is a red run here, to be fixed in a pull request of its own.
+# finding is a red run here, to be fixed in a pull request of its own. Notices nothing can be done about yet are
+# listed, each with its reason, in .cargo/audit.toml.
 
 on:
   schedule:
     - cron: "17 6 * * 1"
   push:
     branches: [main]
-    paths: [pnpm-lock.yaml, Cargo.lock, .github/workflows/audit.yml]
+    paths: [pnpm-lock.yaml, Cargo.lock, .cargo/audit.toml, .github/workflows/audit.yml]
   pull_request:
-    paths: [pnpm-lock.yaml, Cargo.lock, .github/workflows/audit.yml]
+    paths: [pnpm-lock.yaml, Cargo.lock, .cargo/audit.toml, .github/workflows/audit.yml]
   workflow_dispatch:
 
 permissions:

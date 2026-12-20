@@ -926,7 +926,7 @@ mod tests {
     #[test]
     fn the_nextcloud_connection_moves_to_the_list() {
         let c = upgraded(31, "insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://cloud.example.com', 'me', 'sealed');");
-        let kept: (String, String, String, String, usize) = c
+        let kept: (String, String, String, String, i64) = c
             .query_row("select base_url, username, password_enc, label, length(id) from nextcloud_links", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             .unwrap();
         assert_eq!(kept, ("https://cloud.example.com".into(), "me".into(), "sealed".into(), String::new(), 16));

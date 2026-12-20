@@ -276,7 +276,7 @@ fn account_by_id(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<
 }
 
 fn unique_violation(e: &rusqlite::Error) -> bool {
-    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
 }
 
 const SAME_ADDRESS: &str = "That address is already configured for this account";
@@ -723,6 +723,9 @@ mod tests {
         let s = core.update_identity(&a.id, &second.id, html).await.unwrap();
         assert!(s.is_default && s.signature_html == "<b>Hi</b>");
         assert_eq!(core.identities(&a.id).await.unwrap()[0].id, second.id);
+        // changing an address to one the account already has is refused the same way (the database's unique index)
+        let taken = IdentityInput { email: Some("alias@example.com".into()), ..Default::default() };
+        assert!(matches!(core.update_identity(&a.id, &first, taken).await, Err(Error::Refused(Refusal::Conflict, _))));
 
         // the login address changes: its identity follows; a blank password stays for the same server only
         let mut up = AccountUpdate { name: "Work".into(), email: "new@example.com".into(), imap: server("imap.example.com"), smtp: server("smtp.example.com") };

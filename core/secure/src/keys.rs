@@ -1,8 +1,8 @@
 //! Private keys for S/MIME: PKCS#8 (plain or password-protected), PKCS#1 and SEC1 PEM files (also with OpenSSL's old
 //! "Proc-Type: 4,ENCRYPTED" headers), and PKCS#12 archives as node-forge reads them for NCMail.
 
-use cbc::cipher::{BlockDecryptMut, InnerIvInit, KeyIvInit, block_padding::Pkcs7};
-use hmac::{Hmac, Mac};
+use cbc::cipher::{BlockModeDecrypt, InnerIvInit, KeyIvInit, block_padding::Pkcs7};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 
@@ -77,9 +77,9 @@ impl PrivateKey {
         PrivateKey::from_pkcs8(&p8)
     }
 
-    pub fn rsa(&self) -> Option<rsa::RsaPrivateKey> {
+    pub fn rsa(&self) -> Option<rsa::PrivateKey> {
         use rsa::pkcs8::DecodePrivateKey;
-        rsa::RsaPrivateKey::from_pkcs8_der(&self.pkcs8).ok()
+        rsa::PrivateKey::from_pkcs8_der(&self.pkcs8).ok()
     }
 }
 
@@ -94,17 +94,17 @@ fn rsa_public(pkcs1: &[u8]) -> Result<(Vec<u8>, Vec<u8>), KeyError> {
 
 /// The curve and public point of a SEC1 key, worked out from the private scalar when it isn't included.
 fn sec1_public(sec1: &[u8], curve: Option<String>) -> Result<(String, Vec<u8>), KeyError> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
     let k = der::parse(sec1).map_err(|_| KeyError::Unreadable)?;
     let c = k.children().map_err(|_| KeyError::Unreadable)?;
     let d = c.get(1).ok_or(KeyError::Unreadable)?.body;
     let curve = curve
         .or_else(|| c.iter().find(|x| x.is_context(0)).and_then(|x| x.child(0).ok()).and_then(|o| o.oid().ok()))
         .ok_or(KeyError::Unreadable)?;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     let point = match curve.as_str() {
-        P256 => p256::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_encoded_point(false).as_bytes().to_vec(),
-        P384 => p384::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_encoded_point(false).as_bytes().to_vec(),
-        P521 => p521::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_encoded_point(false).as_bytes().to_vec(),
+        P256 => p256::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_sec1_point(false).as_bytes().to_vec(),
+        P384 => p384::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_sec1_point(false).as_bytes().to_vec(),
+        P521 => p521::SecretKey::from_slice(d).map_err(|_| KeyError::Unreadable)?.public_key().to_sec1_point(false).as_bytes().to_vec(),
         _ => c
             .iter()
             .find(|x| x.is_context(1))
@@ -120,7 +120,7 @@ fn sec1_public(sec1: &[u8], curve: Option<String>) -> Result<(String, Vec<u8>), 
 fn cbc_decrypt(alg: &str, key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     macro_rules! go {
         ($c:ty) => {
-            cbc::Decryptor::<$c>::new_from_slices(key, iv).ok()?.decrypt_padded_vec_mut::<Pkcs7>(data).ok()
+            cbc::Decryptor::<$c>::new_from_slices(key, iv).ok()?.decrypt_padded_vec::<Pkcs7>(data).ok()
         };
     }
     match alg {
@@ -260,7 +260,7 @@ pub fn pbe_decrypt(alg: Node<'_>, password: &str, data: &[u8]) -> Result<Option<
             if rc2 {
                 let c = rc2::Rc2::new_with_eff_key_len(&key, 40);
                 let d = cbc::Decryptor::<rc2::Rc2>::inner_iv_slice_init(c, &iv).map_err(|_| KeyError::Unreadable)?;
-                Ok(d.decrypt_padded_vec_mut::<Pkcs7>(data).ok())
+                Ok(d.decrypt_padded_vec::<Pkcs7>(data).ok())
             } else {
                 Ok(cbc_decrypt("des3", &key, &iv, data))
             }
@@ -389,7 +389,7 @@ pub fn read_pkcs12(data: &[u8], password: &str) -> Result<(Vec<PrivateKey>, Vec<
         macro_rules! check {
             ($d:ty, $block:expr) => {{
                 let key = pkcs12_kdf::<$d>($block, &pw, salt, 3, iter, <$d as Digest>::output_size());
-                let mut h = <Hmac<$d> as Mac>::new_from_slice(&key).map_err(bad)?;
+                let mut h = <Hmac<$d> as KeyInit>::new_from_slice(&key).map_err(bad)?;
                 h.update(&content);
                 h.verify_slice(digest).is_ok()
             }};

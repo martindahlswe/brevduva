@@ -235,6 +235,17 @@ mod tests {
         drop(store);
     }
 
+    /// The database runs on at least the SQLite Brevduva 1.6.3 brought in (built into the app, rusqlite's "bundled"):
+    /// an older one has known security problems.
+    #[test]
+    fn the_sqlite_in_use_is_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("Brevduva")).unwrap();
+        let used: String = store.with(|c| c.query_row("select sqlite_version()", [], |r| r.get(0))).unwrap();
+        assert_eq!(used, rusqlite::version());
+        assert!(rusqlite::version_number() >= 3_055_000, "SQLite {used}");
+    }
+
     #[test]
     fn text_sorts_accents_with_their_letters() {
         let mut v = vec!["Doc", "Åsa", "asa", "Zed", "Émile", "bo"];

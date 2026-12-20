@@ -115,9 +115,9 @@ fn expires(k: &SignedPublicKey) -> Option<i64> {
         at = Some(created + i64::from(days) * 86_400);
     }
     if let Some(s) = primary_self_sig(k)
-        && let Some(d) = s.key_expiration_time().filter(|d| d.as_secs() != 0)
+        && let Some(d) = s.key_expiration_time().and_then(|d| d.as_secs())
     {
-        let t = created + i64::from(d.as_secs());
+        let t = created + i64::from(d);
         at = Some(at.map_or(t, |a| a.min(t)));
     }
     at
@@ -176,8 +176,8 @@ fn subkey_binding<'a>(k: &SignedPublicKey, sub: &'a pgp::composed::SignedPublicS
     if created > at {
         return None;
     }
-    if let Some(d) = b.key_expiration_time().filter(|d| d.as_secs() != 0)
-        && created + i64::from(d.as_secs()) <= at
+    if let Some(d) = b.key_expiration_time().and_then(|d| d.as_secs())
+        && created + i64::from(d) <= at
     {
         return None;
     }
@@ -425,14 +425,14 @@ pub fn pgp_sign(data: &[u8], key: &StoredKey) -> Result<String, String> {
     let sk = read_private(key)?;
     let public = sk.to_public_key();
     let which = signing_key(&public, now_secs()).map_err(|_| "This key cannot sign".to_string())?;
-    let rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let sig = match which {
         Some(i) => {
             let fp = public.public_subkeys[i].key.fingerprint();
             let sub = sk.secret_subkeys.iter().find(|s| s.key.fingerprint() == fp).ok_or("the signing subkey has no secret part")?;
-            DetachedSignature::sign_binary_data(rng, &sub.key, &Password::empty(), HashAlgorithm::Sha256, data)
+            DetachedSignature::sign_binary_data(&mut rng, &sub.key, &Password::empty(), HashAlgorithm::Sha256, data)
         }
-        None => DetachedSignature::sign_binary_data(rng, &sk.primary_key, &Password::empty(), HashAlgorithm::Sha256, data),
+        None => DetachedSignature::sign_binary_data(&mut rng, &sk.primary_key, &Password::empty(), HashAlgorithm::Sha256, data),
     }
     .map_err(err_text)?;
     sig.to_armored_string(Default::default()).map_err(err_text)
@@ -442,7 +442,7 @@ pub fn pgp_sign(data: &[u8], key: &StoredKey) -> Result<String, String> {
 pub fn pgp_encrypt(data: &[u8], recipients: &[StoredKey]) -> Result<String, String> {
     let now = now_secs();
     let keys: Vec<SignedPublicKey> = recipients.iter().map(|r| read_public(&r.public_data).ok_or("a recipient's key cannot be read")).collect::<Result<_, _>>()?;
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     // SEIPDv2 only when every recipient reads it (RFC 9580 §5.13.2, §5.2.3.32): a v6 key always does, a v4 key when
     // its Features say so. GnuPG doesn't, so one such recipient means SEIPDv1, which v6 keys take too.
     let v2 = keys.iter().all(|k| k.primary_key.version() == KeyVersion::V6 || primary_self_sig(k).and_then(|s| s.features()).is_some_and(|f| f.seipd_v2()));
@@ -690,10 +690,10 @@ fn decrypt_limited(armored: &str, mine: &[StoredKey], known: &[StoredKey], from:
         let (m, data) = unpack(opened, max_bytes)?;
         let mut signature = None;
         if let Message::Signed { reader, .. } = &m
-            && reader.num_signatures() > 0
+            && reader.num_signatures().is_ok_and(|n| n > 0)
         {
             let known = parse_known(known);
-            let sig = reader.signature(0);
+            let sig = reader.signature(0).ok().flatten();
             let checked = sig.and_then(|s| {
                 let (key_id, found) = find_signers(s, &known);
                 check_signers(s, &found, &key_id, |vk| match vk {
@@ -763,7 +763,7 @@ pub fn pgp_generate(name: &str, emails: &[String], passphrase: &str) -> Result<G
         .preferred_hash_algorithms([H::Sha256, H::Sha512].into_iter().collect())
         .subkeys(vec![enc.build().map_err(err_text)?]);
     let params = p.build().map_err(err_text)?;
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let secret = params.generate(&mut rng).map_err(err_text)?;
     let plain = secret.to_armored_string(Default::default()).map_err(err_text)?;
     let mut locked = secret;
@@ -843,7 +843,7 @@ mod tests {
             .subkey(sub)
             .build()
             .unwrap();
-        let k = p.generate(rand::thread_rng()).unwrap();
+        let k = p.generate(&mut rand::rng()).unwrap();
         stored(&parse_pgp(k.to_armored_string(Default::default()).unwrap().as_bytes(), None).keys.remove(0))
     }
 
@@ -925,7 +925,7 @@ mod tests {
             .subkey(sub)
             .build()
             .unwrap();
-        let k = p.generate(rand::thread_rng()).unwrap();
+        let k = p.generate(&mut rand::rng()).unwrap();
         stored(&parse_pgp(k.to_armored_string(Default::default()).unwrap().as_bytes(), None).keys.remove(0))
     }
 
@@ -944,7 +944,7 @@ mod tests {
         let back = public.public_subkeys[0].signatures[0].embedded_signature().cloned().expect("a back-signature");
         let rebind = |flags: KeyFlags, embedded: Option<Signature>| {
             let mut p = public.clone();
-            let b = p.public_subkeys[0].key.sign(rand::thread_rng(), &sk.primary_key, &p.primary_key, &Password::empty(), flags, embedded).unwrap();
+            let b = p.public_subkeys[0].key.sign(&mut rand::rng(), &sk.primary_key, &p.primary_key, &Password::empty(), flags, embedded).unwrap();
             p.public_subkeys[0].signatures = vec![b];
             p
         };
@@ -1036,7 +1036,7 @@ mod tests {
         let sub = &public.public_subkeys[encryption_key(&public, now_secs()).unwrap().unwrap()].key;
         // zeros, a little more than allowed, compressed (to a few hundred KB) and encrypted to the key
         let zeros = std::io::repeat(0).take(LIMIT + 1024 * 1024);
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let mut b = MessageBuilder::from_reader("", zeros).seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
         b.compression(pgp::types::CompressionAlgorithm::ZLIB);
         b.encrypt_to_key(&mut rng, sub).unwrap();
