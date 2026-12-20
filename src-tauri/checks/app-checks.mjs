@@ -119,6 +119,7 @@ const checks = {
     const file = join(downloads, "scheme-check.bin");
     const expected = Buffer.from(new Uint8Array(2 * 1024 * 1024).map((_, i) => (i * 7) % 251));
     const found = [
+      ["an upload without the app's header refused", r.lines.includes("without the app's header 403")],
       ["uploaded", r.lines.some((l) => /^uploaded 20[01] with an id/.test(l))],
       ["fetched back the same", r.lines.includes("fetched back the same")],
       ["downloaded the same bytes", existsSync(file) && readFileSync(file).equals(expected)],

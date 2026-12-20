@@ -15,7 +15,10 @@
     const bytes = new Uint8Array(2 * 1024 * 1024).map((_, i) => (i * 7) % 251);
     const form = new FormData();
     form.append("file", new File([bytes], "scheme-check.bin", { type: "application/octet-stream" }));
-    const up = await fetch("/api/uploads", { method: "POST", body: form });
+    // the page's uploads carry the app's header (ui/src/api.ts); without it the app refuses one
+    const refused = await fetch("/api/uploads", { method: "POST", body: form });
+    await say(`without the app's header ${refused.status}`);
+    const up = await fetch("/api/uploads", { method: "POST", body: form, headers: { "x-brevduva-app": "1" } });
     const made = await up.json();
     await say(`uploaded ${up.status} ${made.id ? "with an id" : JSON.stringify(made)}`);
     const back = new Uint8Array(await (await fetch(`/api/uploads/${made.id}`)).arrayBuffer());
