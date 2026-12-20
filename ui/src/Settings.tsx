@@ -58,7 +58,7 @@ function Templates() {
         <div className="list">
           {list.map((tpl) => (
             <div key={tpl.id} className="list-row">
-              <div className="list-row-main">
+              <div className="list-row-main compact">
                 <div className="list-row-title"><b>{tpl.name}</b>{tpl.subject && <span className="hint"> {tpl.subject}</span>}</div>
                 <div className="row list-row-actions">
                   <button className="btn sm" disabled={busy} aria-label={t("Rename {name}…", { name: tpl.name })} onClick={() => rename(tpl)}>{t("Rename…")}</button>
@@ -105,7 +105,7 @@ function ImageSenders() {
           <div className="list">
             {imageSenders.map((s) => (
               <div key={s} className="list-row">
-                <div className="list-row-main">
+                <div className="list-row-main compact">
                   <div className="list-row-title">{s.startsWith("@") ? tNode("Everyone at {domain}", { domain: <b>{s.slice(1)}</b> }) : <b>{s}</b>}</div>
                   <div className="row list-row-actions">
                     <button className="btn sm" disabled={busy} aria-label={t("Remove {name}", { name: s.startsWith("@") ? s.slice(1) : s })} onClick={() => run(() => stopImagesFrom(s), t("Saved"))}>{t("Remove")}</button>
@@ -220,11 +220,10 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
   );
 }
 
-function Privacy({ accounts }: { accounts: AccountSummary[] }) {
+function Privacy() {
   const [remember, setRemember] = useSavedPref("persist");
   return (
     <div className="stack">
-      <Notifications accounts={accounts} />
       <section className="card">
         <h3>{t("Privacy")}</h3>
         <label className="check-row">
@@ -363,7 +362,6 @@ function MessageListSettings() {
 
 function Look() {
   const [themeId] = usePref("theme");
-  const keys = useKeyMap();
   return (
     <div className="stack">
       <section className="card">
@@ -374,16 +372,28 @@ function Look() {
             ? t("The theme is kept on this computer. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.")
             : t("Automatic: a built-in blue accent, light or dark as your system is set.")}
         </p>
+      </section>
+      <section className="card">
+        <h3>{t("Language and dates")}</h3>
         <LanguageField />
         <DateStyleField />
       </section>
       <MessageListSettings />
+    </div>
+  );
+}
+
+/** Settings > Keyboard: the system-wide new-message shortcut first (desktop app), then every command's shortcut. */
+function Keyboard() {
+  const keys = useKeyMap();
+  return (
+    <div className="stack">
+      {desktop?.quickCompose && <QuickComposeSetting />}
       <section className="card">
-        <h3>{t("Keyboard")}</h3>
+        <h3>{t("Shortcuts in Brevduva")}</h3>
         <p className="hint">{tNode("{palette} opens the command palette: type what you want to do, a folder, a label or a person. {help} lists every shortcut. Change one by clicking Change and pressing the new keys; for a sequence, press them one after the other.", { palette: <Keys list={keys.palette ?? []} />, help: <Keys list={keys.help ?? []} /> })}</p>
         <ShortcutSettings />
       </section>
-      {desktop?.quickCompose && <QuickComposeSetting />}
     </div>
   );
 }
@@ -438,7 +448,9 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   let title = "", blurb = "", panel: React.ReactNode = null;
   if (pref) {
     title = t(pref.label); blurb = t(pref.blurb);
-    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : pref.id === "smart" ? <SmartSettings /> : <Look />;
+    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} />
+      : pref.id === "notifications" ? <div className="stack"><Notifications accounts={accounts} /></div> : pref.id === "privacy" ? <Privacy />
+      : pref.id === "keyboard" ? <Keyboard /> : pref.id === "smart" ? <div className="stack"><SmartSettings /></div> : <Look />;
   }
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = t("Your connection to Nextcloud, and what Brevduva uses it for."); panel = <NextcloudSettings accounts={accounts} onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
   if (page.kind === "dav") { title = t("Calendars and contacts"); blurb = t("Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."); panel = <DavSettings accounts={accounts} />; }
@@ -593,8 +605,7 @@ function TalkAppSetting() {
   const both = s.hubbub && s.talk;
   const found = [s.hubbub && "Hubbub", s.talk && "Nextcloud Talk"].filter(Boolean).join(t(" or "));
   return (
-    <section className="card">
-      <h3>Nextcloud Talk</h3>
+    <div className="nc-talk-app">
       <p className="hint">
         {found ? t("Meetings (Join meeting) and chats a mail was shared to open in {apps}, found on this computer.", { apps: found }) : t("Meetings (Join meeting) and chats a mail was shared to open in Talk on the web: neither Hubbub nor Nextcloud Talk was found on this computer.")}
         {s.talk && <> {t("Nextcloud Talk cannot be opened at a conversation by other apps: it starts, and the conversation's link is copied.")}</>}
@@ -611,6 +622,6 @@ function TalkAppSetting() {
         </Field>
       )}
       {note}
-    </section>
+    </div>
   );
 }

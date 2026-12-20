@@ -7,7 +7,7 @@ import type { MenuItem } from "./ui.tsx";
  * VIPs: the people whose mail matters most. Kept by the app by address, the same for every account (a star on a
  * contact makes each of its addresses a VIP). Their mail has a smart folder of its own ("vip": every account's mail
  * from them, newest first), is always Important in the split inbox, and can be the only mail announced, or the only
- * mail that gets through quiet hours (Settings > Notifications and privacy). Read once and shared here.
+ * mail that gets through quiet hours (Settings > Notifications). Read once and shared here.
  */
 export interface Vip { address: string; name: string }
 export interface VipView { vips: Vip[]; total: number; unseen: number }

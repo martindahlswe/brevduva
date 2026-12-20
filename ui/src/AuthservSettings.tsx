@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
-import { Field, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, FoldCard, useRun, useUnsaved } from "./settingsKit.tsx";
 import { t } from "./i18n.ts";
 
 type Authserv = { ids: string[]; host: string; environment: string[]; suggestion: string | null; trusted: string[] };
@@ -28,9 +28,9 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
   // a name typed and not saved is asked about before leaving the page, as the other forms' edits are
   useUnsaved(changed, t("the mail server name"));
   const suggestion = st?.suggestion ?? "";
+  // folded away (few need it), unless a name is set or one is suggested: then it is worth seeing
   return (
-    <section className="card">
-      <h3>{t("Mail server name")}</h3>
+    <FoldCard title={t("Mail server name")} about={t("Whose sender checks (SPF, DKIM, DMARC) are believed.")} open={!!st && (st.ids.length > 0 || !!suggestion)}>
       <p className="hint">
         {t("The name your own mail server writes when it checks a sender (SPF, DKIM and DMARC). Only results with this name are believed when the app decides whether a sender is who they say, for example before loading images by themselves, updating an invitation or offering one-click unsubscribe. A wrong name would let senders vouch for themselves, so only enter the name your mail provider gives.")}
       </p>
@@ -50,6 +50,6 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
         </div>
       )}
       {note}
-    </section>
+    </FoldCard>
   );
 }

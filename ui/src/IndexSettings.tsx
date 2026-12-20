@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
-import { Field, useRun } from "./settingsKit.tsx";
+import { Field, FoldCard, useRun } from "./settingsKit.tsx";
 import { N_, fmtNumber, t, tn } from "./i18n.ts";
 
 const WINDOWS: [number | "default", string][] = [["default", N_("Recommended (the last 2 years)")], [6, N_("The last 6 months")], [12, N_("The last year")], [36, N_("The last 3 years")], [0, N_("Everything")]];
@@ -98,24 +98,28 @@ function OtherFolders({ account, onLoadFail }: { account: AccountSummary; onLoad
     : st.mode === "poll" ? t("This mail server cannot announce new mail; all folders are checked every minute.")
     : st.folders.length ? t("Watched now: {folders}.", { folders: st.folders.join(", ") }) : "";
   if (failed) return <NotLoaded title={t("New mail in other folders")} />;
-  return (
+  // a server that announces every folder needs no extra connections: the choice would change nothing, so it isn't offered
+  if (st?.mode === "notify") return (
     <section className="card">
       <h3>{t("New mail in other folders")}</h3>
+      <p className="hint">{now}</p>
+    </section>
+  );
+  // otherwise a choice few need: folded away, unless it was changed from the recommended one
+  return (
+    <FoldCard title={t("New mail in other folders")} about={t("Extra connections for folders the mail server can't watch.")} open={!!st && st.extra !== 2}>
       <p className="hint">
         {t("New mail in the Inbox shows up at once. Where the mail server can say when other folders change, they show new mail at once too. Where it cannot, the app can keep extra connections open to the folders that got the most mail lately; the rest are checked every few minutes.")}
       </p>
-      {/* a server that announces every folder needs no extra connections: the choice would change nothing, so it isn't offered */}
-      {st?.mode === "notify" ? <p className="hint">{now}</p> : (
-        <Field label={t("Extra connections when needed")} hint={now || undefined}>
-          <select className="w-medium" aria-label={t("Extra connections")} value={st?.extra ?? ""} disabled={busy || !st} onChange={(e) => save(Number(e.target.value))}>
-            <option value={2}>{t("Up to 2 (recommended)")}</option>
-            <option value={1}>1</option>
-            <option value={0}>{t("None (check other folders every few minutes)")}</option>
-          </select>
-        </Field>
-      )}
+      <Field label={t("Extra connections when needed")} hint={now || undefined}>
+        <select className="w-medium" aria-label={t("Extra connections")} value={st?.extra ?? ""} disabled={busy || !st} onChange={(e) => save(Number(e.target.value))}>
+          <option value={2}>{t("Up to 2 (recommended)")}</option>
+          <option value={1}>1</option>
+          <option value={0}>{t("None (check other folders every few minutes)")}</option>
+        </select>
+      </Field>
       {note}
-    </section>
+    </FoldCard>
   );
 }
 

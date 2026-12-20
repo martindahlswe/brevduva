@@ -88,7 +88,7 @@ export function Help({ onClose, views }: { onClose: () => void; views?: boolean 
       <div className="modal lg help-modal" role="dialog" aria-label={t("Keyboard shortcuts")}>
         <div className="modal-head"><b>{t("Keyboard shortcuts")}</b><span style={{ flex: 1 }} /><IconButton icon="x" label={t("Close")} hint="Esc" onClick={onClose} /></div>
         {/* the focus starts here (modalFocus.ts looks for [autofocus]), so the dialog opens at the top, not on the licences link at its end */}
-        <p className="hint help-intro" tabIndex={-1} ref={(e) => e?.setAttribute("autofocus", "")}>{tNode("{palette} finds any command, folder, label or person. Right-click, the menu key or {keys} opens more actions for whatever has the focus. Shortcuts can be changed in {where}.", { palette: <Keys list={map.palette ?? []} />, keys: <><kbd>Shift</kbd> <kbd>F10</kbd></>, where: settingsPath(t("Appearance and keyboard")) })}</p>
+        <p className="hint help-intro" tabIndex={-1} ref={(e) => e?.setAttribute("autofocus", "")}>{tNode("{palette} finds any command, folder, label or person. Right-click, the menu key or {keys} opens more actions for whatever has the focus. Shortcuts can be changed in {where}.", { palette: <Keys list={map.palette ?? []} />, keys: <><kbd>Shift</kbd> <kbd>F10</kbd></>, where: settingsPath(t("Keyboard")) })}</p>
         <Cols groups={[...groupsOf(MAIL_GROUPS, map), mouse()]} />
         {views && <><div className="help-divider" /><Cols groups={groupsOf(["Calendar", "Contacts", "Tasks"], map)} /></>}
         <div className="help-divider" />

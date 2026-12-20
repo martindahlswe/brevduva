@@ -18,19 +18,32 @@ const fromSummary = (s: AccountSummary["imap"]): ServerConfig => ({ ...s, passwo
 function ServerFields({ title, help, v, set, keepPassword }: { title: string; help: string; v: ServerConfig; set: (s: ServerConfig) => void; keepPassword?: boolean }) {
   const f = (k: keyof ServerConfig) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     set({ ...v, [k]: k === "port" ? Number(e.target.value) : e.target.value });
+  const portField = <Field label={t("Port")}><input aria-label={t("{title} port", { title })} type="number" value={v.port} onChange={f("port")} /></Field>;
+  const securityField = (
+    <Field label={t("Security")}>
+      <select aria-label={t("{title} security", { title })} value={v.security} onChange={f("security")}>
+        {SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
+      </select>
+    </Field>
+  );
   return (
     <section className="card">
       <h3>{title}</h3>
       <p className="hint">{help}</p>
-      <div className="form-grid g3 servers">
+      {/* an account's servers (keepPassword): the port and security are folded away, as they rarely change, unless the
+          connection isn't encrypted; a new account's are entered with the server */}
+      {keepPassword ? <>
         <Field label={t("Server")}><input aria-label={t("{title} server", { title })} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
-        <Field label={t("Port")}><input aria-label={t("{title} port", { title })} type="number" value={v.port} onChange={f("port")} /></Field>
-        <Field label={t("Security")}>
-          <select aria-label={t("{title} security", { title })} value={v.security} onChange={f("security")}>
-            {SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
-          </select>
-        </Field>
-      </div>
+        <details className="manual" open={v.security === "none" || undefined}>
+          <summary><Icon name="chevronRight" size={14} />{t("Port and security")}<span className="summary-aside hint">{v.port} · {t(SECURITY_OPTIONS.find(([k]) => k === v.security)?.[1] ?? v.security)}</span></summary>
+          <div className="form-grid g2">{portField}{securityField}</div>
+        </details>
+      </> : (
+        <div className="form-grid g3 servers">
+          <Field label={t("Server")}><input aria-label={t("{title} server", { title })} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
+          {portField}{securityField}
+        </div>
+      )}
       <div className="form-grid g2">
         <Field label={t("User name")}><input aria-label={t("{title} user name", { title })} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
         <Field label={t("Password")} hint={keepPassword ? t("Leave blank to keep the current password") : undefined}>

@@ -63,23 +63,15 @@ function SignIn({ s, target, label }: { s: ReturnType<typeof useSignIn>; target:
 }
 
 /**
- * Settings > Nextcloud: the connections (made with Nextcloud's login flow), and what Mail uses them for. With one Nextcloud
- * the page is as it always was, with a quiet "Add another Nextcloud…" at the bottom; with more, each is a card of its own.
+ * Settings > Nextcloud: the connections (made with Nextcloud's login flow), and what Brevduva uses them for. One card a
+ * Nextcloud: with one, its address, how it is connected and one way to end it; with more, each has a card of its own and
+ * the main one carries its address. Talk's app choice sits with Talk under Used for.
  */
 export function NextcloudSettings({ accounts, onCalendars, talk }: { accounts: AccountSummary[]; onCalendars: () => void; talk: React.ReactNode }) {
   const [showStatus, setShowStatus] = usePref("ncStatus");
   const nc = useNc();
-  const toast = useToast();
-  const dialog = useDialog();
-  const main = useSignIn(() => toast({ kind: "success", message: t("Connected to Nextcloud") }));
-  const off = useRun();
   const [adding, setAdding] = useState(false);
   const many = nc.connections.length > 1;
-  const disconnect = async () => {
-    if (!(await dialog.confirm({ title: t("Disconnect from Nextcloud?"), message: t("Attaching from Files, saving to Files, and your Nextcloud calendars and contacts stop until you connect again. Brevduva gives its app password back."), confirmLabel: t("Disconnect"), danger: true }))) return;
-    await off.run(async () => { await api("/nextcloud", { method: "DELETE" }); await refreshNc(); }, t("Disconnected from Nextcloud"));
-  };
-  const revoked = nc.connected && nc.valid === false;
   const addButton = nc.connected && !adding && (
     <div className="row"><button className={`btn${many ? "" : " ghost"}`} onClick={() => setAdding(true)}><Icon name="plus" size={16} /> {t("Add another Nextcloud…")}</button></div>
   );
@@ -87,35 +79,20 @@ export function NextcloudSettings({ accounts, onCalendars, talk }: { accounts: A
 
   return (
     <div className="stack">
-      {desktop && <NextcloudAddress many={many} />}
-      {nc.available && !many && <section className="card">
-        <h3 className="icon-label">{t("Connection")} {nc.connected && (revoked ? <span className="chip warn">{t("Needs reconnecting")}</span> : <span className="chip ok">{t("Connected as {user}", { user: nc.user })}</span>)}</h3>
-        <p className="hint">
-          {t("Nextcloud gives Brevduva an app password, not your own, and you can revoke it any time under Nextcloud settings → Security.")}
-        </p>
-        {revoked && (
-          <div className="note warning">{t("Nextcloud no longer accepts Brevduva's app password (it was probably revoked in Nextcloud). Files, and your Nextcloud calendars and contacts, stop working until you connect again.")}</div>
-        )}
-        {nc.connected ? (
-          <>
-            {revoked && <SignIn s={main} target={{}} label={t("Reconnect to Nextcloud")} />}
-            <div className="row"><button className="btn danger" disabled={off.busy} onClick={disconnect}>{t("Disconnect…")}</button></div>
-          </>
-        ) : <SignIn s={main} target={{}} label={t("Connect to Nextcloud")} />}
-        {main.err && <div className="note error" role="alert">{main.err}</div>}
-        {off.note}
-      </section>}
+      {!many && (desktop || nc.available) && <OneNextcloud />}
       {many && nc.connections.map((c) => <ConnectionCard key={c.id} c={c} accounts={accounts} />)}
       {/* one place whatever the count, so adding the second one keeps its card through the change to the list */}
       {addButton}{add}
-      {nc.available && <section className="card">
+      {nc.available ? <section className="card">
         <h3>{t("Used for")}</h3>
         <dl className="used-for">
           <dt><Icon name="paperclip" size={16} /> {t("Files")}</dt><dd>{t("Attach a file from Nextcloud, or save an attachment to it.")}</dd>
           <dt><Icon name="calendar" size={16} /> {t("Calendars and contacts")}</dt>
           <dd>{t("Your Nextcloud calendars next to your mail and for invitations, and your contacts as recipient suggestions (and “Add to contacts”).")}{" "}
             <button className="btn link inline" onClick={onCalendars}>{t("Choose calendars and address books")}</button></dd>
-          <dt><Icon name="video" size={16} /> Talk</dt><dd>{t("Join meeting links in mail and invitations, sharing a mail to a conversation, and Message in Talk for people on your Nextcloud.")}</dd>
+          <dt><Icon name="video" size={16} /> Talk</dt>
+          <dd>{t("Join meeting links in mail and invitations, sharing a mail to a conversation, and Message in Talk for people on your Nextcloud.")}
+            {talk && <div className="nc-talk">{talk}</div>}</dd>
         </dl>
         <label className="check-row">
           <input type="checkbox" checked={showStatus} onChange={(e) => setShowStatus(e.target.checked)} />
@@ -123,9 +100,62 @@ export function NextcloudSettings({ accounts, onCalendars, talk }: { accounts: A
             <span className="field-hint">{t("A dot on the picture of people who have an account on your Nextcloud (online, away, do not disturb), and their status message on their contact card. Their own Nextcloud settings decide what you see.")}</span></span>
         </label>
         {many && <p className="hint">{t("Each mail account uses one Nextcloud for Files, Talk and “Add to contacts”: the main one, unless you choose another under the account's Account and servers. Calendars and contacts come from every Nextcloud.")}</p>}
-      </section>}
-      {talk}
+      </section> : talk && <section className="card"><h3>Nextcloud Talk</h3>{talk}</section>}
     </div>
+  );
+}
+
+/**
+ * The one Nextcloud: its address (entered here in the desktop app, which has no administrator to set it up), how it is
+ * connected, and one way to end it. Connected, that is Disconnect (the address stays, to connect again); not connected,
+ * the address can be changed or removed.
+ */
+function OneNextcloud() {
+  const nc = useNc();
+  const toast = useToast();
+  const dialog = useDialog();
+  const main = useSignIn(() => toast({ kind: "success", message: t("Connected to Nextcloud") }));
+  const off = useRun();
+  const address = useAddress();
+  const revoked = nc.connected && nc.valid === false;
+  const disconnect = async () => {
+    if (!(await dialog.confirm({ title: t("Disconnect from Nextcloud?"), message: t("Attaching from Files, saving to Files, and your Nextcloud calendars and contacts stop until you connect again. Brevduva gives its app password back."), confirmLabel: t("Disconnect"), danger: true }))) return;
+    await off.run(async () => { await api("/nextcloud", { method: "DELETE" }); await refreshNc(); }, t("Disconnected from Nextcloud"));
+  };
+  // no address yet (or changing it): what a Nextcloud is for, and where it is
+  if (!nc.available || address.editing) return (
+    <section className="card">
+      <h3>{t("Your Nextcloud")}</h3>
+      <p className="hint">
+        {t("Optional. With a Nextcloud you can attach files from it, save attachments to it, get recipient suggestions from your Nextcloud contacts, and have calendar invitations added to your Nextcloud calendar. Enter the address you open Nextcloud at.")}
+      </p>
+      {address.form}
+    </section>
+  );
+  return (
+    <section className="card">
+      <div className="nc-conn-head">
+        <div className="shrink">
+          <h3>{t("Your Nextcloud")}</h3>
+          <div className="hint sm nc-conn-host">{nc.baseUrl}</div>
+        </div>
+        {nc.connected && (revoked ? <span className="chip warn">{t("Needs reconnecting")}</span> : <span className="chip ok">{t("Connected as {user}", { user: nc.user })}</span>)}
+      </div>
+      {nc.connected && !revoked && <p className="hint">{t("Nextcloud gives Brevduva an app password, not your own, and you can revoke it any time under Nextcloud settings → Security.")}</p>}
+      {revoked && <div className="note warning">{t("Nextcloud no longer accepts Brevduva's app password (it was probably revoked in Nextcloud). Files, and your Nextcloud calendars and contacts, stop working until you connect again.")}</div>}
+      {(!nc.connected || revoked) && <SignIn s={main} target={{}} label={revoked ? t("Reconnect to Nextcloud") : t("Connect to Nextcloud")} />}
+      <div className="row">
+        {nc.connected
+          ? <button className="btn danger" disabled={off.busy} onClick={disconnect}>{t("Disconnect…")}</button>
+          : desktop && <>
+            {address.changeButton}
+            <button className="btn" disabled={address.busy} onClick={address.remove}>{t("Remove address")}</button>
+          </>}
+      </div>
+      {main.err && <div className="note error" role="alert">{main.err}</div>}
+      {address.err}
+      {off.note}
+    </section>
   );
 }
 
@@ -139,6 +169,7 @@ function ConnectionCard({ c, accounts }: { c: NcConn; accounts: AccountSummary[]
   const dialog = useDialog();
   const off = useRun();
   const again = useSignIn(() => toast({ kind: "success", message: t("Connected to {name}", { name: ncName(c) }) }));
+  const address = useAddress(true);
   const revoked = c.valid === false;
   const users = accounts.filter((a) => ncOfAccount(nc, a.id)?.id === c.id);
   const change = (body: { label?: string; main?: boolean }, ok: string) => off.run(async () => setNc(await api<NcState>(`/nextcloud/connections/${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify(body) })), ok);
@@ -168,12 +199,15 @@ function ConnectionCard({ c, accounts }: { c: NcConn; accounts: AccountSummary[]
         <dd>{users.length ? <span className="chips nc-conn-accounts">{users.map((a) => <span key={a.id} className="chip">{accountLabel(a)}</span>)}</span> : <span className="hint">{t("None yet: choose it under an account's Account and servers.")}</span>}</dd>
       </dl>
       {revoked && <SignIn s={again} target={{ id: c.id }} label={t("Reconnect")} />}
+      {address.editing && address.form}
       <div className="row">
         <button className="btn sm" disabled={off.busy} aria-label={t("Rename {name}…", { name: ncName(c) })} onClick={rename}>{t("Rename…")}</button>
+        {c.main && desktop && !address.editing && address.changeButton}
         {!c.main && <button className="btn sm" disabled={off.busy} onClick={() => change({ main: true }, t("{name} is now your main Nextcloud", { name: ncName(c) }))}>{t("Make main")}</button>}
         <button className="btn sm danger" disabled={off.busy} onClick={disconnect}>{t("Disconnect…")}</button>
       </div>
       {again.err && <div className="note error" role="alert">{again.err}</div>}
+      {address.err}
       {off.note}
     </section>
   );
@@ -306,56 +340,37 @@ export function AccountNextcloud({ account }: { account: AccountSummary }) {
 }
 
 /**
- * The desktop app has no administrator to set up the Nextcloud: the user enters its address here. Changing or removing it
- * ends the connection made to the old one (its app password is taken back).
+ * The main Nextcloud's address, which the desktop app's user enters (there is no administrator to set it up): the form to
+ * enter or change it, and removing it. Changing or removing it ends the connection made to the old one (its app password
+ * is given back).
  */
-function NextcloudAddress({ many }: { many: boolean }) {
+function useAddress(compact = false) {
   const nc = useNc();
   const toast = useToast();
   const dialog = useDialog();
-  const [url, setUrl] = useState(""), [editing, setEditing] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const [url, setUrl] = useState(""), [editing, setEditing] = useState(false), [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
   const save = async () => {
-    setErr(""); setBusy(true);
+    setMsg(""); setBusy(true);
     try {
       const r = await api<{ url: string; name: string }>("/desktop/nextcloud", { method: "PUT", body: JSON.stringify({ url }) });
       setEditing(false); setUrl(""); await refreshNc();
       toast({ kind: "success", message: t("Found {name} at {url}. Now connect to it below.", { name: r.name, url: r.url }) });
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: any) { setMsg(e.message); }
     setBusy(false);
   };
   const remove = async () => {
-    if (nc.connected && !(await dialog.confirm({ title: t("Remove your Nextcloud?"), message: t("Mail disconnects from it: attaching from Files, saving to Files and contact suggestions stop until you connect again."), confirmLabel: t("Remove"), danger: true }))) return;
-    setErr(""); setBusy(true);
-    try { await api("/desktop/nextcloud", { method: "DELETE" }); await refreshNc(); } catch (e: any) { setErr(e.message); }
+    if (nc.connected && !(await dialog.confirm({ title: t("Remove your Nextcloud?"), message: t("Brevduva disconnects from it: attaching from Files, saving to Files and contact suggestions stop until you connect again."), confirmLabel: t("Remove"), danger: true }))) return;
+    setMsg(""); setBusy(true);
+    try { await api("/desktop/nextcloud", { method: "DELETE" }); await refreshNc(); } catch (e: any) { setMsg(e.message); }
     setBusy(false);
   };
   const form = (
     <form className="row" onSubmit={(e) => { e.preventDefault(); save(); }}>
       <input className="grow" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://cloud.example.com" aria-label={t("Nextcloud address")} autoFocus={editing} spellCheck={false} autoCapitalize="off" />
       <button className="btn primary" disabled={busy || !url.trim()}>{busy ? t("Checking…") : t("Continue")}</button>
-      {editing && <button type="button" className="btn" onClick={() => { setEditing(false); setErr(""); }}>{t("Cancel")}</button>}
+      {editing && <button type="button" className="btn" onClick={() => { setEditing(false); setMsg(""); }}>{t("Cancel")}</button>}
     </form>
   );
-  return (
-    <section className="card">
-      <h3>{many ? t("Main Nextcloud address") : t("Your Nextcloud")}</h3>
-      {nc.available && !editing ? (
-        <>
-          <p className="hint">{tNode("Mail uses the Nextcloud at {url}.", { url: <b>{nc.baseUrl}</b> })}</p>
-          <div className="row">
-            <button className="btn" disabled={busy} onClick={() => { setUrl(nc.baseUrl); setEditing(true); }}>{t("Change address")}</button>
-            <button className="btn danger" disabled={busy} onClick={remove}>{nc.connected ? t("Remove…") : t("Remove")}</button>
-          </div>
-        </>
-      ) : (
-        <>
-          <p className="hint">
-            {t("Optional. With a Nextcloud you can attach files from it, save attachments to it, get recipient suggestions from your Nextcloud contacts, and have calendar invitations added to your Nextcloud calendar. Enter the address you open Nextcloud at.")}
-          </p>
-          {form}
-        </>
-      )}
-      {err && <div className="note error">{err}</div>}
-    </section>
-  );
+  const changeButton = <button className={`btn${compact ? " sm" : ""}`} disabled={busy} onClick={() => { setUrl(nc.baseUrl); setEditing(true); }}>{t("Change address…")}</button>;
+  return { editing, busy, form, remove, changeButton, err: msg ? <div className="note error" role="alert">{msg}</div> : null };
 }

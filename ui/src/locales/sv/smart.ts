@@ -76,7 +76,6 @@ const sv: Catalogue = {
   "Resume": "Fortsätt",
   "A model file you already have": "En modellfil du redan har",
   "Any instruct model in GGUF format that llama.cpp can run. Its licence is yours to check.": "Valfri instruktionsmodell i GGUF-format som llama.cpp kan köra. Det är upp till dig att kontrollera dess licens.",
-  "Use a model file I already have…": "Använd en modellfil jag redan har…",
   "Model file path": "Sökväg till modellfilen",
   "/path/to/model.gguf": "/sökväg/till/modell.gguf",
   "Use this file": "Använd den här filen",

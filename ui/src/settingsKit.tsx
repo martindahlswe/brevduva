@@ -1,3 +1,4 @@
+import { Icon } from "./icons.tsx";
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useDialog, useDismissToast, useToast } from "./ui.tsx";
 import { usePref } from "./prefs.ts";
@@ -30,6 +31,23 @@ export function Field({ label, hint, optional, group, className, children }: {
     return <div className={cls}><label className="field-label" htmlFor={own ?? `${id}-c`}>{name}</label>{control}{tail}</div>;
   }
   return <label className={cls}><span className="field-label">{name}</span>{children}{tail}</label>;
+}
+
+/**
+ * A card for settings few people need (Advanced): its title and one line on what it is, its settings folded away until
+ * opened. `open` opens it from the start, for one whose settings aren't the usual ones (so they are seen).
+ */
+export function FoldCard({ title, about, open, children }: { title: string; about: string; open?: boolean; children: React.ReactNode }) {
+  return (
+    <details className="card fold-card" open={open || undefined}>
+      <summary>
+        <Icon name="chevronRight" size={14} />
+        <span className="fold-card-head"><span className="fold-card-title">{title}</span><span className="hint">{about}</span></span>
+        <span className="chip">{t("Advanced")}</span>
+      </summary>
+      <div className="fold-card-body">{children}</div>
+    </details>
+  );
 }
 
 /** The connection security choices, in one order and wording wherever a server is entered. */
