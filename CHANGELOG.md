@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Libraries for zip files, server lookups, the database and encryption (OpenPGP and S/MIME) are updated to versions
+  with known security problems fixed. The app no longer includes the zip library at all: updates never needed it.
+
 ## [1.6.2] - 2026-12-20
 
 ### Changed
