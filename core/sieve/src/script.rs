@@ -61,13 +61,6 @@ pub fn is_header_name(s: &str) -> bool {
     (1..=MAX_HEADER).contains(&s.len()) && s.bytes().all(|b| (33..=126).contains(&b) && b != b':')
 }
 
-impl Config {
-    /// Whether the script needs the server's "body" extension.
-    pub fn uses_body(&self) -> bool {
-        self.rules.iter().filter(|r| r.enabled).flat_map(|r| &r.conditions).any(|c| c.field == "body" && c.op != "exists")
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     #[serde(rename = "type")]
@@ -690,7 +683,6 @@ mod tests {
         ], "actions": [{ "type": "star" }] }] }))
         .unwrap();
         assert_eq!(cfg.rules[0].conditions[1].value, "");
-        assert!(cfg.uses_body());
         let s = build_script(&cfg, &[]);
         assert!(s.contains("require [\"body\", \"imap4flags\"];"), "{s}");
         for want in [
@@ -722,7 +714,6 @@ mod tests {
         assert!(parse_config(&json!({ "rules": [{ "id": "r", "conditions": [{ "field": "list-id", "op": "exists" }], "actions": [{ "type": "read" }] }] })).is_ok());
         // no body test, no body extension
         let plain = Config { rules: vec![rule(vec![Condition::new("from", "contains", "a")], vec![Action { kind: "read".into(), value: String::new() }])], ..Default::default() };
-        assert!(!plain.uses_body());
         assert!(!build_script(&plain, &[]).contains("\"body\""));
     }
 
