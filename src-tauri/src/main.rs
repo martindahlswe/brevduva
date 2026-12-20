@@ -758,7 +758,7 @@ fn mailto(url: &Url) -> Value {
 enum Going {
     /// A download on the app's scheme, which WebKit wouldn't make: the shell saves it (service.rs).
     Save,
-    /// The app's own pages (and the webview's own: tauri:, about:, data:) stay in the window.
+    /// The app's own pages (and the webview's own: tauri:, about:) stay in the window.
     Stay,
     /// Web links open in the browser.
     Browser,
@@ -773,7 +773,7 @@ enum Going {
 fn where_link_goes(url: &Url, own: bool, scheme: bool) -> Going {
     if scheme && own && service::is_download(url) {
         Going::Save
-    } else if own || matches!(url.scheme(), "tauri" | "about" | "data") || url.host_str() == Some("tauri.localhost") {
+    } else if own || stays_in_window(url) {
         Going::Stay
     } else if matches!(url.scheme(), "http" | "https") {
         Going::Browser
@@ -796,6 +796,13 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
         Going::Nowhere => {}
     }
     false
+}
+
+/// The bundle's own pages (the splash page, old-data.html) and about: pages (about:blank, a frame's about:srcdoc). Not
+/// data: pages: none of the app's windows needs one (the print window has its own rule), and a page made up in a link
+/// shouldn't load in a window that can reach the app's scheme and commands.
+fn stays_in_window(url: &Url) -> bool {
+    matches!(url.scheme(), "tauri" | "about") || url.host_str() == Some("tauri.localhost")
 }
 
 /// The app's own page, as the main window or a window opened from it (a message being written in a window of its own).
@@ -1869,6 +1876,37 @@ mod tests {
         d
     }
 
+    /// The app's windows get the app's commands; the old loopback origin only the one command its page sends
+    /// (pagemove.rs); the checks' hooks are in a file of their own, which build.rs leaves out of release builds.
+    #[test]
+    fn capabilities_grant_only_what_each_page_needs() {
+        let read = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let perms = |v: &serde_json::Value| v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let main = read(include_str!("../capabilities/default.json"));
+        assert!(main.get("remote").is_none(), "the app's windows' commands are for their own pages only");
+        assert!(perms(&main).iter().all(|p| !p.starts_with("allow-spike-") && p != "allow-page-memory"), "{main}");
+        let loopback = read(include_str!("../capabilities/loopback.json"));
+        assert_eq!(loopback["local"], false);
+        assert_eq!(perms(&loopback), ["allow-page-memory"]);
+        assert_eq!(loopback["windows"], serde_json::json!(["main"]));
+        let checks = read(include_str!("../capabilities/checks/checks.json"));
+        assert!(checks.get("remote").is_none());
+        assert_eq!(perms(&checks).len(), 7);
+        assert!(perms(&checks).iter().all(|p| p.starts_with("allow-spike-")), "{checks}");
+    }
+
+    #[test]
+    fn data_pages_stay_out_of_the_windows() {
+        let ok = |u: &str| super::stays_in_window(&tauri::Url::parse(u).unwrap());
+        assert!(ok("tauri://localhost/index.html"));
+        assert!(ok("http://tauri.localhost/old-data.html"));
+        assert!(ok("about:blank"));
+        assert!(ok("about:srcdoc"));
+        assert!(!ok("data:text/html,<p>hi</p>"));
+        assert!(!ok("data:text/html;base64,PHA+aGk8L3A+"));
+        assert!(!ok("https://example.com/"));
+    }
+
     /// The size kept is the window's inside, which build_window gives back as such: a window with a frame (Windows,
     /// Linux) comes back the same size at every start instead of growing by its frame.
     #[test]
@@ -2035,6 +2073,7 @@ mod tests {
         assert_eq!(goes(&u("https://example.com/"), false, true), Going::Browser);
         assert_eq!(goes(&u("mailto:a@example.com"), false, true), Going::Compose);
         assert_eq!(goes(&u("file:///etc/passwd"), false, true), Going::Nowhere);
+        assert_eq!(goes(&u("data:text/html,<p>hi</p>"), false, true), Going::Nowhere);
         assert!(super::may_download(true, &u("brevduva://localhost/api/x")));
         assert!(super::may_download(false, &u("blob:brevduva://localhost/1234")));
         assert!(!super::may_download(false, &u("https://example.com/file.exe")));

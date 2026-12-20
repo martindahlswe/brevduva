@@ -314,3 +314,34 @@ async fn smart_features_have_routes_of_their_own() {
     let r = app.oneshot(send("POST", "/api/smart/download/cancel", serde_json::json!({}))).await.unwrap();
     assert_eq!(json(r).await["download"], serde_json::Value::Null);
 }
+
+/// A body has to say it is JSON: text/plain or a form (what a page elsewhere can send without asking first) is a 415 and
+/// changes nothing. An empty body needs no type, and a charset may follow the type.
+#[tokio::test]
+async fn json_bodies_must_say_they_are_json() {
+    use serde_json::json;
+    let (core, _dir) = core().await;
+    let app = router(core, None);
+    let typed = |t: Option<&str>, body: &str| {
+        let mut r = Request::builder().method("PATCH").uri("/api/prefs");
+        if let Some(t) = t {
+            r = r.header("content-type", t);
+        }
+        r.body(Body::from(body.to_string())).unwrap()
+    };
+    for t in [None, Some("text/plain"), Some("application/x-www-form-urlencoded"), Some("multipart/form-data; boundary=x"), Some("application/jsonx")] {
+        let r = app.clone().oneshot(typed(t, r#"{"readReceipts":"never"}"#)).await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "{t:?}");
+        assert_eq!(json(r).await["error"], "The request's body must be JSON");
+    }
+    let prefs = json(app.clone().oneshot(get("/api/prefs", None)).await.unwrap()).await;
+    assert_eq!(prefs["readReceipts"], "ask", "{prefs}");
+    let r = app.clone().oneshot(typed(Some("Application/JSON; charset=utf-8"), r#"{"readReceipts":"never"}"#)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(app.clone().oneshot(get("/api/prefs", None)).await.unwrap()).await["readReceipts"], "never");
+    // no body: nothing to say
+    let r = app.clone().oneshot(typed(None, "")).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app.oneshot(send("PATCH", "/api/prefs", json!({ "readReceipts": "ask" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}

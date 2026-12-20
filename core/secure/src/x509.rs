@@ -661,10 +661,10 @@ impl Cert {
         issuer.key_usage_bit(5) != Some(false)
     }
 
-    /// Whether `key` made this certificate's signature.
+    /// Whether `key` made this certificate's signature. Not with SHA-1 (sha1WithRSA, ecdsa-with-SHA1, RSA-PSS over
+    /// SHA-1): SHA-1 collisions can be made to order, so such a signature no longer shows who issued the certificate.
     pub fn signed_by(&self, key: &PublicKey) -> bool {
         let (hash, pss) = match self.sig_alg.as_str() {
-            "1.2.840.113549.1.1.5" | "1.2.840.10045.4.1" => (Hash::Sha1, None),
             "1.2.840.113549.1.1.14" | "1.2.840.10045.4.3.1" => (Hash::Sha224, None),
             "1.2.840.113549.1.1.11" | "1.2.840.10045.4.3.2" => (Hash::Sha256, None),
             "1.2.840.113549.1.1.12" | "1.2.840.10045.4.3.3" => (Hash::Sha384, None),
@@ -676,6 +676,9 @@ impl Cert {
             "1.3.101.112" => return key.verify_ed25519(&self.tbs, &self.signature),
             _ => return false,
         };
+        if hash == Hash::Sha1 {
+            return false;
+        }
         let is_ec_alg = self.sig_alg.starts_with("1.2.840.10045.");
         if is_ec_alg != matches!(key, PublicKey::Ec { .. }) {
             return false;

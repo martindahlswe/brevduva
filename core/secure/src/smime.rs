@@ -1038,6 +1038,18 @@ mod tests {
         assert_eq!(chain(dave, &[cas[3].fingerprint()]), None, "its CA distrusted");
     }
 
+    /// A certificate its CA signed with SHA-1 links to nothing: the same person's certificate signed with SHA-256 does.
+    #[test]
+    fn sha1_signed_certificates_are_not_in_a_chain() {
+        let c = x509::cert_pems(include_str!("../testdata/smime-sha1.pem"));
+        let (root, sha1, sha256) = (&c[0..1], &c[1], &c[2]);
+        assert!(sha256.signed_by(&root[0].key));
+        assert!(!sha1.signed_by(&root[0].key));
+        let now = now_ms();
+        assert_eq!(chain_to(sha256, &[], root, &[], now).as_deref(), Some("Brevduva Test SHA-1 Root"));
+        assert_eq!(chain_to(sha1, &[], root, &[], now), None);
+    }
+
     /// The certificates the computer keeps: on a Mac, one merely kept in a keychain vouches for nothing by itself;
     /// elsewhere the desktop app writes only ones trusted for email, and those vouch for their addresses. One the
     /// computer distrusts (perhaps revoked) is never Valid, even when it is in your contacts.
