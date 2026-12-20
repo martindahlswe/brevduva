@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api, folderPath, type Folder } from "./api.ts";
 import { desktop } from "./embed.ts";
@@ -46,12 +46,11 @@ function FolderChoices({ account, settings, change }: { account: AccountSummary;
   const [folders, setFolders] = useState<Folder[] | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => { if (open && !folders) api<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders).catch(() => setFolders([])); }, [open, folders, account.id]);
-  const chosen = Object.keys(settings.folders).length;
   const skip = new Set(["\\Sent", "\\Drafts", "\\Trash", "\\Junk", "\\All"]);
   const list = (folders ?? []).filter((f) => f.selectable && !skip.has(f.specialUse ?? ""));
   return (
     <details className="notify-folders" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary className="btn link">{chosen ? t("Choose folders") : t("Choose folders…")}</summary>
+      <summary className="btn link">{t("Choose folders…")}</summary>
       {open && !folders && <p className="hint">{t("Loading folders…")}</p>}
       {folders && (
         <div className="check-sub" role="group" aria-label={t("Folders of {account} that notify", { account: account.name })}>
@@ -77,13 +76,19 @@ function FolderChoices({ account, settings, change }: { account: AccountSummary;
 export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [more, setMore] = useState<NotifySettings | null>(null);
-  const { run, note, setErr } = useRun();
+  // the new-mail switch is the mail service's (/prefs); the rest is the app's own (/desktop/notify), and stays usable
+  // when the service doesn't answer
+  const [loadErr, setLoadErr] = useState("");
+  const { run, note } = useRun();
+  const loadOn = useCallback(() => {
+    setLoadErr("");
+    api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setLoadErr(e?.message || String(e)));
+  }, []);
   useEffect(() => {
-    api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
+    loadOn();
     // (only the desktop app shows notifications; an older service has no such settings)
     if (desktop) api<NotifySettings>("/desktop/notify").then(setMore).catch(() => {});
-  }, [setErr]);
-  if (on === null) return null;
+  }, [loadOn]);
   const change = async (v: boolean) => {
     setOn(v);
     if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), t("Saved")))) setOn(!v);
@@ -103,15 +108,21 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
   return (
     <>
       <section className="card">
-        <h3>{t("Notifications")}</h3>
-        <label className="check-row">
-          <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} />
+        <h3>{t("Notifications|on this computer")}</h3>
+        {loadErr && (
+          <div className="note error" role="alert">
+            {t("Couldn't load whether new mail notifies: {error}", { error: loadErr })}{" "}
+            <button type="button" className="btn sm" onClick={loadOn}>{t("Try again")}</button>
+          </div>
+        )}
+        {!loadErr && <label className="check-row">
+          <input type="checkbox" checked={!!on} disabled={on === null} onChange={(e) => change(e.target.checked)} />
           <span><b>{t("Show a notification for new mail")}</b>
             <span className="field-hint">{mac || desktop?.native?.platform === "win32"
               ? t("New unread mail in your inboxes appears in your computer's notifications, with the sender and subject, and buttons to reply, archive or mark it as read (type your reply right in the notification: it is sent as from the composer, with your signature, and can be undone in the Outbox for as long as Undo send allows). It goes away once you read the message.")
               : t("New unread mail in your inboxes appears in your computer's notifications, with the sender and subject, and buttons to reply, archive or mark it as read. It goes away once you read the message.")}</span></span>
-        </label>
-        {on && more && (
+        </label>}
+        {on !== false && more && (
           <div className="check-sub" role="group" aria-label={t("New mail from these accounts")}>
             {accounts.map((a) => (
               <div key={a.id} className="notify-account">
@@ -208,7 +219,7 @@ function VipSettings() {
               <div className="list-row-main">
                 <div className="list-row-title"><Icon name="star" size={13} filled className="star-on" /> <b>{v.name || v.address}</b>{v.name && <span className="hint"> {v.address}</span>}</div>
                 <div className="row list-row-actions">
-                  <button className="btn sm" disabled={busy} onClick={() => run(() => removeVips([v.address]), t("{name} is no longer a VIP", { name: v.name || v.address }))}>{t("Remove")}</button>
+                  <button className="btn sm" disabled={busy} aria-label={t("Remove {name}", { name: v.name || v.address })} onClick={() => run(() => removeVips([v.address]), t("{name} is no longer a VIP", { name: v.name || v.address }))}>{t("Remove")}</button>
                 </div>
               </div>
             </div>

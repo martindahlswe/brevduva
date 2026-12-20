@@ -73,7 +73,7 @@ export function SubscriptionSettings({ onChanged }: { onChanged?: () => void }) 
           </label>
           <input type="color" className="color-input" aria-label={t("Colour of {name}", { name: s.name })} value={s.color || "#1c58d9"} disabled={busy} onChange={(e) => color(s, e.target.value)} />
           <button className="btn sm" disabled={busy} onClick={() => run(async () => { await refreshSubscription(s.id); await after(); }, t("Up to date"))}><Icon name="refresh" size={14} /> {t("Refresh")}</button>
-          <button className="btn sm" disabled={busy} onClick={() => rename(s)}>{t("Rename…")}</button>
+          <button className="btn sm" disabled={busy} aria-label={t("Rename {name}…", { name: s.name })} onClick={() => rename(s)}>{t("Rename…")}</button>
           <button className="btn sm danger" disabled={busy} onClick={() => remove(s)}>{t("Unsubscribe…")}</button>
         </div>
       ))}

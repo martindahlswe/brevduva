@@ -51,7 +51,7 @@ export function SmartSettings() {
       <section className="card">
         <h3>{t("Smart features")}</h3>
         <p className="hint">
-          {t("A language model on this computer can summarize a conversation, suggest short replies, list what you need to do, and turn a question in plain words into a search. It runs here: your mail never leaves this computer, and nothing is sent to any service. The model is downloaded only when you press Download.")}
+          {t("A language model on this computer can summarize a conversation, suggest short replies, list what you need to do, help you write and translate, and turn a question in plain words into a search. It runs here: your mail never leaves this computer, and nothing is sent to any service. The model is downloaded only when you press Download.")}
         </p>
         <label className="check-row">
           <input type="checkbox" checked={s.enabled} disabled={busy || s.supported === false} onChange={(e) => patch({ enabled: e.target.checked }, e.target.checked ? t("Smart features are on") : t("Smart features are off"))} />
@@ -85,7 +85,7 @@ export function SmartSettings() {
                 </label>
                 <div className="row list-row-actions">
                   {m.downloaded ? (
-                    <><span className="chip ok">{t("Downloaded")}</span><button className="btn sm danger" disabled={busy} onClick={() => remove(m)}>{t("Delete…")}</button></>
+                    <><span className="chip ok">{t("Downloaded")}</span><button className="btn sm danger" disabled={busy} aria-label={t("Delete {name}…", { name: m.name })} onClick={() => remove(m)}>{t("Delete…")}</button></>
                   ) : mine && (mine.status === "downloading" || mine.status === "verifying") ? (
                     <>
                       <div className="progress smart-progress" role="progressbar" aria-label={t("Downloading {name}", { name: m.name })} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${pct}%` }} /></div>

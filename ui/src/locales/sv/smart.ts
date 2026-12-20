@@ -55,7 +55,7 @@ const sv: Catalogue = {
   "This frees {size}. You can download it again later.": "Det frigör {size}. Du kan ladda ner den igen senare.",
   "Model deleted": "Modellen raderades",
   "This model file is used now": "Den här modellfilen används nu",
-  "A language model on this computer can summarize a conversation, suggest short replies, list what you need to do, and turn a question in plain words into a search. It runs here: your mail never leaves this computer, and nothing is sent to any service. The model is downloaded only when you press Download.": "En språkmodell på den här datorn kan sammanfatta en konversation, föreslå korta svar, lista vad du behöver göra och göra om en fråga med vanliga ord till en sökning. Den körs här: din e-post lämnar aldrig datorn och inget skickas till någon tjänst. Modellen laddas ner först när du trycker på Ladda ner.",
+  "A language model on this computer can summarize a conversation, suggest short replies, list what you need to do, help you write and translate, and turn a question in plain words into a search. It runs here: your mail never leaves this computer, and nothing is sent to any service. The model is downloaded only when you press Download.": "En språkmodell på den här datorn kan sammanfatta en konversation, föreslå korta svar, lista vad du behöver göra, hjälpa dig att skriva och översätta, och göra om en fråga med vanliga ord till en sökning. Den körs här: din e-post lämnar aldrig datorn och inget skickas till någon tjänst. Modellen laddas ner först när du trycker på Ladda ner.",
   "Smart features are on": "Smarta funktioner är på",
   "Smart features are off": "Smarta funktioner är av",
   "Use smart features": "Använd smarta funktioner",
