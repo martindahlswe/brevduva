@@ -34,8 +34,10 @@ aes-gcm = { workspace = true }
 sha1 = { workspace = true }
 pbkdf2 = { workspace = true }
 tauri-plugin-single-instance = "2"
-# rustls with ring, as the rest of the app (main.rs sets ring as the provider), so no OpenSSL to link to on Linux
-tauri-plugin-updater = { version = "2.12.0", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
+# rustls with ring, as the rest of the app (main.rs sets ring as the provider), so no OpenSSL to link to on Linux. No
+# "zip" feature: Windows updates are a signed setup .exe, not a zipped one, macOS unpacks its .app.tar.gz without it, and
+# Linux installs a .deb or .rpm, so the zip crate isn't built in at all
+tauri-plugin-updater = { version = "2.12.0", default-features = false, features = ["rustls-tls", "system-proxy"] }
 rustls = { workspace = true }
 # the system-wide New Message shortcut (quick.rs); 2.3, the last before the plugin needs Rust 1.90
 tauri-plugin-global-shortcut = "2.3"
