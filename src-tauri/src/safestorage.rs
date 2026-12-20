@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce, Tag};
 use base64::Engine;
@@ -64,7 +64,7 @@ pub fn decrypt_cbc(blob: &[u8], password: &str, iterations: u32) -> Result<Strin
     pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), b"saltysalt", iterations, &mut key);
     let body = blob.get(3..).ok_or("too short")?;
     let plain = cbc::Decryptor::<aes::Aes128>::new(&key.into(), &IV.into())
-        .decrypt_padded_vec_mut::<Pkcs7>(body)
+        .decrypt_padded_vec::<Pkcs7>(body)
         .map_err(|_| "bad decrypt (another password)".to_string())?;
     String::from_utf8(plain).map_err(|_| "bad decrypt (not text)".to_string())
 }
@@ -229,7 +229,7 @@ pub fn system() -> Sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes::cipher::BlockEncryptMut;
+    use aes::cipher::BlockModeEncrypt;
 
     const KEY: &str = "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq80=";
 
@@ -237,7 +237,7 @@ mod tests {
         let mut key = [0u8; 16];
         pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), b"saltysalt", iterations, &mut key);
         let mut out = prefix.as_bytes().to_vec();
-        out.extend(cbc::Encryptor::<aes::Aes128>::new(&key.into(), &IV.into()).encrypt_padded_vec_mut::<Pkcs7>(KEY.as_bytes()));
+        out.extend(cbc::Encryptor::<aes::Aes128>::new(&key.into(), &IV.into()).encrypt_padded_vec::<Pkcs7>(KEY.as_bytes()));
         out
     }
 

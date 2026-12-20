@@ -9,9 +9,9 @@
 
 use std::sync::Mutex;
 
-use aes_gcm::aead::{AeadInPlace, KeyInit};
-use cbc::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
-use rand::RngCore;
+use aes_gcm::aead::{AeadInOut, KeyInit};
+use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+use rand::Rng;
 
 use crate::der::{self, CONTEXT, Node, UNIVERSAL};
 use crate::keys::{self, KeyError, P12Error, PrivateKey};
@@ -246,7 +246,7 @@ fn ec_signs(k: &x509::PublicKey) -> bool {
 
 /// A private key that signs: RSA, or ECDSA on one of the NIST curves (each with the hash that matches its size).
 enum SigningKey {
-    Rsa(rsa::RsaPrivateKey),
+    Rsa(rsa::PrivateKey),
     P256(p256::ecdsa::SigningKey),
     P384(p384::ecdsa::SigningKey),
     P521(p521::ecdsa::SigningKey),
@@ -306,7 +306,7 @@ fn first_cert(public_data: &str) -> Result<Cert, String> {
     x509::cert_pems(public_data).into_iter().next().ok_or_else(|| "no certificate".to_string())
 }
 
-fn private_of(k: &StoredKey) -> Result<rsa::RsaPrivateKey, String> {
+fn private_of(k: &StoredKey) -> Result<rsa::PrivateKey, String> {
     let pem = k.private_data.as_deref().ok_or("no private key")?;
     let block = pem_blocks(pem).into_iter().find(|b| b.0.contains("PRIVATE KEY")).ok_or("no private key")?;
     let key = keys::key_from_pem(&block.2, &block.0, &block.1, None).map_err(|_| "unreadable private key".to_string())?;
@@ -372,7 +372,7 @@ fn sign_cms(entity: &[u8], key: &StoredKey, embed: bool) -> Result<Vec<u8>, Stri
 
 /// EnvelopedData for every recipient: AES-256-CBC content, the key sent with RSA PKCS#1 v1.5 (as forge does).
 pub fn smime_encrypt(entity: &[u8], recipients: &[StoredKey]) -> Result<Vec<u8>, String> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut cek = [0u8; 32];
     let mut iv = [0u8; 16];
     rng.fill_bytes(&mut cek);
@@ -389,7 +389,7 @@ pub fn smime_encrypt(entity: &[u8], recipients: &[StoredKey]) -> Result<Vec<u8>,
             der::octet_string(&ek),
         ]));
     }
-    let body = cbc::Encryptor::<aes::Aes256>::new_from_slices(&cek, &iv).map_err(|e| e.to_string())?.encrypt_padded_vec_mut::<Pkcs7>(entity);
+    let body = cbc::Encryptor::<aes::Aes256>::new_from_slices(&cek, &iv).map_err(|e| e.to_string())?.encrypt_padded_vec::<Pkcs7>(entity);
     let eci = der::seq(&[der::oid(DATA), der::seq(&[der::oid(AES256_CBC), der::octet_string(&iv)]), der::element(CONTEXT, false, 0, &body)]);
     let ed = der::seq(&[der::small_int(0), der::set(&infos), eci]);
     Ok(der::seq(&[der::oid(ENVELOPED_DATA), der::explicit(0, &ed)]))
@@ -527,7 +527,7 @@ fn gcm_open(key: &[u8], nonce: &[u8], aad: &[u8], buf: &mut [u8], tag: &[u8]) ->
     macro_rules! open {
         ($aes:ty, $t:ty) => {{
             let c = aes_gcm::AesGcm::<$aes, U12, $t>::new_from_slice(key).ok()?;
-            c.decrypt_in_place_detached(nonce.into(), aad, buf, tag.into()).ok()
+            c.decrypt_inout_detached(nonce.try_into().ok()?, aad, buf.into(), tag.try_into().ok()?).ok()
         }};
     }
     macro_rules! by_tag {
@@ -951,6 +951,23 @@ mod tests {
         assert!(serde_json::to_value(&changed).unwrap().get("revocationUnchecked").is_none());
         // an ECDSA certificate still can't be encrypted to
         assert!(smime_encrypt(entity, &[me]).is_err());
+    }
+
+    /// An RSA key signs (PKCS#1 v1.5 over SHA-256), and the signature checks until the text changes.
+    #[test]
+    fn rsa_signs() {
+        let r = parse_smime(&[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }], None);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let k = r.keys.into_iter().next().unwrap();
+        assert!(k.has_private && k.can_sign);
+        let me = k.stored("me");
+        assert_eq!(smime_micalg(&me).unwrap(), "sha-256");
+        let entity = b"Content-Type: text/plain\r\n\r\nhello\r\n";
+        let sig = smime_sign(entity, &me).unwrap();
+        let v = read_signed(&sig).unwrap().verify(Some(entity), std::slice::from_ref(&me), "rsa@example.org");
+        assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+        let changed = read_signed(&sig).unwrap().verify(Some(b"Content-Type: text/plain\r\n\r\nhellO\r\n"), std::slice::from_ref(&me), "rsa@example.org");
+        assert_eq!(changed.status, SignatureStatus::Invalid);
     }
 
     /// Alice's opaque-signed blob sent as the detached signature of the attacker's
