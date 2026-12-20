@@ -8,10 +8,12 @@ How a release is made, and how installed copies update themselves from it. Which
 1. Set the version (`node scripts/version.mjs 1.6.1`) and give it a section in `CHANGELOG.md`. `pnpm version:check`
    checks both, and CI runs it on every pull request.
 2. Tag the merged commit on `main` and push the tag (`git tag v1.6.1 && git push origin v1.6.1`). A tag on any other
-   commit stops the run.
+   commit stops the run, and so does one on a commit whose CI run on `main` didn't pass: the Release workflow waits for
+   that run first (`scripts/ci-green.mjs`), so a tag pushed right after the merge is fine.
 3. The Release workflow (`.github/workflows/release.yml`) makes a **draft** GitHub release, then waits for your
    approval before it signs anything (see [the approval](#the-approval-before-signing-once-by-the-maintainer)). After
-   that it builds and signs each system's packages, joins `latest.json`, and checks that the release has all its files
+   that it builds and signs each system's packages, starts each system's release build on an empty data folder of its
+   own (`src-tauri/checks/start-release.mjs`), joins `latest.json`, and checks that the release has all its files
    (below).
 4. Publish the draft. Publishing is what installed copies see: they update to the latest **published** release
    (drafts and pre-releases are never offered).
