@@ -263,6 +263,20 @@ impl Core {
         *self.outbox.busy.lock().unwrap_or_else(|p| p.into_inner()) = false;
     }
 
+    /// Tests: waits until every delivery a run started has ended, its last step done and its account free for the
+    /// next run. A row reads "sent" before that (the draft is removed and notes go out after), so its status alone
+    /// doesn't say a run is over.
+    #[cfg(test)]
+    pub(crate) async fn outbox_settled(&self) {
+        for _ in 0..1200 {
+            if self.outbox.in_flight.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("a delivery that never ends");
+    }
+
     async fn process_due(&self) -> Result<(), Error> {
         let now = store::now_ms();
         let in_flight: Vec<String> =
@@ -790,6 +804,7 @@ mod tests {
         };
         core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
         let settled = async || {
+            core.outbox_settled().await;
             for _ in 0..200 {
                 let w = core.outbox().await.unwrap();
                 if w.iter().all(|w| w.status != "sending") {
@@ -842,6 +857,7 @@ mod tests {
         };
         core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
         let settled = async || {
+            core.outbox_settled().await;
             for _ in 0..200 {
                 let w = core.outbox().await.unwrap();
                 if w.iter().all(|w| w.status != "sending") {
@@ -896,23 +912,10 @@ mod end_to_end {
         k.core.queue_outbox("a", &prepared(to), "Minutes", send_at, Some(1), None).await.unwrap().0
     }
 
-    /// One run of the outbox, waited for until each delivery it started is done (it says so with an Outbox event).
+    /// One run of the outbox, waited for until each delivery it started is over (not only marked sent).
     async fn tick(k: &Kit) {
-        let mut events = k.core.events();
         k.core.outbox_tick().await;
-        let sending = k.number("select count(*) from outbox where status = 'sending'").await;
-        for _ in 0..sending {
-            loop {
-                match tokio::time::timeout(Duration::from_secs(10), events.recv())
-                    .await
-                    .expect("a delivery that ends")
-                    .unwrap()
-                {
-                    Event::Outbox { .. } => break,
-                    _ => continue,
-                }
-            }
-        }
+        k.core.outbox_settled().await;
     }
 
     async fn status(k: &Kit, id: &str) -> (String, Option<String>, Option<String>, i64) {
