@@ -31,6 +31,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # (reading main's CI runs, for the check below)
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +46,12 @@ jobs:
           git merge-base --is-ancestor "$commit" origin/main || { echo "::error::${GITHUB_REF_NAME} (${commit}) is not on main: releases are tagged on main only"; exit 1; }
       - name: The tag matches the version, which has a changelog section
         run: node scripts/version.mjs --check --tag "$GITHUB_REF_NAME"
+      # nothing is released from a commit CI found broken; a tag pushed while main's CI still runs waits for it here
+      # (instead of the packages queueing beside it on the same runners)
+      - name: Main's CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-green.mjs "$(git rev-parse "refs/tags/${GITHUB_REF_NAME}^{commit}")"
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,12 +104,12 @@ jobs:
         run: |
           test "$HAS_SIGNING_KEY" = true || { echo "::error::no TAURI_SIGNING_PRIVATE_KEY secret (docs/releasing.md)"; exit 1; }
           test -s src-tauri/updater.pub || { echo "::error::no src-tauri/updater.pub"; exit 1; }
-      - name: Linux packages Tauri builds with
+      - name: Linux packages Tauri builds with, and a display to start it on
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev file
+            librsvg2-dev libxdo-dev libssl-dev file xvfb dbus-x11
       - name: Rust and Tauri's command-line tool
         shell: bash
         run: |
@@ -131,6 +139,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node src-tauri/stage.mjs --release
+      # the binary that ships (CI checks a ci-profile build, without the release build's whole-program link step):
+      # it starts on an empty data folder of its own and makes its database, before anything is uploaded
+      - name: The release build starts
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a dbus-run-session -- node src-tauri/checks/start-release.mjs; else node src-tauri/checks/start-release.mjs; fi
       - name: Add the packages to the draft release
         shell: bash
         env:
