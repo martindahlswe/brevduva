@@ -389,8 +389,10 @@ jobs:
             fi
             export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
           fi
-          rustup toolchain install stable --profile minimal --no-self-update --component llvm-tools-preview
-          rustup default stable
+          # the version rust-toolchain.toml names (rustup reads it in the repository), then LLVM's coverage tools for it
+          # (a separate step: install skips --component when a kept runner already has the version)
+          rustup toolchain install --no-self-update
+          rustup component add llvm-tools-preview
           echo "LLVM_BIN=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin" >> "$GITHUB_ENV"
           echo "LLVM_PROFILE_FILE=$RUNNER_TEMP/profiles/%p-%m.profraw" >> "$GITHUB_ENV"
       - name: The test stack's mail servers
