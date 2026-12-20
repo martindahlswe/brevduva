@@ -41,13 +41,14 @@ function ServerFields({ title, help, v, set, keepPassword }: { title: string; he
   );
 }
 
-export type AccountFormMode = "add" | "details" | "servers";
+export type AccountFormMode = "add" | "details" | "servers" | "edit";
 
 /**
- * One form, three jobs:
+ * One form, four jobs:
  *  - add:      everything, for a new account
  *  - details:  the account's label and primary address
  *  - servers:  IMAP/SMTP settings (blank passwords keep the stored ones; changes must be tested before saving)
+ *  - edit:     details and servers together, with one bar to save or discard them (Settings > Account and servers)
  */
 export function AccountForm({ account, mode, onDone, onCancel }: {
   account?: AccountSummary; mode: AccountFormMode; onDone: (a: AccountSummary) => void; onCancel?: () => void;
@@ -96,7 +97,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   // adding takes the address, a password and a name: the servers come from the lookup (or are entered by hand), and the
   // connection is tested on the way
   const canAdd = !!email.includes("@") && !!senderName.trim() && !!imap.password && !!imap.host && !!smtp.host && !!imap.username && !!smtp.username;
-  const mailboxWillReset = mode === "servers" && account && (imap.host.toLowerCase() !== account.imap.host.toLowerCase() || imap.username.toLowerCase() !== account.imap.username.toLowerCase());
+  const mailboxWillReset = (mode === "servers" || mode === "edit") && account && (imap.host.toLowerCase() !== account.imap.host.toLowerCase() || imap.username.toLowerCase() !== account.imap.username.toLowerCase());
 
   const preset = (k: string) => {
     const p = presets[k]; if (!p) return;
@@ -162,7 +163,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   const run = async (fn: () => Promise<void>) => { setBusy(true); setErr(""); try { await fn(); } catch (e: any) { setErr(e.message); } setBusy(false); };
   // leaving with edits asks first (Settings > confirmDiscard)
   useUnsaved(mode === "add" ? !!imap.password : dirty,
-    mode === "add" ? t("the new account") : mode === "details" ? t("the account details") : t("the server settings"),
+    mode === "add" ? t("the new account") : mode === "details" ? t("the account details") : mode === "servers" ? t("the server settings") : t("the account settings"),
     mode === "add" ? t("You started adding an account but haven't added it.") : t("You changed them but haven't saved them."));
 
   const test = () => run(async () => setResult(await api<TestResult>("/accounts/test", { method: "POST", body: JSON.stringify({ accountId: account?.id, imap, smtp }) })));
@@ -180,7 +181,8 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         name: label, email,
         imap: showServers ? imap : fromSummary(account!.imap), smtp: showServers ? smtp : fromSummary(account!.smtp),
       }) });
-      saved(mode === "servers" ? t("Server settings saved") : t("Account details saved")); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
+      const detailsChanged = label !== account!.name || email !== account!.email;
+      saved(mode === "servers" || (mode === "edit" && !detailsChanged) ? t("Server settings saved") : mode === "edit" && connChanged ? t("Account saved") : t("Account details saved")); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
       onDone(a);
     }
   });
@@ -267,7 +269,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         {!canAdd && email.includes("@") && !imap.host && lookup?.state !== "busy" && <span className="hint">{t("Enter the servers under Set up servers manually.")}</span>}
       </div>
       {results}
-      {err && <div className="note error">{err}</div>}
+      {err && <div className="note error" role="alert">{err}</div>}
     </div>
   );
 
@@ -304,7 +306,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         </div>
       )}
       {results}
-      {err && <div className="note error">{err}</div>}
+      {err && <div className="note error" role="alert">{err}</div>}
     </div>
   );
 }

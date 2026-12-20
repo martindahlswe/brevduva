@@ -146,7 +146,7 @@ function AccountCard({ account: a, host, onChanged }: { account: DavAccount; hos
         </div>
         <div className="row">
           <button className="btn sm" disabled={busy} onClick={refresh}><Icon name="refresh" size={14} /> {t("Refresh")}</button>
-          <button className="btn sm" disabled={busy} onClick={rename}>{t("Rename…")}</button>
+          <button className="btn sm" disabled={busy} aria-label={t("Rename {name}…", { name: a.name })} onClick={rename}>{t("Rename…")}</button>
           {!a.useNextcloud && <button className="btn sm" disabled={busy} onClick={password}>{t("New password…")}</button>}
           <button className="btn sm danger" disabled={busy} onClick={remove}>{t("Disconnect…")}</button>
         </div>

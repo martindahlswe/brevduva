@@ -76,7 +76,7 @@ export function NextcloudSettings({ accounts, onCalendars, talk }: { accounts: A
   const [adding, setAdding] = useState(false);
   const many = nc.connections.length > 1;
   const disconnect = async () => {
-    if (!(await dialog.confirm({ title: t("Disconnect from Nextcloud?"), message: t("Attaching from Files, saving to Files, and your Nextcloud calendars and contacts stop until you connect again. Mail takes its app password back."), confirmLabel: t("Disconnect"), danger: true }))) return;
+    if (!(await dialog.confirm({ title: t("Disconnect from Nextcloud?"), message: t("Attaching from Files, saving to Files, and your Nextcloud calendars and contacts stop until you connect again. Brevduva gives its app password back."), confirmLabel: t("Disconnect"), danger: true }))) return;
     await off.run(async () => { await api("/nextcloud", { method: "DELETE" }); await refreshNc(); }, t("Disconnected from Nextcloud"));
   };
   const revoked = nc.connected && nc.valid === false;
@@ -91,10 +91,10 @@ export function NextcloudSettings({ accounts, onCalendars, talk }: { accounts: A
       {nc.available && !many && <section className="card">
         <h3 className="icon-label">{t("Connection")} {nc.connected && (revoked ? <span className="chip warn">{t("Needs reconnecting")}</span> : <span className="chip ok">{t("Connected as {user}", { user: nc.user })}</span>)}</h3>
         <p className="hint">
-          {t("Nextcloud gives Mail an app password, not your own, and you can revoke it any time under Nextcloud settings → Security.")}
+          {t("Nextcloud gives Brevduva an app password, not your own, and you can revoke it any time under Nextcloud settings → Security.")}
         </p>
         {revoked && (
-          <div className="note warning">{t("Nextcloud no longer accepts Mail's app password (it was probably revoked in Nextcloud). Files, and your Nextcloud calendars and contacts, stop working until you connect again.")}</div>
+          <div className="note warning">{t("Nextcloud no longer accepts Brevduva's app password (it was probably revoked in Nextcloud). Files, and your Nextcloud calendars and contacts, stop working until you connect again.")}</div>
         )}
         {nc.connected ? (
           <>
@@ -148,8 +148,8 @@ function ConnectionCard({ c, accounts }: { c: NcConn; accounts: AccountSummary[]
   };
   const disconnect = async () => {
     const message = c.main
-      ? t("Mail takes its app password back. Its calendars and contacts go from Mail, and accounts that used it use {next} instead, which becomes the main Nextcloud.", { next: ncName(nc.connections.find((x) => !x.main)!) })
-      : t("Mail takes its app password back. Its calendars and contacts go from Mail, and accounts that used it use the main Nextcloud instead.");
+      ? t("Brevduva gives its app password back. Its calendars and contacts go from Brevduva, and accounts that used it use {next} instead, which becomes the main Nextcloud.", { next: ncName(nc.connections.find((x) => !x.main)!) })
+      : t("Brevduva gives its app password back. Its calendars and contacts go from Brevduva, and accounts that used it use the main Nextcloud instead.");
     if (!(await dialog.confirm({ title: t("Disconnect from {name}?", { name: ncName(c) }), message, confirmLabel: t("Disconnect"), danger: true }))) return;
     await off.run(async () => { await api(`/nextcloud?nc=${encodeURIComponent(c.id)}`, { method: "DELETE" }); await refreshNc(); }, t("Disconnected from {name}", { name: ncName(c) }));
   };
@@ -162,14 +162,14 @@ function ConnectionCard({ c, accounts }: { c: NcConn; accounts: AccountSummary[]
         </div>
         {revoked ? <span className="chip warn">{t("Needs reconnecting")}</span> : <span className="chip ok">{t("Connected as {user}", { user: c.user })}</span>}
       </div>
-      {revoked && <div className="note warning">{t("This Nextcloud no longer accepts Mail's app password (it was probably revoked there). What uses it stops working until you connect again.")}</div>}
+      {revoked && <div className="note warning">{t("This Nextcloud no longer accepts Brevduva's app password (it was probably revoked there). What uses it stops working until you connect again.")}</div>}
       <dl className="used-for">
         <dt><Icon name="mail" size={16} /> {t("Mail accounts")}</dt>
         <dd>{users.length ? <span className="chips nc-conn-accounts">{users.map((a) => <span key={a.id} className="chip">{accountLabel(a)}</span>)}</span> : <span className="hint">{t("None yet: choose it under an account's Account and servers.")}</span>}</dd>
       </dl>
       {revoked && <SignIn s={again} target={{ id: c.id }} label={t("Reconnect")} />}
       <div className="row">
-        <button className="btn sm" disabled={off.busy} onClick={rename}>{t("Rename…")}</button>
+        <button className="btn sm" disabled={off.busy} aria-label={t("Rename {name}…", { name: ncName(c) })} onClick={rename}>{t("Rename…")}</button>
         {!c.main && <button className="btn sm" disabled={off.busy} onClick={() => change({ main: true }, t("{name} is now your main Nextcloud", { name: ncName(c) }))}>{t("Make main")}</button>}
         <button className="btn sm danger" disabled={off.busy} onClick={disconnect}>{t("Disconnect…")}</button>
       </div>

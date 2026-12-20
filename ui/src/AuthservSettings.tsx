@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
-import { Field, useRun } from "./settingsKit.tsx";
+import { Field, useRun, useUnsaved } from "./settingsKit.tsx";
 import { t } from "./i18n.ts";
 
 type Authserv = { ids: string[]; host: string; environment: string[]; suggestion: string | null; trusted: string[] };
@@ -25,6 +25,8 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
   }, t("Saved"));
   const valid = validNames(text);
   const changed = !!st && text.trim() !== st.ids.join(", ");
+  // a name typed and not saved is asked about before leaving the page, as the other forms' edits are
+  useUnsaved(changed, t("the mail server name"));
   const suggestion = st?.suggestion ?? "";
   return (
     <section className="card">

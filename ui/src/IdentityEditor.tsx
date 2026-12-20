@@ -216,7 +216,7 @@ export function IdentityEditor({ account, onChanged }: { account: AccountSummary
                     {i.signatureHtml || i.signatureText ? t("Edit signature") : t("Add signature")}
                   </button>
                   {!i.isDefault && <button className="btn sm" disabled={busy} onClick={() => act(() => api(`${base}/${i.id}`, { method: "PATCH", body: JSON.stringify({ isDefault: true }) }), t("{address} is the default now", { address: i.email }))}>{t("Make default")}</button>}
-                  {account.identities.length > 1 && <button className="btn sm danger" disabled={busy} onClick={() => remove(i)}>{t("Remove…")}</button>}
+                  {account.identities.length > 1 && <button className="btn sm danger" disabled={busy} aria-label={t("Remove {name}…", { name: i.email })} onClick={() => remove(i)}>{t("Remove…")}</button>}
                 </div>
                 {open?.id === i.id && open.what === "details" && <IdentityDetails identity={i} base={base} onSaved={done} onCancel={() => setOpen(null)} />}
                 {open?.id === i.id && open.what === "signature" && <SignatureEditor identity={i} base={base} onSaved={done} onCancel={() => setOpen(null)} />}

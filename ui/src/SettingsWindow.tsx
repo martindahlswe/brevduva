@@ -19,7 +19,7 @@ export function SettingsWindow({ initial }: { initial: SettingsPage }) {
   const [page, setPage] = useState<SettingsPage>(initial);
   const [accounts, setAccounts] = useState<AccountSummary[] | null>(null);
   const [err, setErr] = useState("");
-  const load = useCallback(() => api<AccountSummary[]>("/accounts").then(setAccounts).catch((e) => setErr(e.message)), []);
+  const load = useCallback(() => { setErr(""); return api<AccountSummary[]>("/accounts").then(setAccounts).catch((e) => setErr(e?.message || String(e))); }, []);
   const tell = (n: SettingsNote) => { const ch = settingsChannel(); ch.postMessage(n); ch.close(); };
 
   useEffect(() => { load(); }, [load]);
@@ -37,12 +37,12 @@ export function SettingsWindow({ initial }: { initial: SettingsPage }) {
     return () => window.removeEventListener("keydown", h);
   }, [dialog]);
 
-  if (err) return <div className="compose-solo-note"><p>{err}</p><button className="btn" onClick={() => window.close()}>{t("Close")}</button></div>;
-  if (!accounts) return null;
   return (
     <main className="modal settings-modal settings-solo" aria-label={t("Settings")}>
       <div className="settings-solo-drag" data-tauri-drag-region aria-hidden="true" />
-      <Settings accounts={accounts} page={page} onPage={setPage}
+      {/* the accounts come from the mail service: until they do (or if they don't), the app's own pages work anyway */}
+      <Settings accounts={accounts ?? []} page={page} onPage={setPage}
+        accountsLoad={accounts ? undefined : { loading: !err, error: err, retry: load }}
         onChanged={() => { load(); tell({ type: "changed" }); }}
         onAdded={(a) => { load(); tell({ type: "added", id: a.id }); }}
         onRemoved={() => { setPage({ kind: "reading" }); load(); tell({ type: "changed" }); }} />

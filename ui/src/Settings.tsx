@@ -61,8 +61,8 @@ function Templates() {
               <div className="list-row-main">
                 <div className="list-row-title"><b>{tpl.name}</b>{tpl.subject && <span className="hint"> {tpl.subject}</span>}</div>
                 <div className="row list-row-actions">
-                  <button className="btn sm" disabled={busy} onClick={() => rename(tpl)}>{t("Rename…")}</button>
-                  <button className="btn sm danger" disabled={busy} onClick={() => remove(tpl)}>{t("Remove…")}</button>
+                  <button className="btn sm" disabled={busy} aria-label={t("Rename {name}…", { name: tpl.name })} onClick={() => rename(tpl)}>{t("Rename…")}</button>
+                  <button className="btn sm danger" disabled={busy} aria-label={t("Remove {name}…", { name: tpl.name })} onClick={() => remove(tpl)}>{t("Remove…")}</button>
                 </div>
               </div>
             </div>
@@ -81,7 +81,7 @@ function ReadReceipts() {
   if (!readReceipts) return null;
   return (
     <>
-      <Field label={t("Read receipts")} hint={t("Some senders ask to be told when you have read their message. Mail never tells them without asking you first.")}>
+      <Field label={t("Read receipts")} hint={t("Some senders ask to be told when you have read their message. Brevduva never tells them without asking you first.")}>
         <select className="w-narrow" value={readReceipts} onChange={(e) => run(() => setReadReceipts(e.target.value as "ask" | "never"), t("Saved"))}>
           <option value="ask">{t("Ask each time")}</option>
           <option value="never">{t("Never send")}</option>
@@ -108,7 +108,7 @@ function ImageSenders() {
                 <div className="list-row-main">
                   <div className="list-row-title">{s.startsWith("@") ? tNode("Everyone at {domain}", { domain: <b>{s.slice(1)}</b> }) : <b>{s}</b>}</div>
                   <div className="row list-row-actions">
-                    <button className="btn sm" disabled={busy} onClick={() => run(() => stopImagesFrom(s), t("Saved"))}>{t("Remove")}</button>
+                    <button className="btn sm" disabled={busy} aria-label={t("Remove {name}", { name: s.startsWith("@") ? s.slice(1) : s })} onClick={() => run(() => stopImagesFrom(s), t("Saved"))}>{t("Remove")}</button>
                   </div>
                 </div>
               </div>
@@ -182,7 +182,7 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
     <div className="stack">
       <section className="card">
         <h3>{t("Sending")}</h3>
-        <Field label={t("Undo send")} hint={t("After you press Send the message waits this long, so you can still take it back. It is kept safely on the server, so closing the tab does not lose it.")}>
+        <Field label={t("Undo send")} hint={t("After you press Send the message waits this long, so you can still take it back. It is kept safely on the server, so quitting Brevduva does not lose it.")}>
           <select className="w-narrow" value={undoSend} onChange={(e) => setUndoSend(Number(e.target.value))}>
             <option value={0}>{t("Off: send immediately")}</option>
             {[5, 10, 20, 30].map((s) => <option key={s} value={s}>{tn("{count} second", "{count} seconds", s)}</option>)}
@@ -409,9 +409,11 @@ function RemoveAccount({ account, onRemoved }: { account: AccountSummary; onRemo
   );
 }
 
-export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, onRemoved }: {
+export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, onRemoved, accountsLoad }: {
   accounts: AccountSummary[]; page: SettingsPage; onPage: (p: SettingsPage) => void;
   onChanged: () => void; onAdded: (a: AccountSummary) => void; onRemoved: () => void;
+  /** While the accounts are still coming, or didn't come (the Settings window): the app's own pages work meanwhile. */
+  accountsLoad?: { loading: boolean; error: string; retry: () => void };
 }) {
   const ncState = useNc();
   const dialog = useDialog();
@@ -438,7 +440,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     title = t(pref.label); blurb = t(pref.blurb);
     panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : pref.id === "smart" ? <SmartSettings /> : <Look />;
   }
-  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = t("Your connection to Nextcloud, and what Mail uses it for."); panel = <NextcloudSettings accounts={accounts} onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
+  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = t("Your connection to Nextcloud, and what Brevduva uses it for."); panel = <NextcloudSettings accounts={accounts} onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
   if (page.kind === "dav") { title = t("Calendars and contacts"); blurb = t("Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."); panel = <DavSettings accounts={accounts} />; }
   if (page.kind === "add") {
     title = t("Add an account"); blurb = t("Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.");
@@ -448,8 +450,8 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     title = `${account.name} · ${t(tab.label)}`; blurb = t(tab.blurb);
     panel = tab.id === "account" ? (
       <div className="stack">
-        <AccountForm key={`d-${account.id}`} mode="details" account={account} onDone={() => onChanged()} />
-        <AccountForm key={`s-${account.id}`} mode="servers" account={account} onDone={() => onChanged()} />
+        {/* one form for the name, the address and the servers: one bar to save or discard them */}
+        <AccountForm key={`e-${account.id}`} mode="edit" account={account} onDone={() => onChanged()} />
         <AccountNextcloud key={`n-${account.id}`} account={account} />
         <AuthservSettings key={`a-${account.id}`} account={account} />
         <RemoveAccount account={account} onRemoved={onRemoved} />
@@ -460,6 +462,15 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
       : tab.id === "encryption" ? <SecuritySettings key={account.id} account={account} />
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;
   }
+
+  // the accounts aren't there (yet): said in the menu, and on an account's page instead of its settings
+  const accountsNote = accountsLoad?.error ? (
+    <div className="note error" role="alert">
+      {t("Couldn't load your accounts: {error}", { error: accountsLoad.error })}{" "}
+      <button type="button" className="btn sm" onClick={accountsLoad.retry}>{t("Try again")}</button>
+    </div>
+  ) : accountsLoad?.loading ? <p className="hint" role="status">{t("Loading accounts…")}</p> : null;
+  if (page.kind === "account" && !account && accountsNote) { title = t("Accounts"); blurb = ""; panel = accountsNote; }
 
   const section = sectionOf(page.kind);
   const ncSub = ncSubtitle(ncState);
@@ -473,6 +484,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
           {nav(page.kind === "dav", () => onPage({ kind: "dav" }), t("Calendars and contacts"))}
         </>)}
         {group("users", t("Accounts"), <>
+          {accountsNote && <div className="snav-note">{accountsNote}</div>}
           {accounts.map((a) => {
             const open = page.kind === "account" && page.id === a.id;
             return (

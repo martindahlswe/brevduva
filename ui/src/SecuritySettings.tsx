@@ -43,7 +43,7 @@ function KeyRow({ k, busy, onDelete }: { k: KeyView; busy: boolean; onDelete: ()
       {limits.map((l) => <div key={l} className="note warning">{serverText(l)}</div>)}
       <div className="row list-row-actions">
         {k.hasBackup && <button className="btn sm" onClick={() => saveKeyBackup(k.id)}><Icon name="download" size={14} /> {t("Save backup file…")}</button>}
-        <button className="btn sm ghost danger" disabled={busy} onClick={onDelete}><Icon name="trash" size={14} /> {t("Remove…")}</button>
+        <button className="btn sm ghost danger" disabled={busy} aria-label={t("Remove {name}…", { name: k.name || k.emails.join(", ") || k.fingerprint })} onClick={onDelete}><Icon name="trash" size={14} /> {t("Remove…")}</button>
       </div>
     </div>
   );
@@ -138,7 +138,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
             <li><b>S/MIME:</b> {t("a PKCS#12 file (.p12 or .pfx) holds the certificate and its private key in one file. You can also select a certificate (.crt .cer .pem .der) together with its separate private key (.key .pem); they are matched up for you. Certificate bundles (.p7b .p7c) add other people's certificates.")}</li>
             <li><b>PGP:</b> {t("ASCII-armored (.asc) or binary (.gpg .pgp) key files, for a single key or a whole keyring. A passphrase-protected key asks for its passphrase once and is stored without it.")}</li>
             <li>{tNode("A key with a {private} must belong to one of this account's sender addresses. Keys without a private part (other people's public keys and certificates) can be added for any address, and are used to encrypt mail to them and to check their signatures.", { private: <b>{t("private part")}</b> })}</li>
-            <li>{tNode("Private keys are stored encrypted on the server with its {key}, like your mail passwords. S/MIME encryption needs RSA certificates; ECDSA certificates can sign and check signatures.", { key: <code>SECRET_KEY</code> })}</li>
+            <li>{t("Private keys are stored encrypted on this computer, like your mail passwords, with a key your system's keychain keeps. S/MIME encryption needs RSA certificates; ECDSA certificates can sign and check signatures.")}</li>
           </ul>
         </details>
       </section>

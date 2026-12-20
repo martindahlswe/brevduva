@@ -41,7 +41,7 @@ export function LabelSettings({ account }: { account: AccountSummary }) {
             <div className="list-row inline" key={l.slug}>
               <input type="color" className="color-input" aria-label={t("Colour of {name}", { name: l.name })} value={l.color} onChange={(e) => patch(l.slug, { color: e.target.value })} />
               <input key={l.name} defaultValue={l.name} aria-label={t("Label name")} className="grow" onBlur={(e) => e.target.value.trim() && e.target.value !== l.name && patch(l.slug, { name: e.target.value })} />
-              <button className="btn sm ghost danger" disabled={labelsRun.busy} onClick={() => removeLabel(l)}><Icon name="trash" size={14} /> {t("Remove…")}</button>
+              <button className="btn sm ghost danger" disabled={labelsRun.busy} aria-label={t("Remove {name}…", { name: l.name })} onClick={() => removeLabel(l)}><Icon name="trash" size={14} /> {t("Remove…")}</button>
             </div>
           ))}
         </div>
@@ -57,7 +57,7 @@ export function LabelSettings({ account }: { account: AccountSummary }) {
         {saved.length === 0 ? <EmptyState small icon="search" title={t("No saved searches yet")} text={t("Search, then choose Save this search in the results header.")} /> : <div className="list">{saved.map((s) => (
           <div className="list-row inline" key={s.id}>
             <Icon name="search" size={16} /><div className="grow"><b>{s.name}</b><div className="hint"><code>{s.query}</code></div></div>
-            <button className="btn sm ghost danger" disabled={searchesRun.busy} onClick={() => removeSearch(s)}><Icon name="trash" size={14} /> {t("Remove…")}</button>
+            <button className="btn sm ghost danger" disabled={searchesRun.busy} aria-label={t("Remove {name}…", { name: s.name })} onClick={() => removeSearch(s)}><Icon name="trash" size={14} /> {t("Remove…")}</button>
           </div>))}</div>}
         {searchesRun.note}
       </section>

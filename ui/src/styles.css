@@ -666,6 +666,10 @@ pre.source.card { overflow: auto; }
 .snav-section + .snav-section { margin-top: 8px; border-top: 1px solid var(--c-border); }
 .snav-group { display: flex; align-items: center; gap: 8px; margin: 14px 12px 5px; font-size: 13px; font-weight: 600; color: var(--c-text); }
 .snav-group .icon { color: var(--c-muted); }
+/* the accounts didn't come (yet): said under the Accounts heading, small, with its Try again */
+.snav-note { margin: 0 12px 6px; font-size: 12px; }
+.snav-note .note { margin: 0; }
+.snav-note .btn { margin-top: 6px; }
 .snav-items, .snav-tabs { display: flex; flex-direction: column; gap: 1px; margin-left: 19px; padding-left: 6px; border-left: 1px solid var(--c-border); }
 .snav-tabs { margin: 1px 0 4px 22px; }
 .snav-item { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--r); background: none; color: color-mix(in srgb, var(--c-text) 80%, var(--c-bg)); text-align: left; cursor: pointer; }
