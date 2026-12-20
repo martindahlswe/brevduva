@@ -217,10 +217,9 @@ async fn autodiscover(client: &reqwest::Client, domain: &str, email: &str) -> Op
     // the redirect: a GET over http, so nothing of the person's goes out unencrypted
     let redirect = http_redirect(client, &format!("http://autodiscover.{domain}/autodiscover/autodiscover.xml")).await;
     let srv = async {
-        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build().ok()?;
         let found = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(format!("_autodiscover._tcp.{domain}."))).await.ok()?.ok()?;
-        let recs: Vec<_> = found.into_iter().map(|r| (r.priority(), r.weight(), r.port(), r.target().to_utf8())).collect();
-        match pick_srv(&recs) {
+        match pick_srv(&srv_answers(&found)) {
             SrvAnswer::At(host, port) => Some(autodiscover_srv_url(&host, port)),
             _ => None,
         }
@@ -249,11 +248,23 @@ async fn ispdb_lookup(client: &reqwest::Client, provider: &str, domain: &str) ->
 /// The provider a domain's mail goes to: the base domain of its most preferred MX host (google.com for
 /// aspmx.l.google.com).
 async fn mx_provider(domain: &str) -> Option<String> {
-    let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
-    let mut mx: Vec<_> = tokio::time::timeout(FETCH_TIMEOUT, resolver.mx_lookup(format!("{domain}."))).await.ok()?.ok()?.into_iter().collect();
-    mx.sort_by_key(|m| m.preference());
-    let host = mx.first()?.exchange().to_utf8().trim_end_matches('.').to_lowercase();
+    let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build().ok()?;
+    let found = tokio::time::timeout(FETCH_TIMEOUT, resolver.mx_lookup(format!("{domain}."))).await.ok()?.ok()?;
+    let host = preferred_mx(&found)?;
     public_host(&host).then(|| base_domain(&host))
+}
+
+/// The SRV records of an answer as (priority, weight, port, target), leaving out any other kind (a CNAME on the way).
+fn srv_answers(found: &hickory_resolver::lookup::Lookup) -> Vec<(u16, u16, u16, String)> {
+    use hickory_resolver::proto::rr::RData;
+    found.answers().iter().filter_map(|r| match &r.data { RData::SRV(s) => Some((s.priority, s.weight, s.port, s.target.to_utf8())), _ => None }).collect()
+}
+
+/// The most preferred (lowest preference number) MX host of an answer, without its final dot, in lower case.
+fn preferred_mx(found: &hickory_resolver::lookup::Lookup) -> Option<String> {
+    use hickory_resolver::proto::rr::RData;
+    let mx = found.answers().iter().filter_map(|r| match &r.data { RData::MX(m) => Some(m), _ => None }).min_by_key(|m| m.preference)?;
+    Some(mx.exchange.to_utf8().trim_end_matches('.').to_lowercase())
 }
 
 /// The registrable part of a host name, near enough without the public suffix list: the last two labels, or three
@@ -640,14 +651,12 @@ fn servers_from_srv(imaps: SrvAnswer, imap: SrvAnswer, subs: SrvAnswer, sub: Srv
 }
 
 async fn from_srv(domain: &str) -> FromSrv {
-    let Ok(builder) = hickory_resolver::Resolver::builder_tokio() else { return FromSrv::Nothing };
-    let resolver = builder.build();
+    let Ok(Ok(resolver)) = hickory_resolver::Resolver::builder_tokio().map(|b| b.build()) else { return FromSrv::Nothing };
     let srv = |name: String| {
         let resolver = resolver.clone();
         async move {
             let Ok(Ok(found)) = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(name)).await else { return SrvAnswer::Nothing };
-            let recs: Vec<_> = found.into_iter().map(|r| (r.priority(), r.weight(), r.port(), r.target().to_utf8())).collect();
-            pick_srv(&recs)
+            pick_srv(&srv_answers(&found))
         }
     };
     let (imaps, imap, subs, sub, sieve) = tokio::join!(
@@ -913,6 +922,40 @@ mod tests {
         assert!(!valid_domain("localhost") && !valid_domain("-x.com") && !valid_domain("a..com"));
         assert!(public_host("imap.example.com") && !public_host("127.0.0.1") && !public_host("localhost"));
     }
+
+    /// A DNS answer as hickory hands it over: the SRV records come out as (priority, weight, port, target) and anything
+    /// else in the answer (a CNAME on the way) is left out; the MX host with the lowest preference number wins.
+    #[test]
+    fn records_from_a_dns_answer() {
+        use hickory_resolver::lookup::Lookup;
+        use hickory_resolver::proto::op::Query;
+        use hickory_resolver::proto::rr::rdata::{CNAME, MX, SRV};
+        use hickory_resolver::proto::rr::{Name, RData, Record, RecordType};
+        let name = |n: &str| Name::from_ascii(n).unwrap();
+        let rec = |d: RData| Record::from_rdata(name("_imaps._tcp.example.com."), 300, d);
+        let srv = Lookup::new_with_max_ttl(
+            Query::query(name("_imaps._tcp.example.com."), RecordType::SRV),
+            [
+                rec(RData::CNAME(CNAME(name("elsewhere.example.com.")))),
+                rec(RData::SRV(SRV::new(10, 5, 993, name("IMAP.example.com.")))),
+                rec(RData::SRV(SRV::new(20, 0, 143, name("old.example.com.")))),
+            ],
+        );
+        let recs = srv_answers(&srv);
+        assert_eq!(recs, vec![(10, 5, 993, "IMAP.example.com.".to_string()), (20, 0, 143, "old.example.com.".to_string())]);
+        assert_eq!(pick_srv(&recs), SrvAnswer::At("imap.example.com".into(), 993));
+
+        let mx = Lookup::new_with_max_ttl(
+            Query::query(name("example.com."), RecordType::MX),
+            [
+                rec(RData::MX(MX::new(20, name("backup.mail.example.net.")))),
+                rec(RData::MX(MX::new(5, name("ASPMX.L.Google.com.")))),
+                rec(RData::MX(MX::new(5, name("alt1.aspmx.l.google.com.")))),
+            ],
+        );
+        assert_eq!(preferred_mx(&mx).as_deref(), Some("aspmx.l.google.com"));
+        assert_eq!(preferred_mx(&Lookup::new_with_max_ttl(Query::query(name("example.com."), RecordType::MX), [])), None);
+    }
 }
 
 /// Against the real internet: `cargo test -p brevduva-mail --lib discover::live -- --ignored --nocapture`.
@@ -936,5 +979,15 @@ mod live {
                 other => println!("{d}: {other:?} in {:?}", t.elapsed()),
             }
         }
+    }
+
+    /// DNS only, past every web lookup: Fastmail publishes SRV records for mail, and Gmail's MX hosts are Google's.
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn srv_and_mx() {
+        let FromSrv::Found(s) = from_srv("fastmail.com").await else { panic!("no SRV records for fastmail.com") };
+        println!("fastmail.com SRV: imap {}:{} smtp {}:{}", s.imap.host, s.imap.port, s.smtp.host, s.smtp.port);
+        assert!(s.imap.host.ends_with("fastmail.com"));
+        assert_eq!(mx_provider("gmail.com").await.as_deref(), Some("google.com"));
     }
 }

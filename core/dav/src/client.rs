@@ -163,15 +163,30 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// A service's host, port and path from DNS.
 async fn dns_service(name: &str) -> Option<(String, u16, String)> {
-    let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+    let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build().ok()?;
     let srv = tokio::time::timeout(DNS_TIMEOUT, resolver.srv_lookup(name)).await.ok()?.ok()?;
-    let recs: Vec<_> = srv.into_iter().map(|r| (r.priority(), r.weight(), r.port(), r.target().to_utf8())).collect();
-    let (host, port) = pick_srv(&recs)?;
-    let txt: Vec<String> = match tokio::time::timeout(DNS_TIMEOUT, resolver.txt_lookup(name)).await {
-        Ok(Ok(t)) => t.into_iter().map(|r| r.txt_data().iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect()).collect(),
+    let (host, port) = pick_srv(&srv_answers(&srv))?;
+    let txt = match tokio::time::timeout(DNS_TIMEOUT, resolver.txt_lookup(name)).await {
+        Ok(Ok(t)) => txt_strings(&t),
         _ => Vec::new(),
     };
     Some((host, port, txt_path(&txt)))
+}
+
+/// The SRV records of an answer as (priority, weight, port, target), leaving out any other kind (a CNAME on the way).
+fn srv_answers(found: &hickory_resolver::lookup::Lookup) -> Vec<(u16, u16, u16, String)> {
+    use hickory_resolver::proto::rr::RData;
+    found.answers().iter().filter_map(|r| match &r.data { RData::SRV(s) => Some((s.priority, s.weight, s.port, s.target.to_utf8())), _ => None }).collect()
+}
+
+/// Each TXT record of an answer as one string, its character-strings joined.
+fn txt_strings(found: &hickory_resolver::lookup::Lookup) -> Vec<String> {
+    use hickory_resolver::proto::rr::RData;
+    found
+        .answers()
+        .iter()
+        .filter_map(|r| match &r.data { RData::TXT(t) => Some(t.txt_data.iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect()), _ => None })
+        .collect()
 }
 
 pub struct Response {
@@ -1143,6 +1158,35 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         assert!(a[0].data.contains("FREEBUSY:20261214T090000Z/20261214T100000Z"));
         assert_eq!((a[1].recipient.as_str(), a[1].data.as_str()), ("nobody@example.org", ""));
     }
+
+    /// A DNS answer as hickory hands it over: SRV records as (priority, weight, port, target), each TXT record as one
+    /// string with its parts joined, and anything else in the answer (a CNAME on the way) left out.
+    #[test]
+    fn records_from_a_dns_answer() {
+        use hickory_resolver::lookup::Lookup;
+        use hickory_resolver::proto::op::Query;
+        use hickory_resolver::proto::rr::rdata::{CNAME, SRV, TXT};
+        use hickory_resolver::proto::rr::{Name, RData, Record, RecordType};
+        let name = |n: &str| Name::from_ascii(n).unwrap();
+        let owner = name("_caldavs._tcp.example.com.");
+        let rec = |d: RData| Record::from_rdata(owner.clone(), 300, d);
+        let cname = || rec(RData::CNAME(CNAME(name("elsewhere.example.com."))));
+        let srv = Lookup::new_with_max_ttl(
+            Query::query(owner.clone(), RecordType::SRV),
+            [cname(), rec(RData::SRV(SRV::new(0, 1, 443, name("cloud.example.com."))))],
+        );
+        let recs = super::srv_answers(&srv);
+        assert_eq!(recs, vec![(0, 1, 443, "cloud.example.com.".to_string())]);
+        assert_eq!(super::pick_srv(&recs), Some(("cloud.example.com".to_string(), 443)));
+
+        let txt = Lookup::new_with_max_ttl(
+            Query::query(owner.clone(), RecordType::TXT),
+            [cname(), rec(RData::TXT(TXT::try_new([&b"path=/remote.php"[..], b"/dav/"].into_iter()).unwrap()))],
+        );
+        let strings = super::txt_strings(&txt);
+        assert_eq!(strings, vec!["path=/remote.php/dav/".to_string()]);
+        assert_eq!(super::txt_path(&strings), "/remote.php/dav/");
+    }
 }
 
 /// Against the test stack's Radicale (127.0.0.1:15232, testing/): its own /.well-known/ redirect (same server) is
@@ -1183,4 +1227,5 @@ mod live {
             assert!(asked.starts_with("PROPFIND /.well-known/caldav "), "{asked}");
         }
     }
+
 }
