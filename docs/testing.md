@@ -34,7 +34,10 @@ Tests that need more than the code are marked `#[ignore]` with the reason, and r
 - "needs the test stack's Dovecot": start the test servers first.
 - "needs a model file": set `BREVDUVA_TEST_MODEL` to the path of a GGUF model.
 
-CI uses `--profile ci` (release optimisation without LTO), which is much faster to build than `--release`.
+CI uses `--profile ci` (release optimisation without LTO), which is much faster to build than `--release`. CI also
+packages and starts the app from that same build (`BREVDUVA_PROFILE=ci`, so `stage.mjs --bundle`, the start checks and
+`bundle-contents.sh` use `target/ci`), so the tests only compile the test programs on top of it. The release itself is
+always built with `release`.
 
 ## UI and script tests
 
@@ -69,7 +72,7 @@ From `src-tauri/`:
 BREVDUVA_SPIKE_SCRIPT=checks/popout-and-look.js cargo run
 ```
 
-CI runs two of them on every system:
+CI runs two of them on every system, on the `ci` build (`BREVDUVA_PROFILE`; without it they look in `target/release`):
 
 - `node src-tauri/checks/smoke.mjs`: a bench build starts on an empty data folder and draws its window (on Linux under
   `xvfb-run -a dbus-run-session`).

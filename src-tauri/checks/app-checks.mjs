@@ -8,12 +8,13 @@
 import { spawn, execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appBinary } from "./build-dir.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
-const exe = process.env.BREVDUVA_EXE ?? join(process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target"), "release", process.platform === "win32" ? "brevduva.exe" : "brevduva");
+const exe = process.env.BREVDUVA_EXE ?? appBinary({ root });
 const seed = Number(process.env.APP_CHECKS_SEED ?? 2000);
 const NAME = "Brevduva (development)";
 const dir = mkdtempSync(join(tmpdir(), "brevduva-app-checks-"));
