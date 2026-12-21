@@ -46,11 +46,25 @@ const listeners = new Set<() => void>();
 const tell = () => listeners.forEach((l) => l());
 
 export function loadSmart(): Promise<void> {
-  loading ??= api<SmartStatus>("/smart").then((s) => { status = s; tell(); }).catch(() => {}).finally(() => { loading = null; });
+  loading ??= api<SmartStatus>("/smart").then(setSmartStatus).catch(() => {}).finally(() => { loading = null; });
   return loading;
 }
-/** Settings changed it: every view hears. */
-export function setSmartStatus(s: SmartStatus) { status = s; tell(); }
+/** Settings changed it: every view hears, in every window of the app (Settings is a window of its own in the desktop
+ *  app: without this the mail window went on thinking the smart features were off until the app was restarted). */
+export function setSmartStatus(s: SmartStatus) {
+  status = s; tell();
+  others?.postMessage(s);
+}
+/** The other windows of the app. One channel both tells and hears: it never hears what it told itself. */
+const others: BroadcastChannel | null = (() => {
+  try {
+    const ch = new BroadcastChannel("brevduva.smart");
+    ch.onmessage = (e: MessageEvent<SmartStatus>) => { if (e.data && typeof e.data === "object") { status = e.data; tell(); } };
+    // (in Node, where the tests run, a channel left open keeps the process from ending; browsers have no unref)
+    (ch as unknown as { unref?: () => void }).unref?.();
+    return ch;
+  } catch { return null; } // (no BroadcastChannel: one window only)
+})();
 
 /** Whether the model of this status can be used now. */
 export function modelReady(s: SmartStatus | null): boolean {

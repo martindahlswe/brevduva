@@ -22,6 +22,11 @@ All notable changes to Brevduva are documented here. The format follows
   add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
   button or line anywhere and never gives your mail to the model.
 
+### Fixed
+
+- Smart features turned on (or a model downloaded) in the Settings window work in the mail window at once, without
+  restarting the app.
+
 ## [1.6.4] - 2026-12-21
 
 ### Fixed

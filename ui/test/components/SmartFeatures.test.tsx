@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { SmartSettings } from "../../src/SmartSettings.tsx";
 import { SmartPanel } from "../../src/SmartPanel.tsx";
-import { loadSmart, setSmartStatus, SMART_FEATURES, type SmartStatus } from "../../src/smart.ts";
+import { loadSmart, setSmartStatus, SMART_FEATURES, useSmartReady, type SmartStatus } from "../../src/smart.ts";
 import { getPref, setPref } from "../../src/prefs.ts";
 import { absent, mockApi, settle, show } from "./helpers.tsx";
 
@@ -51,4 +51,16 @@ test("a conversation shows only the smart buttons that are on, and none with bot
   await settle();
   absent(screen.queryByRole("region", { name: "Smart features" }));
   absent(screen.queryByRole("button", { name: /What do I need to do\?/ }));
+});
+
+test("smart features turned on in the Settings window reach the mail window at once", async () => {
+  setSmartStatus({ ...STATUS, enabled: false });
+  const Ready = () => <span>{useSmartReady() ? "ready" : "off"}</span>;
+  show(<Ready />);
+  screen.getByText("off");
+  // what the other window's Settings sends
+  const other = new BroadcastChannel("brevduva.smart");
+  other.postMessage(STATUS);
+  await screen.findByText("ready");
+  other.close();
 });
