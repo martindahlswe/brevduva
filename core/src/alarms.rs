@@ -853,7 +853,7 @@ mod tests {
     #[test]
     fn the_line_under_the_title() {
         let at = |h: i8, m: i8| {
-            brevduva_time::local_earliest(brevduva_time::Date::new(2026, 12, 14).unwrap().at(h, m, 0, 0))
+            brevduva_time::local_moment(brevduva_time::Date::new(2026, 12, 14).unwrap().at(h, m, 0, 0))
                 .unwrap()
                 .as_millisecond()
         };

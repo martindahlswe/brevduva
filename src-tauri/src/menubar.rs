@@ -80,8 +80,8 @@ fn text(v: &Value, max: usize) -> String {
 
 /// A time as the page sends it (an ISO string), in ms since the epoch.
 fn parse_time(s: &str) -> Option<i64> {
-    // without a zone: local time, as JavaScript's Date.parse reads "2026-12-08T10:00:00" (but for a time the clocks
-    // skip or repeat: see brevduva_time::local_earliest)
+    // without a zone: local time, as JavaScript's Date.parse reads "2026-12-08T10:00:00", also when the clocks skip or
+    // repeat (see brevduva_time::local_moment)
     brevduva_time::rfc3339_ms(s).or_else(|| brevduva_time::local_iso_ms(s))
 }
 
@@ -241,7 +241,7 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
         lines.push(item(tr("No more meetings today").into(), None));
     }
     // at midnight "today" and "tomorrow" move on
-    let midnight = local(now).date().tomorrow().ok().and_then(|d| brevduva_time::local_earliest(d.at(0, 0, 0, 0)));
+    let midnight = local(now).date().tomorrow().ok().and_then(|d| brevduva_time::local_moment(d.at(0, 0, 0, 0)));
     if let Some(m) = midnight {
         later(m.as_millisecond());
     }
@@ -294,7 +294,7 @@ mod tests {
 
     fn at(h: i8, m: i8, day: i8) -> i64 {
         let wall = brevduva_time::Date::new(2026, 12, day).unwrap().at(h, m, 0, 0);
-        brevduva_time::local_earliest(wall).unwrap().as_millisecond()
+        brevduva_time::local_moment(wall).unwrap().as_millisecond()
     }
     fn iso(t: i64) -> String {
         brevduva_time::iso_millis(t)
