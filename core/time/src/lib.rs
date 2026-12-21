@@ -12,8 +12,6 @@ pub use jiff::civil::{Date, DateTime};
 pub use jiff::tz::TimeZone;
 pub use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
-use jiff::tz::AmbiguousOffset;
-
 /// ms since 1970 as a moment; None past jiff's (chrono's `DateTime::from_timestamp_millis`).
 pub fn moment(ms: i64) -> Option<Timestamp> {
     Timestamp::from_millisecond(ms).ok()
@@ -178,8 +176,7 @@ pub fn ical_utc_ms(s: &str) -> Option<i64> {
 }
 
 /// A wall-clock time without a zone (`2026-12-08T10:00:00`, `…T10:00:00.5`) in this computer's zone, in ms since 1970,
-/// read as chrono's `NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")` and `Local.from_local_datetime(..)
-/// .earliest()` did (see [`local_earliest`]).
+/// read as JavaScript's `Date.parse` reads it (see [`local_moment`] for the hours the clocks skip or repeat).
 pub fn local_iso_ms(s: &str) -> Option<i64> {
     local_iso_ms_in(s, &TimeZone::system())
 }
@@ -197,32 +194,20 @@ fn local_iso_ms_in(s: &str, tz: &TimeZone) -> Option<i64> {
     s.is_empty().then_some(())?;
     let date = civil_date(y, mo, d)?;
     let (sec, leap) = clock(h, mi, sec)?;
-    let t = earliest_in(date.at(h as i8, mi as i8, sec as i8, 0), tz)?;
+    let t = moment_in(date.at(h as i8, mi as i8, sec as i8, 0), tz)?;
     Some(t.as_millisecond() + leap + nanos / 1_000_000)
 }
 
-/// A wall-clock time in this computer's zone as a moment, as chrono's `Local.from_local_datetime(..).earliest()` gave
-/// it. Despite the name that was, in an hour the clocks repeat, the moment with the smaller UTC offset (the later one,
-/// in winter time); in an hour the clocks skip, none, except its very first instant (02:00 when 02:00 becomes 03:00),
-/// read with the offset from before.
-pub fn local_earliest(dt: DateTime) -> Option<Timestamp> {
-    earliest_in(dt, &TimeZone::system())
+/// A wall-clock time in this computer's zone as a moment, the way JavaScript's `Date` reads one: in an hour the
+/// clocks repeat, the first of the two moments (still in summer time); in an hour the clocks skip, the time read with
+/// the offset from before, so 02:30 when 02:00 becomes 03:00 is 03:30. (jiff's "compatible", as in RFC 5545 and
+/// Temporal.)
+pub fn local_moment(dt: DateTime) -> Option<Timestamp> {
+    moment_in(dt, &TimeZone::system())
 }
 
-fn earliest_in(dt: DateTime, tz: &TimeZone) -> Option<Timestamp> {
-    let t = tz.to_ambiguous_timestamp(dt);
-    match t.offset() {
-        AmbiguousOffset::Unambiguous { .. } => t.compatible().ok(),
-        AmbiguousOffset::Fold { before, after } => {
-            (if before.seconds() < after.seconds() { before } else { after }).to_timestamp(dt).ok()
-        }
-        AmbiguousOffset::Gap { before, after } => {
-            let at = before.to_timestamp(dt).ok()?;
-            let first = tz.to_offset(at) == after
-                && at.checked_sub(SignedDuration::from_nanos(1)).is_ok_and(|b| tz.to_offset(b) == before);
-            first.then_some(at)
-        }
-    }
+fn moment_in(dt: DateTime, tz: &TimeZone) -> Option<Timestamp> {
+    tz.to_ambiguous_timestamp(dt).compatible().ok()
 }
 
 /// (year, month, day) of a day counted from 1970-01-01 (Howard Hinnant's civil_from_days), for any year.
@@ -525,26 +510,41 @@ mod tests {
         assert_eq!(local_iso_ms_in("2025-12-12T11:00", &z), None);
         assert_eq!(local_iso_ms_in("2025-12-12T11:00:00Z", &z), None);
         assert_eq!(local_iso_ms_in("2025-12-12T11:00:60", &z), Some(1_765_533_660_000));
-        // the clocks skip 02:00–03:00 on 29 March 2026: none, but 02:00 itself is read with the winter offset
+        // the values below are what JavaScript's Date.parse gives in each zone (checked with Node)
+        // the clocks skip 02:00–03:00 on 29 March 2026: a time in the gap is read with the winter offset, so it lands
+        // an hour later on the clock
         assert_eq!(local_iso_ms_in("2026-03-29T01:59:59", &z), Some(1_774_745_999_000));
         assert_eq!(local_iso_ms_in("2026-03-29T02:00:00", &z), Some(1_774_746_000_000));
         assert_eq!(local_iso_ms_in("2026-03-29T02:00:00.5", &z), Some(1_774_746_000_500));
-        assert_eq!(local_iso_ms_in("2026-03-29T02:00:01", &z), None);
-        assert_eq!(local_iso_ms_in("2026-03-29T02:30:00", &z), None);
+        assert_eq!(local_iso_ms_in("2026-03-29T02:00:01", &z), Some(1_774_746_001_000));
+        assert_eq!(local_iso_ms_in("2026-03-29T02:30:00", &z), Some(1_774_747_800_000));
         assert_eq!(local_iso_ms_in("2026-03-29T03:00:00", &z), Some(1_774_746_000_000));
-        // 02:00–03:00 is repeated on 25 October 2026: the moment in winter time (+01:00), the later one
+        // 02:00–03:00 is repeated on 25 October 2026: the first of the two, still in summer time (+02:00)
         assert_eq!(local_iso_ms_in("2026-10-25T01:59:59", &z), Some(1_792_886_399_000));
-        assert_eq!(local_iso_ms_in("2026-10-25T02:00:00", &z), Some(1_792_890_000_000));
-        assert_eq!(local_iso_ms_in("2026-10-25T02:30:00", &z), Some(1_792_891_800_000));
+        assert_eq!(local_iso_ms_in("2026-10-25T02:00:00", &z), Some(1_792_886_400_000));
+        assert_eq!(local_iso_ms_in("2026-10-25T02:30:00", &z), Some(1_792_888_200_000));
         assert_eq!(local_iso_ms_in("2026-10-25T03:00:00", &z), Some(1_792_893_600_000));
         // in the southern hemisphere, and in a zone that moves by half an hour (Lord Howe: +10:30 / +11:00)
         let syd = TimeZone::get("Australia/Sydney").unwrap();
-        assert_eq!(local_iso_ms_in("2026-04-05T02:30:00", &syd), Some(1_775_320_200_000));
-        assert_eq!(local_iso_ms_in("2026-10-04T02:30:00", &syd), None);
+        assert_eq!(local_iso_ms_in("2026-04-05T02:30:00", &syd), Some(1_775_316_600_000));
+        assert_eq!(local_iso_ms_in("2026-10-04T02:30:00", &syd), Some(1_791_045_000_000));
         let lh = TimeZone::get("Australia/Lord_Howe").unwrap();
-        assert_eq!(local_iso_ms_in("2026-04-05T01:45:00", &lh), Some(1_775_315_700_000));
+        assert_eq!(local_iso_ms_in("2026-04-05T01:45:00", &lh), Some(1_775_313_900_000));
         assert_eq!(local_iso_ms_in("2026-10-04T02:00:00", &lh), Some(1_791_041_400_000));
-        assert_eq!(local_iso_ms_in("2026-10-04T02:15:00", &lh), None);
+        assert_eq!(local_iso_ms_in("2026-10-04T02:15:00", &lh), Some(1_791_042_300_000));
+    }
+
+    /// The first of two moments in a repeated hour, and a skipped time moved on by the size of the gap, as a moment.
+    #[test]
+    fn repeated_and_skipped_hours_read_as_javascript_does() {
+        let z = tz();
+        let at =
+            |y, mo, d, h, mi| moment_in(Date::new(y, mo, d).unwrap().at(h, mi, 0, 0), &z).unwrap().as_millisecond();
+        // repeated: 02:30 summer time comes an hour before 02:30 winter time
+        assert_eq!(at(2026, 10, 25, 2, 30), 1_792_888_200_000);
+        assert_eq!(at(2026, 10, 25, 3, 0) - at(2026, 10, 25, 2, 30), 90 * 60_000);
+        // skipped: 02:30 is 03:30, half an hour after 03:00
+        assert_eq!(at(2026, 3, 29, 2, 30) - at(2026, 3, 29, 3, 0), 30 * 60_000);
     }
 
     #[test]
@@ -553,7 +553,7 @@ mod tests {
         let t = local(1_765_533_600_000);
         assert_eq!(t.timestamp().as_millisecond(), 1_765_533_600_000);
         assert_eq!(t.offset(), TimeZone::system().to_offset(t.timestamp()));
-        assert_eq!(local_earliest(t.datetime()).map(|x| x.as_millisecond()), Some(1_765_533_600_000));
+        assert_eq!(local_moment(t.datetime()).map(|x| x.as_millisecond()), Some(1_765_533_600_000));
         assert!((now_ms() - local_now().timestamp().as_millisecond()).abs() < 60_000);
         assert!((now_ms() - utc_now().timestamp().as_millisecond()).abs() < 60_000);
     }
