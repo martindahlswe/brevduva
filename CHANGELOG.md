@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-21
+
 ### Fixed
 
 - In the hour the clocks go back, the menu bar takes a time like 02:30 as the first 02:30 (still summer time), not the second, matching the rest of the app; a time in the hour the clocks skip is read an hour on.
@@ -1359,7 +1361,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.4
 [1.6.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.3
 [1.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.2
 [1.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.1
