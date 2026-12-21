@@ -333,7 +333,10 @@ mod tests {
         assert!(check_schema("not json").is_err());
         let wrong =
             r#"{"title":"T","type":"object","required":["a"],"x-order":["a"],"properties":{"a":{"type":"colour"}}}"#;
-        assert!(check_schema(wrong).unwrap_err().contains("colour"), "a shape it can't guide into is refused");
+        // refused on every macOS 26 and later; the framework's words for why differ between versions (macOS 27 names
+        // the field's value, macOS 26 doesn't), so only the refusal is checked
+        let why = check_schema(wrong).expect_err("a shape it can't guide into is refused");
+        assert!(!why.is_empty(), "with a reason");
         assert!(check_schema("a\0b").is_err(), "no NUL");
     }
 
