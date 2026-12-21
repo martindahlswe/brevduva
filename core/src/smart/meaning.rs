@@ -37,8 +37,11 @@ const SLICE: Duration = Duration::from_secs(90);
 const PAUSE: Duration = Duration::from_millis(200);
 /// How much of a message's own words is read (characters).
 const TEXT_CHARS: usize = 1_200;
-/// Matches closer than this are shown (cosine similarity).
-pub const MIN_SCORE: f32 = 0.45;
+/// Matches closer than this may be shown (cosine similarity; with Qwen3 Embedding 0.6B, a message about the question
+/// scores about 0.43–0.65 and one about something else 0.2–0.43).
+pub const MIN_SCORE: f32 = 0.40;
+/// …and only those this close to the best one (what scores are high depends on the question).
+pub const NEAR_BEST: f32 = 0.08;
 /// The most matches a search gives.
 pub const MAX_HITS: usize = 10;
 /// The embedding model is let go after this long unused.
@@ -74,11 +77,14 @@ pub fn similarity(query: &[f32], stored: &[u8]) -> Option<f32> {
     Some(dot * scale)
 }
 
-/// The closest few above the floor, closest first.
-pub fn closest(query: &[f32], rows: &[(i64, Vec<u8>)], floor: f32, max: usize) -> Vec<(i64, f32)> {
+/// The closest few above the floor and within `near` of the best one, closest first.
+pub fn closest(query: &[f32], rows: &[(i64, Vec<u8>)], floor: f32, near: f32, max: usize) -> Vec<(i64, f32)> {
     let mut scored: Vec<(i64, f32)> =
         rows.iter().filter_map(|(id, v)| similarity(query, v).map(|s| (*id, s))).filter(|(_, s)| *s >= floor).collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
+    if let Some(best) = scored.first().map(|b| b.1) {
+        scored.retain(|(_, s)| *s >= best - near);
+    }
     scored.truncate(max);
     scored
 }
@@ -303,7 +309,7 @@ impl Core {
                 st.query_map([acct], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
             })
             .await?;
-        let best = closest(&qv, &rows, MIN_SCORE, MAX_HITS);
+        let best = closest(&qv, &rows, MIN_SCORE, NEAR_BEST, MAX_HITS);
         let ids: Vec<i64> = best.iter().map(|b| b.0).collect();
         let hits: Vec<Hit> = self
             .read(move |c| {
@@ -363,9 +369,11 @@ mod tests {
             (3, pack(&unit(&[1.0, 0.0, 0.05]))),
             (4, Vec::new()),
         ];
-        let c = closest(&q, &rows, 0.5, 10);
+        let c = closest(&q, &rows, 0.5, 1.0, 10);
         assert_eq!(c.iter().map(|x| x.0).collect::<Vec<_>>(), [3, 1]);
-        assert_eq!(closest(&q, &rows, 0.5, 1).len(), 1);
+        assert_eq!(closest(&q, &rows, 0.5, 1.0, 1).len(), 1);
+        // only those near the best one
+        assert_eq!(closest(&q, &rows, 0.5, 0.001, 10).iter().map(|x| x.0).collect::<Vec<_>>(), [3]);
     }
 
     #[test]
@@ -469,7 +477,8 @@ mod tests {
             ("money plan for next year", [1, 1]),
         ] {
             let qv = model.embed(&[format!("{QUERY}{q}").as_str()], DIMS, &never).unwrap().pop().unwrap();
-            let all = closest(&qv, &rows, -1.0, 10);
+            let all = closest(&qv, &rows, -1.0, 2.0, 10);
+            eprintln!("  shown: {:?}", closest(&qv, &rows, MIN_SCORE, NEAR_BEST, MAX_HITS));
             eprintln!("{q:?}: {all:?}");
             assert!(want.contains(&all[0].0), "{q}: {all:?}");
         }
