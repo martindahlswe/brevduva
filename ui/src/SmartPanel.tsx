@@ -8,7 +8,7 @@ import { useActions } from "./commands.ts";
 import { Icon } from "./icons.tsx";
 import { serverText, t } from "./i18n.ts";
 import { useToast } from "./ui.tsx";
-import { jobWords, runJob, useSmartReady, type Action, type ActionsResult, type Job, type Running, type SummaryResult } from "./smart.ts";
+import { jobWords, runJob, useSmartFeature, useSmartReady, type Action, type ActionsResult, type Job, type Running, type SummaryResult } from "./smart.ts";
 import { generations } from "./smartJobs.ts";
 import "./smart.css";
 
@@ -28,7 +28,10 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
   /** The conversation, oldest first (or the one message). */
   messageIds: string[]; accountId: string; accounts: AccountSummary[]; onCompose: (init: ComposeInit) => void;
 }) {
-  const ready = useSmartReady();
+  const smartReady = useSmartReady();
+  // each half can be turned off on its own; with both off there is no panel
+  const canSummary = useSmartFeature("smartSummary"), canActions = useSmartFeature("smartActions");
+  const ready = smartReady && (canSummary || canActions);
   const toast = useToast();
   const key = messageIds.join(",");
   const lastId = messageIds[messageIds.length - 1]!;
@@ -46,7 +49,7 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
     setSummary(null); setActions(null); setErr(""); setJob(null);
     running.current?.cancel(); running.current = null;
     if (!ready) return;
-    for (const kind of ["summary", "actions"] as const) {
+    for (const kind of (["summary", "actions"] as const).filter((k) => (k === "summary" ? canSummary : canActions))) {
       api<{ job: Job | null }>("/smart/jobs", { method: "POST", body: JSON.stringify({ kind, messageIds, cachedOnly: true }) })
         .then(({ job: j }) => {
           if (!gen.current(g) || j?.status !== "done") return;
@@ -55,7 +58,7 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
         .catch(() => {});
     }
     return () => { gen.next(); };
-  }, [key, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, ready, canSummary, canActions]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => running.current?.cancel(), []);
 
   const ask = async (kind: "summary" | "actions", refresh = false) => {
@@ -77,8 +80,8 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
   const stop = () => { running.current?.cancel(); running.current = null; setJob(null); };
 
   useActions("smart", () => ({
-    summarize: { ok: ready && !job, run: () => ask("summary") },
-    whatToDo: { ok: ready && !job, run: () => ask("actions") },
+    summarize: { ok: canSummary && !job, run: () => ask("summary") },
+    whatToDo: { ok: canActions && !job, run: () => ask("actions") },
   }));
 
   // a suggested reply opens the composer as a reply to the newest message, with the text in it; nothing is sent
@@ -94,8 +97,8 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
   return (
     <section className="smart-panel" aria-label={t("Smart features")}>
       <div className="row">
-        <button className="btn sm" disabled={!!job} onClick={() => ask("summary", !!summary)}><Icon name="list" size={14} /> {summary ? t("Summarize again") : t("Summarize")}</button>
-        <button className="btn sm" disabled={!!job} onClick={() => ask("actions", !!actions)}><Icon name="check" size={14} /> {t("What do I need to do?")}</button>
+        {canSummary && <button className="btn sm" disabled={!!job} onClick={() => ask("summary", !!summary)}><Icon name="list" size={14} /> {summary ? t("Summarize again") : t("Summarize")}</button>}
+        {canActions && <button className="btn sm" disabled={!!job} onClick={() => ask("actions", !!actions)}><Icon name="check" size={14} /> {t("What do I need to do?")}</button>}
         {job && (
           <span className="smart-busy" role="status">
             <span className="hint sm">{jobWords(job.job, job.kind === "summary" ? t("Summarizing") : t("Looking for things to do"))}</span>
@@ -104,8 +107,8 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
         )}
       </div>
       {err && <div className="note error" role="alert">{err}</div>}
-      {summary && <SummaryView r={summary} onReply={reply} onHide={() => setSummary(null)} />}
-      {actions && <ActionsView r={actions.r} messageId={actions.messageId} onHide={() => setActions(null)} />}
+      {summary && canSummary && <SummaryView r={summary} onReply={reply} onHide={() => setSummary(null)} />}
+      {actions && canActions && <ActionsView r={actions.r} messageId={actions.messageId} onHide={() => setActions(null)} />}
     </section>
   );
 }

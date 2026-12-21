@@ -16,7 +16,11 @@ All notable changes to Brevduva are documented here. The format follows
   "torsdag 7 januari kl 14–15"), a quiet line under the sender shows it with whether you're free, and offers Add to
   calendar, Edit… (the usual event form, filled in) and Not now. The model only points at the message's words; the day
   and time are worked out from them by the app, from the day the message was sent, and an end time nobody named is marked
-  as guessed. It can be turned off in Settings › Smart features.
+  as guessed.
+- **Each smart feature can be turned on or off on its own** in Settings › Smart features: summaries and suggested
+  replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, and the offer to
+  add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
+  button or line anywhere and never gives your mail to the model.
 
 ## [1.6.4] - 2026-12-21
 

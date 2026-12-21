@@ -3,9 +3,9 @@ import { useEffect, useState } from "react";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
 import { useRun } from "./settingsKit.tsx";
-import { usePref } from "./prefs.ts";
+import { setPref, usePref } from "./prefs.ts";
 import { serverText, t, tNode } from "./i18n.ts";
-import { fmtGB, loadSmart, modelReady, setSmartStatus, useSmart, type CatalogModel, type SmartStatus } from "./smart.ts";
+import { fmtGB, loadSmart, modelReady, setSmartStatus, SMART_FEATURES, useSmart, type CatalogModel, type SmartStatus } from "./smart.ts";
 
 /** The desktop app's own open dialog for a model file (the page can't learn a chosen file's path by itself). */
 const tauri: { invoke: (cmd: string, args?: object) => Promise<unknown> } | undefined = (window as any).__TAURI_INTERNALS__;
@@ -16,7 +16,6 @@ export function SmartSettings() {
   const dialog = useDialog();
   const { run, busy, note } = useRun();
   const [path, setPath] = useState("");
-  const [eventHints, setEventHints] = usePref("smartEventHints");
   const call = (p: string, init?: RequestInit, ok?: string) => run(async () => setSmartStatus(await api<SmartStatus>(p, init)), ok);
   const patch = (body: object, ok?: string) => call("/smart", { method: "PATCH", body: JSON.stringify(body) }, ok);
 
@@ -67,11 +66,6 @@ export function SmartSettings() {
           <span><b>{t("Use smart features")}</b>
             <span className="field-hint">{t("Summaries and lists of things to do are kept on this computer, encrypted, so a conversation opens with them at once. Turning this off deletes them.")}</span></span>
         </label>
-        <label className="check-row">
-          <input type="checkbox" checked={eventHints} disabled={!s.enabled} onChange={(e) => setEventHints(e.target.checked)} />
-          <span><b>{t("Offer to add meetings to the calendar")}</b>
-            <span className="field-hint">{t("When a message proposes a meeting or a time, a line under the sender offers to add it. The model reads the message when you open it; the day and time are worked out from its words, not by the model.")}</span></span>
-        </label>
         {s.supported === false && <div className="note warning">{t("This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).")}</div>}
         <div className="note">
           {tNode("{encrypted} is included: it is decrypted on this computer, as when you read it, and given to the model here. What the model writes about it is stored encrypted, like everything else this app keeps.", { encrypted: <b>{t("Encrypted mail")}</b> })}
@@ -79,6 +73,8 @@ export function SmartSettings() {
         <p className="hint">{t("The model can be wrong. Its answers are marked “Made on this computer”; check them against the messages before you act on them.")}</p>
         {note}
       </section>
+
+      <FeatureSwitches enabled={s.enabled} />
 
       <section className="card">
         <h3>{t("Model")}</h3>
@@ -145,5 +141,40 @@ export function SmartSettings() {
         <p className="hint sm">{t("Models are kept in {folder}. The model stays in memory for a few minutes after it is used, then is let go.", { folder: s.folder })}</p>
       </section>
     </>
+  );
+}
+
+/** Each smart feature on or off: what runs only when you ask, and what runs by itself when you open a message. A
+ *  feature turned off shows no button or line anywhere and never gives your mail to the model. */
+function FeatureSwitches({ enabled }: { enabled: boolean }) {
+  const group = (byItself: boolean) => SMART_FEATURES.filter((f) => !!f.byItself === byItself);
+  // (the list never changes, so one hook for each is called in the same order every time)
+  const states = SMART_FEATURES.map((f) => usePref(f.key)[0]); // eslint-disable-line react-hooks/rules-of-hooks
+  const allOn = states.every((v) => v !== false);
+  return (
+    <section className="card smart-features" aria-label={t("What they do")}>
+      <div className="row">
+        <h3 style={{ margin: 0 }}>{t("What they do")}</h3>
+        <span className="spacer" />
+        {!allOn && <button className="btn sm ghost" disabled={!enabled} onClick={() => SMART_FEATURES.forEach((f) => setPref(f.key, true))}>{t("Turn all on")}</button>}
+      </div>
+      <p className="hint">{t("Turn off what you don't use. A feature that is off shows nothing and never gives your mail to the model.")}</p>
+      <h4 className="smart-features-group">{t("Only when you ask")}</h4>
+      {group(false).map((f) => <FeatureSwitch key={f.key} f={f} enabled={enabled} />)}
+      <h4 className="smart-features-group">{t("By itself, when you open a message")}</h4>
+      {group(true).map((f) => <FeatureSwitch key={f.key} f={f} enabled={enabled} />)}
+      {!enabled && <p className="hint">{t("Turn on smart features above to use these.")}</p>}
+    </section>
+  );
+}
+
+function FeatureSwitch({ f, enabled }: { f: (typeof SMART_FEATURES)[number]; enabled: boolean }) {
+  const [on, set] = usePref(f.key);
+  return (
+    <label className="check-row smart-feature">
+      <input type="checkbox" checked={on !== false} disabled={!enabled} onChange={(e) => set(e.target.checked)} />
+      <Icon name={f.icon} size={16} />
+      <span><b>{t(f.name)}</b><span className="field-hint">{t(f.about)}</span></span>
+    </label>
   );
 }

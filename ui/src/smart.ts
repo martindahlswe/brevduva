@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
-import { lang, t } from "./i18n.ts";
+import { lang, N_, t } from "./i18n.ts";
+import { usePref, type Prefs } from "./prefs.ts";
 import { followJob } from "./smartJobs.ts";
 
 /**
@@ -66,6 +67,25 @@ export function useSmart(): SmartStatus | null {
 }
 /** On, with a model to use. */
 export const useSmartReady = () => modelReady(useSmart());
+
+/** One smart feature, which can be turned off on its own (Settings › Smart features). */
+export type SmartFeature = "smartSummary" | "smartActions" | "smartWriting" | "smartTranslate" | "smartSearch" | "smartCatchUp" | "smartEventHints";
+/** The features as Settings lists them: those that run only when asked, then the one that runs by itself. */
+export const SMART_FEATURES: { key: SmartFeature & keyof Prefs; icon: "list" | "check" | "edit" | "thread" | "search" | "inbox" | "calendar"; name: string; about: string; byItself?: boolean }[] = [
+  { key: "smartSummary", icon: "list", name: N_("Summaries and suggested replies"), about: N_("Summarize in a conversation; three short replies to start from.") },
+  { key: "smartActions", icon: "check", name: N_("What do I need to do?"), about: N_("A list of what a conversation asks of you, with due days.") },
+  { key: "smartWriting", icon: "edit", name: N_("Writing help"), about: N_("Draft a reply, rewrite or translate what you write, in the composer.") },
+  { key: "smartTranslate", icon: "thread", name: N_("Translate messages"), about: N_("Translate a message you read into another language.") },
+  { key: "smartSearch", icon: "search", name: N_("Search in plain words"), about: N_("A question like “the PDF Johan sent before Christmas” becomes a search.") },
+  { key: "smartCatchUp", icon: "inbox", name: N_("Catch up"), about: N_("The newest unread messages in the Inbox, a line each, from a strip at the top of the list.") },
+  { key: "smartEventHints", icon: "calendar", name: N_("Offer to add meetings to the calendar"), about: N_("A line under the sender when a message proposes a meeting or a time. The model reads the message when you open it; the day and time are worked out from its words, not by the model."), byItself: true },
+];
+/** Whether a smart feature can be used now: the smart features on, a model ready, and this feature not turned off. */
+export function useSmartFeature(k: SmartFeature): boolean {
+  const ready = useSmartReady();
+  const [on] = usePref(k);
+  return ready && on !== false;
+}
 
 // ------------------------------------------------------------------ jobs
 export interface Running<R> { done: Promise<Job<R>>; cancel: () => void }

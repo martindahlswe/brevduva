@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { CatchUp, CatchUpStrip, MIN_CATCH_UP } from "./CatchUp.tsx";
-import { useSmartReady } from "./smart.ts";
+import { useSmartFeature } from "./smart.ts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@brevduva/shared";
@@ -314,7 +314,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const anchor = useRef<number | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   // Catch up in the reading pane (smart features): the unread messages it was opened for, newest first
-  const smartReady = useSmartReady();
+  const smartReady = useSmartFeature("smartCatchUp");
   const [catchIds, setCatchIds] = useState<string[] | null>(null);
   const [syncing, setSyncing] = useState(false);
   // cut off from the mail server: say so, with when the copy was made, instead of "syncing…"

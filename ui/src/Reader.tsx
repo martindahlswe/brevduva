@@ -34,7 +34,7 @@ import { unsubscribeFrom } from "./unsubscribe.ts";
 import { canPopOut, openMessageWindow } from "./popout.ts";
 import { isVip, useVips, vipMenuItem } from "./vips.tsx";
 import { LONG_MESSAGE, SMART_THREAD, SmartPanel } from "./SmartPanel.tsx";
-import { useSmartReady } from "./smart.ts";
+import { useSmartFeature, useSmartReady } from "./smart.ts";
 import { TranslateView } from "./WritingHelp.tsx";
 import { t, tn, tNode, useLang } from "./i18n.ts";
 
@@ -161,6 +161,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const ctxMenu = useContextMenu();
   const [showSource, setShowSource] = useState(false);
   const smartReady = useSmartReady();
+  const canTranslate = useSmartFeature("smartTranslate");
   const [translating, setTranslating] = useState(false);
   const [makeFilter, setMakeFilter] = useState(false);
   const { labels: allLabels } = useLabels(folder.accountId);
@@ -420,7 +421,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             ...(integrations?.talk ? [{ label: t("Share to Talk…"), icon: "send" as const, onClick: () => setToNc("talk") }] : []),
             ...(integrations && (integrations.tasks || integrations.calendar || integrations.talk) ? [{ label: "", divider: true }] : []),
             ...(canPopOut && !soloMessage ? [{ label: t("Open in new window"), icon: "popOut" as const, onClick: () => { if (!openMessageWindow(m.id)) toast({ kind: "error", message: t("A new window could not be opened.") }); } }] : []),
-            ...(smartReady && m.text.trim() ? [{ label: t("Translate…"), icon: "thread" as const, onClick: () => setTranslating(true) }] : []),
+            ...(canTranslate && m.text.trim() ? [{ label: t("Translate…"), icon: "thread" as const, onClick: () => setTranslating(true) }] : []),
             { label: t("Print"), icon: "file", onClick: () => printMessage(m, showImages) },
             ...(!isDraft ? [{ label: t("Make a filter from this message…"), icon: "filter" as const, onClick: () => setMakeFilter(true) }] : []),
             { label: t("View source and headers"), icon: "info", onClick: () => setShowSource(true) },
@@ -458,7 +459,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {m.hasInvite && <InviteBanner messageId={m.id} />}
         {/* a meeting the message proposes (not an invitation, which has its own banner), in mail that came in */}
         {primary && smartReady && !m.hasInvite && !OWN_FOLDERS.has(folder.specialUse ?? "") && <EventHint key={m.id} messageId={m.id} />}
-        {translating && smartReady && <TranslateView messageId={m.id} onHide={() => setTranslating(false)} />}
+        {translating && canTranslate && <TranslateView messageId={m.id} onHide={() => setTranslating(false)} />}
         {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel key={m.id} messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
         {m.remoteBlocked && <div className="note warning">{t("Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.")}</div>}
         {m.receiptTo && !receiptDone && prefs.readReceipts === "ask" && (

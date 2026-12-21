@@ -3,8 +3,7 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton, useToast } from "./ui.tsx";
 import { t } from "./i18n.ts";
-import { usePref } from "./prefs.ts";
-import { runJob, useSmartReady } from "./smart.ts";
+import { runJob, useSmartFeature } from "./smart.ts";
 import { addDays, myZone, parseDay, ymd } from "./calendarDates.ts";
 import { fmtTimeRange, fmtWeekday, fmtShortDate } from "./format.ts";
 import type { CalEvent, CalInfo } from "./Calendar.tsx";
@@ -69,8 +68,8 @@ export function whenLine(e: ProposedEvent): string {
 }
 
 export function EventHint({ messageId }: { messageId: string }) {
-  const ready = useSmartReady();
-  const [on] = usePref("smartEventHints");
+  // the smart features on, a model ready, and this one not turned off (Settings › Smart features)
+  const ready = useSmartFeature("smartEventHints");
   const toast = useToast();
   const [event, setEvent] = useState<ProposedEvent | null>(null);
   const [calendars, setCalendars] = useState<CalInfo[]>([]);
@@ -82,7 +81,7 @@ export function EventHint({ messageId }: { messageId: string }) {
   useEffect(() => {
     setEvent(null); setClash(null); setEditing(false);
     setHidden(hiddenHints().includes(messageId));
-    if (!ready || !on || hiddenHints().includes(messageId)) return;
+    if (!ready || hiddenHints().includes(messageId)) return;
     let live = true;
     const job = runJob<EventResult>({ kind: "event", messageIds: [messageId] }, () => {});
     (async () => {
@@ -99,9 +98,9 @@ export function EventHint({ messageId }: { messageId: string }) {
       if (live && r) setClash(clashes(e, r.events));
     })().catch(() => {});
     return () => { live = false; job.cancel(); };
-  }, [messageId, ready, on]);
+  }, [messageId, ready]);
 
-  if (!event || hidden || !ready || !on) return null;
+  if (!event || hidden || !ready) return null;
   const hide = () => { hideHint(messageId); setHidden(true); };
   const add = async () => {
     setBusy(true);

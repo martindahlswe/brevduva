@@ -769,7 +769,7 @@ const sv: Catalogue = {
   "density, compact, preview lines, columns, sender pictures": "täthet, kompakt, förhandsrader, kolumner, avsändarbilder",
   "global shortcut, hotkey, compose": "globalt kortkommando, snabbtangent, skriv nytt",
   "keyboard shortcuts, keys, hotkeys": "kortkommandon, tangenter, snabbtangenter",
-  "AI, language model, summaries, suggested replies, writing help, translate, meetings, add to calendar": "AI, språkmodell, sammanfattningar, föreslagna svar, skrivhjälp, översätt, möten, lägg till i kalendern",
+  "AI, language model, summaries, suggested replies, writing help, translate, meetings, add to calendar, catch up, turn off, features": "AI, språkmodell, sammanfattningar, föreslagna svar, skrivhjälp, översätt, möten, lägg till i kalendern, ikapp, stäng av, funktioner",
   "Qwen, download, model file, GGUF, llama": "Qwen, ladda ner, modellfil, GGUF, llama",
   "Nextcloud, connect, disconnect, app password, address, sign in": "Nextcloud, anslut, koppla från, applösenord, adress, logga in",
   "Files, attachments, Talk, meetings, Hubbub, status": "Filer, bilagor, Talk, möten, Hubbub, status",
@@ -798,5 +798,6 @@ const sv: Catalogue = {
   "Loading calendar and contact servers…": "Hämtar kalender- och kontaktservrar…",
   "Loading subscribed calendars…": "Hämtar prenumererade kalendrar…",
   "Couldn't load this: {error}": "Det gick inte att hämta: {error}",
+  "turn off, turn on, features, summaries, writing help, translate, search in plain words, catch up, calendar": "stäng av, slå på, funktioner, sammanfattningar, skrivhjälp, översätt, sök med vanliga ord, ikapp, kalender",
 };
 export default sv;

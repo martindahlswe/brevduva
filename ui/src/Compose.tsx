@@ -21,7 +21,7 @@ import { FOLLOW_UP_LABELS, FOLLOW_UP_NOTES, followUpDue, type FollowUpChoice } f
 import { getPref } from "./prefs.ts";
 import type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
-import { useSmartReady } from "./smart.ts";
+import { useSmartFeature } from "./smart.ts";
 import { WritingPanel, writingMenu, type WriteAction } from "./WritingHelp.tsx";
 
 export type { ComposeInit, SecurityChoice } from "./composeInit.ts";
@@ -352,7 +352,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const uploading = atts.some((a) => !a.id && !a.error);
 
   // ---- writing help (WritingHelp.tsx): works on the selection, or on what was written above the signature and quote ----
-  const smartReady = useSmartReady();
+  const smartReady = useSmartFeature("smartWriting");
   type Target = { action: WriteAction; text: string; from: number; to: number; html: string };
   const [writing, setWriting] = useState<Target | null>(null);
   const startWriting = (action: WriteAction) => {
