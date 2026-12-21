@@ -50,6 +50,15 @@ All notable changes to Brevduva are documented here. The format follows
   meeting, filters in plain words, new contact details from signatures, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
   button or line anywhere and never gives your mail to the model.
 
+- **Apple Intelligence as a model for the smart features, on Macs that have it.** On a Mac with Apple silicon and
+  macOS 26 or later, Settings › Smart features offers "Apple Intelligence (on this Mac)": Apple's own model, built
+  into macOS, so there is nothing to download. Every smart feature works with it: summaries and What's new, suggested
+  replies, What do I need to do?, writing help and translating, search in plain words, Catch up, Before this meeting,
+  filters in plain words, contact details from signatures and meetings to add to the calendar. Only the model on your
+  Mac is used, never Apple's servers (Private Cloud Compute): your mail is not sent to Apple or anyone else. When it
+  can't be used, Settings says why and what to do, for example to turn Apple Intelligence on in System Settings, or
+  that its model is still being downloaded by macOS. A translation into a language it doesn't write (Finnish, for
+  one) says so. Other computers, and older macOS, work as before.
 - **Newest message at the top or at the bottom of a conversation.** Settings › Reading has "In an opened
   conversation": oldest first with the newest at the bottom (as before), or newest first at the top. A button above
   every opened conversation switches it too, and the choice is remembered.

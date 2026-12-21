@@ -108,6 +108,9 @@ pub const CATALOG: &[CatalogModel] = &[
     },
 ];
 
+/// Apple's on-device model, chosen as `model` like the list's ids (nothing to download: brevduva-llm's `apple`).
+pub const APPLE: &str = "apple";
+
 pub fn find(id: &str) -> Option<&'static CatalogModel> {
     CATALOG.iter().find(|m| m.id == id)
 }

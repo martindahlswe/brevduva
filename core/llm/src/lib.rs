@@ -5,6 +5,10 @@
 //! The model's output is untrusted text: callers parse it and show it as plain text only. The mail given to it is
 //! untrusted too: it goes in as [`Part::Material`], tokenized as plain text, so a mail that writes a chat template's
 //! control strings (`<|im_end|>`, `<|im_start|>system`) never becomes the template's own control tokens.
+//!
+//! On a Mac with Apple silicon, [`apple`] reaches Apple's on-device model as well (macOS 26 and later).
+
+pub mod apple;
 
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -39,6 +43,18 @@ pub enum LlmError {
     /// This computer's processor lacks the instructions the engine was built for ([`cpu_supported`]).
     #[error("this computer's processor can't run the language model (it needs AVX2, FMA, F16C, BMI2 and SSE4.2)")]
     Unsupported,
+    /// Apple's model can't answer now ([`apple::availability`] says why).
+    #[error("the on-device model from Apple is not available: {0}")]
+    Unavailable(String),
+    /// Apple's model declined to answer (its safety checks, or a refusal).
+    #[error("the model declined to answer: {0}")]
+    Declined(String),
+    /// Apple's model doesn't read or write the text's language.
+    #[error("the model does not support this language: {0}")]
+    Language(String),
+    /// Apple's model is answering too many questions at once (other apps' too): try again shortly.
+    #[error("the model is busy")]
+    Busy,
 }
 
 /// Whether this computer's processor can run the engine as it was built. x86-64 builds of llama.cpp use SSE4.2, AVX,
