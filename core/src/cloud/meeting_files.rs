@@ -41,7 +41,7 @@ pub fn choose_files(found: &[Value], words: &[String]) -> Vec<Value> {
             json!({ "name": title, "path": path, "url": url, "where": e["subline"].as_str().unwrap_or("") }),
         ));
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|x| std::cmp::Reverse(x.0));
     scored.into_iter().map(|x| x.1).take(MAX_FILES).collect()
 }
 
