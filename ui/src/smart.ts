@@ -24,6 +24,15 @@ export interface SmartStatus {
   download: DownloadState | null; folder: string; freeBytes: number | null; loaded: boolean;
   /** Whether this computer's processor can run the model (x86-64 needs AVX2, FMA, F16C, BMI2 and SSE4.2). Absent from older services: yes. */
   supported?: boolean;
+  /** Apple's on-device model (chosen as model "apple"): absent or null where there can be none (not a Mac with Apple silicon). */
+  apple?: AppleModel | null;
+}
+export interface AppleModel {
+  status: "available" | "needsNewerMacos" | "notEligible" | "turnedOff" | "notReady" | "unavailable" | "notHere";
+  /** Why it can't answer, with what to do (in English: serverText translates it). */
+  reason: string | null;
+  /** Whether it writes Swedish on this Mac (known only while it is available). */
+  swedish: boolean;
 }
 
 export interface Summary { summary: string; decisions: string[]; questions: string[]; deadlines: string[]; replies: string[] }
@@ -72,6 +81,7 @@ const others: BroadcastChannel | null = (() => {
 export function modelReady(s: SmartStatus | null): boolean {
   if (!s?.enabled || !s.model || s.supported === false) return false;
   if (s.model === "file") return !!s.file?.found;
+  if (s.model === "apple") return s.apple?.status === "available";
   return !!s.models.find((m) => m.id === s.model)?.downloaded;
 }
 
