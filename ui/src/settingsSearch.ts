@@ -30,7 +30,7 @@ export const SEARCH: SearchEntry[] = [
   { at: p("look"), card: N_("Message list"), words: N_("density, compact, preview lines, columns, sender pictures") },
   { at: p("keyboard"), card: N_("New message from anywhere"), words: N_("global shortcut, hotkey, compose") },
   { at: p("keyboard"), card: N_("Shortcuts in Brevduva"), words: N_("keyboard shortcuts, keys, hotkeys") },
-  { at: p("smart"), card: N_("Smart features"), words: N_("AI, language model, summaries, suggested replies, writing help, translate") },
+  { at: p("smart"), card: N_("Smart features"), words: N_("AI, language model, summaries, suggested replies, writing help, translate, meetings, add to calendar") },
   { at: p("smart"), card: N_("Model"), words: N_("Qwen, download, model file, GGUF, llama") },
   { at: p("nextcloud"), card: N_("Your Nextcloud"), words: N_("Nextcloud, connect, disconnect, app password, address, sign in") },
   { at: p("nextcloud"), card: N_("Used for"), words: N_("Files, attachments, Talk, meetings, Hubbub, status") },

@@ -6,6 +6,18 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Catch up.** With smart features on and a few unread messages in the Inbox, a line at the top of the list opens
+  Catch up in the reading pane: the newest unread messages (up to 12), a line each, under Needs a reply, Dates and FYI.
+  Newsletters, no-reply senders and mail that may be forged go under FYI from their headers, without the model, and can
+  be marked read at once. A line opens its message.
+- **Add a proposed meeting to the calendar.** When a message proposes a meeting or a time ("Thursday next week at 2",
+  "torsdag 7 januari kl 14–15"), a quiet line under the sender shows it with whether you're free, and offers Add to
+  calendar, Edit… (the usual event form, filled in) and Not now. The model only points at the message's words; the day
+  and time are worked out from them by the app, from the day the message was sent, and an end time nobody named is marked
+  as guessed. It can be turned off in Settings › Smart features.
+
 ## [1.6.4] - 2026-12-21
 
 ### Fixed

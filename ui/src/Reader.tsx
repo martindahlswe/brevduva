@@ -12,6 +12,7 @@ import { withHint } from "./shortcuts.ts";
 import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
+import { EventHint } from "./EventHint.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
 import { isKnownContact, ncBaseUrls, ncField, ncOfAccount, setKnownContact, useNc, type NcConn } from "./nc.ts";
@@ -133,6 +134,9 @@ interface Common {
 const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fmtDateTime(d); };
 
 /** One message: collapsed summary row, or expanded with toolbar, body and attachments. */
+/** Folders of mail you wrote or threw away: nothing in them proposes a meeting to you. */
+const OWN_FOLDERS = new Set(["\\Sent", "\\Drafts", "\\Trash", "\\Junk"]);
+
 function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, smartAbove, ...c }: Common & {
   item: MessageItem; folder: Folder; expanded: boolean; onToggle?: () => void; standalone?: boolean; inThread?: boolean; primary?: boolean;
   /** The conversation has the smart features above it (SmartPanel), so a long message needs none of its own. */
@@ -452,6 +456,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} notes={linkCheck.notes} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
+        {/* a meeting the message proposes (not an invitation, which has its own banner), in mail that came in */}
+        {primary && smartReady && !m.hasInvite && !OWN_FOLDERS.has(folder.specialUse ?? "") && <EventHint key={m.id} messageId={m.id} />}
         {translating && smartReady && <TranslateView messageId={m.id} onHide={() => setTranslating(false)} />}
         {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel key={m.id} messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
         {m.remoteBlocked && <div className="note warning">{t("Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.")}</div>}

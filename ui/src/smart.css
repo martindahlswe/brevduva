@@ -28,3 +28,29 @@
 .writing-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .writing-ask input { flex: 1; min-width: 200px; }
 .writing-text { white-space: pre-wrap; max-height: 240px; overflow: auto; padding: 8px 10px; border-radius: var(--r-sm); background: var(--c-bg); border: 1px solid var(--c-border); line-height: 1.45; }
+
+/* "Add this to your calendar?": one quiet line under the sender (EventHint.tsx), no colour of its own */
+.smart-hint { display: flex; align-items: center; gap: 8px; margin: 10px 24px 0; padding: 5px 6px 5px 10px; border: 1px solid var(--c-border); border-radius: var(--r); font-size: 13px; color: var(--c-text); }
+.smart-hint > svg { flex: none; color: var(--c-muted); }
+.smart-hint .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smart-hint .what .hint { font-size: 12.5px; }
+.smart-hint .btn.sm { flex: none; }
+@media (max-width: 560px) { .smart-hint { margin: 8px 12px 0; } .smart-hint .btn.ghost { display: none; } }
+
+/* Catch up (CatchUp.tsx): a one-line strip at the top of the Inbox, and plain sections in the reading pane */
+.catch-strip { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--c-border); font-size: 12.5px; }
+.catch-strip > svg { flex: none; color: var(--c-muted); }
+.catch-strip > :last-child { margin-left: auto; }
+.catch-up { display: grid; gap: 16px; align-content: start; max-width: 720px; padding: 14px 24px 24px; overflow: auto; height: 100%; box-sizing: border-box; }
+.catch-head { display: flex; align-items: center; gap: 6px; }
+.catch-head .spacer { flex: 1; }
+.catch-group { display: grid; gap: 6px; justify-items: start; }
+.catch-group h4 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .03em; color: var(--c-muted); }
+.catch-group ul { list-style: none; margin: 0; padding: 0; display: grid; width: 100%; }
+.catch-row { display: grid; grid-template-columns: minmax(90px, 160px) minmax(0, 1fr); gap: 12px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--c-text); font: inherit; text-align: left; cursor: pointer; }
+.catch-row:hover { background: var(--c-hover); }
+.catch-row .who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catch-row .line { overflow-wrap: anywhere; }
+.catch-group ul.quiet .catch-row { color: var(--c-muted); }
+.catch-group ul.quiet .catch-row .who { font-weight: 500; }
+@media (max-width: 560px) { .catch-up { padding: 12px; } .catch-row { grid-template-columns: 1fr; gap: 0; } }

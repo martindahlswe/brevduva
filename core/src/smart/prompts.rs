@@ -112,7 +112,7 @@ pub fn mark_reader(mails: &[MailText], me: &str) -> Vec<MailText> {
 }
 
 /// One message as the model reads it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MailText {
     pub from: String,
     pub to: String,
@@ -270,6 +270,30 @@ due ::= "\"\"" | "\"" [0-9] [0-9] [0-9] [0-9] "-" [0-9] [0-9] "-" [0-9] [0-9] "\
     )
 }
 
+/// Whether the newest message proposes something to put in a calendar, with its name and the message's own words for
+/// when and where ("" when it doesn't say).
+pub fn event_grammar() -> String {
+    format!(
+        r#"root ::= "{{" ws "\"meeting\":" ws ("true" | "false") "," ws "\"title\":" ws str "," ws "\"when\":" ws str "," ws "\"place\":" ws str ws "}}"
+{STRING}"#
+    )
+}
+
+/// Catch up's answer: exactly `n` lines, one for each message in order, and whether it asks the reader something.
+pub fn catch_up_grammar(n: usize) -> String {
+    let more = if n > 1 { format!(r#" ( "," ws item ){{{}}}"#, n - 1) } else { String::new() };
+    format!(
+        r#"root ::= "{{" ws "\"items\":" ws "[" ws item{more} ws "]" ws "}}"
+item ::= "{{" ws "\"line\":" ws text "," ws "\"asks\":" ws ("true" | "false") ws "}}"
+{STRING}"#
+    )
+}
+
+/// One message as Catch up lists it: its number, sender, subject and the start of its own words.
+pub fn catch_up_entry(n: usize, m: &MailText, chars: usize) -> String {
+    format!("[{n}] From: {}\nSubject: {}\n{}\n\n", m.from, m.subject, clip(m.text.trim(), chars))
+}
+
 /// A search query.
 pub fn query_grammar() -> String {
     format!(
@@ -373,6 +397,92 @@ pub fn actions_prompt(lang: Lang, me: &str, today: &str, conversation: &str) -> 
                 text("\n---\nThe reader is "),
                 material(me),
                 text(format!(". Today is {today}. What do the emails above ask the reader to do?")),
+            ],
+        ),
+    }
+}
+
+/// The system and user messages for "Add this to your calendar?": whether the newest message proposes a meeting, an
+/// appointment or an event, and the message's own words for it. The day and time are worked out from those words by
+/// the app (when.rs), never by the model.
+pub fn event_prompt(lang: Lang, me: &str, message: &str) -> (String, User) {
+    match lang {
+        Lang::Sv => (
+            format!(
+                "Du läser ett mejl åt läsaren och avgör om det föreslår eller bestämmer en träff, ett möte, en tid eller en händelse \
+                 som läsaren skulle lägga in i sin kalender. {}\n\
+                 Svara med JSON:\n\
+                 \"meeting\": true bara om mejlet föreslår eller bestämmer en sådan tid för läsaren; false för nyhetsbrev, kvitton, \
+                 leveranser, sista dagar att betala och allt annat.\n\
+                 \"title\": ett kort namn på träffen, 2–6 ord på svenska.\n\
+                 \"when\": orden i mejlet som säger dag och tid, kopierade exakt (till exempel \"torsdag nästa vecka kl 14\"). \"\" om det inte står.\n\
+                 \"place\": orden i mejlet som säger var, kopierade exakt. \"\" om det inte står.",
+                guard(lang)
+            ),
+            vec![
+                text("Mejlet:\n\n"),
+                material(message),
+                text("\n---\nLäsaren är "),
+                material(me),
+                text(". Föreslår mejlet ovan en tid att lägga in i kalendern?"),
+            ],
+        ),
+        Lang::En => (
+            format!(
+                "You read an email for the reader and decide whether it proposes or sets a meeting, an appointment, a time or an \
+                 event the reader would put in their calendar. {}\n\
+                 Answer with JSON:\n\
+                 \"meeting\": true only if the email proposes or sets such a time for the reader; false for newsletters, receipts, \
+                 deliveries, payment due dates and everything else.\n\
+                 \"title\": a short name for it, 2-6 words in English.\n\
+                 \"when\": the words of the email that say the day and time, copied exactly (for example \"Thursday next week at 2\"). \"\" if it doesn't say.\n\
+                 \"place\": the words of the email that say where, copied exactly. \"\" if it doesn't say.",
+                guard(lang)
+            ),
+            vec![
+                text("The email:\n\n"),
+                material(message),
+                text("\n---\nThe reader is "),
+                material(me),
+                text(". Does the email above propose a time to put in the calendar?"),
+            ],
+        ),
+    }
+}
+
+/// The system and user messages for Catch up: a line for each new message, and whether it asks the reader something.
+pub fn catch_up_prompt(lang: Lang, me: &str, listing: &str) -> (String, User) {
+    match lang {
+        Lang::Sv => (
+            format!(
+                "Du hjälper läsaren att snabbt se vad som har kommit in. {}\n\
+                 Svara med JSON: \"items\": en post per meddelande, i samma ordning, var och en med \"line\" (en kort mening på svenska, \
+                 högst 12 ord: vad meddelandet gäller eller vill att läsaren gör, med datum och tider som det nämner) och \"asks\" \
+                 (true om avsändaren frågar läsaren något eller ber läsaren svara eller göra något, annars false).",
+                guard(lang)
+            ),
+            vec![
+                text("Nya meddelanden, numrerade:\n\n"),
+                material(listing),
+                text("\n---\nLäsaren är "),
+                material(me),
+                text(". Skriv en rad för varje meddelande ovan."),
+            ],
+        ),
+        Lang::En => (
+            format!(
+                "You help the reader see quickly what has come in. {}\n\
+                 Answer with JSON: \"items\": one entry per message, in the same order, each with \"line\" (one short sentence in English, \
+                 at most 12 words: what the message is about or wants the reader to do, with any dates and times it names) and \"asks\" \
+                 (true if the sender asks the reader a question or asks the reader to answer or do something, else false).",
+                guard(lang)
+            ),
+            vec![
+                text("New messages, numbered:\n\n"),
+                material(listing),
+                text("\n---\nThe reader is "),
+                material(me),
+                text(". Write a line for each message above."),
             ],
         ),
     }

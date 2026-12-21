@@ -24,6 +24,16 @@ pub struct Action {
     pub due: Option<String>,
 }
 
+/// What the model read of a proposed meeting: whether there is one, its name, and the message's words for when and
+/// where (checked against the message, and the day worked out, by the caller).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EventWords {
+    pub meeting: bool,
+    pub title: String,
+    pub when: String,
+    pub place: String,
+}
+
 /// The answer without a model's thinking (`<think>…</think>`) and code fences.
 fn unwrap(text: &str) -> String {
     let mut t = text.to_string();
@@ -289,6 +299,53 @@ pub fn query(text: &str) -> Option<String> {
     (!q.is_empty()).then_some(q)
 }
 
+/// One of Catch up's lines: what a message is about, and whether it asks the reader something.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CatchLine {
+    pub line: String,
+    pub asks: bool,
+}
+
+/// Catch up's lines from the model's answer, in order; a cut-off answer gives its lines so far (without "asks").
+pub fn catch_up(text: &str) -> Option<Vec<CatchLine>> {
+    let t = unwrap(text);
+    if let Some(o) = object(&t) {
+        let Some(Value::Array(items)) = o.get("items") else { return Some(Vec::new()) };
+        return Some(
+            items
+                .iter()
+                .map(|i| CatchLine {
+                    line: tidy(i.get("line").and_then(Value::as_str).unwrap_or(""), 200),
+                    asks: i.get("asks").and_then(Value::as_bool).unwrap_or(false),
+                })
+                .collect(),
+        );
+    }
+    let lines = scan_key(&t, "items")?;
+    Some(
+        lines
+            .into_iter()
+            .filter(|l| l != "true" && l != "false")
+            .map(|l| CatchLine { line: tidy(&l, 200), asks: false })
+            .collect(),
+    )
+}
+
+/// A proposed meeting from the model's answer; `None` when it can't be read.
+pub fn event(text: &str) -> Option<EventWords> {
+    let t = unwrap(text);
+    let o = object(&t)?;
+    let get = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("");
+    // the words for when and where stay as written ("2. januari" keeps its "2."): only spaces are tidied
+    let words = |k: &str| super::prompts::clip(&get(k).split_whitespace().collect::<Vec<_>>().join(" "), 120);
+    Some(EventWords {
+        meeting: o.get("meeting").and_then(Value::as_bool).unwrap_or(false),
+        title: tidy(get("title"), 80),
+        when: words("when"),
+        place: words("place"),
+    })
+}
+
 /// The longest text writing help gives back (characters).
 pub const MAX_WRITTEN: usize = 8_000;
 
@@ -438,6 +495,45 @@ mod tests {
             vec!["Sign the contract", "Pay the invoice"]
         );
         assert!(actions("Nothing to do here.").is_none());
+    }
+
+    #[test]
+    fn reads_catch_up_lines() {
+        let l = catch_up(r#"{"items": [{"line": "Q1 plan review, Thu 7 Jan 14:00", "asks": true}, {"line": "- Quote valid until 15 Jan", "asks": false}]}"#).unwrap();
+        assert_eq!(
+            l,
+            vec![
+                CatchLine { line: "Q1 plan review, Thu 7 Jan 14:00".into(), asks: true },
+                CatchLine { line: "Quote valid until 15 Jan".into(), asks: false },
+            ]
+        );
+        // cut off: the lines so far (a line cut short only if it already says something)
+        let l = catch_up(r#"{"items": [{"line": "Q1 plan review", "asks": true}, {"line": "Quote val"#).unwrap();
+        assert_eq!(l, vec![CatchLine { line: "Q1 plan review".into(), asks: false }]);
+        assert!(catch_up("no idea").is_none());
+    }
+
+    #[test]
+    fn reads_a_proposed_meeting() {
+        let e = event(
+            "```json\n{\"meeting\": true, \"title\": \"Q1 planning review\", \"when\": \"Thursday next week at 2\", \"place\": \"Saturnus\"}\n```",
+        )
+        .unwrap();
+        assert!(e.meeting);
+        assert_eq!(
+            (e.title.as_str(), e.when.as_str(), e.place.as_str()),
+            ("Q1 planning review", "Thursday next week at 2", "Saturnus")
+        );
+        // none, said plainly; a long title is cut
+        let e = event(&format!(
+            "{{\"meeting\": false, \"title\": \"{}\", \"when\": \"\", \"place\": \"\"}}",
+            "x".repeat(300)
+        ))
+        .unwrap();
+        assert!(!e.meeting);
+        assert!(e.title.chars().count() <= 80);
+        // no JSON at all: nothing
+        assert!(event("Yes, a meeting on Thursday.").is_none());
     }
 
     #[test]

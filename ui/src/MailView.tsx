@@ -1,4 +1,6 @@
 import { createPortal } from "react-dom";
+import { CatchUp, CatchUpStrip, MIN_CATCH_UP } from "./CatchUp.tsx";
+import { useSmartReady } from "./smart.ts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@brevduva/shared";
@@ -311,6 +313,9 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [reloadTick, setReloadTick] = useState(0);
   const anchor = useRef<number | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  // Catch up in the reading pane (smart features): the unread messages it was opened for, newest first
+  const smartReady = useSmartReady();
+  const [catchIds, setCatchIds] = useState<string[] | null>(null);
   const [syncing, setSyncing] = useState(false);
   // cut off from the mail server: say so, with when the copy was made, instead of "syncing…"
   const reach = useReach(folder.accountId, accounts.map((a) => a.id));
@@ -373,7 +378,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     const cached = search ? undefined : kept ?? peek<ListPage>(firstPath);
     if (keep) setNext(null); // (no "load more" of the old query meanwhile)
     else { setItems(cached?.items ?? []); setNext(cached?.next ?? null); setMeta(null); setReady(!!cached); }
-    setSelection(null); setChecked(new Set()); setWholeFolder(false); anchor.current = null;
+    setSelection(null); setChecked(new Set()); setWholeFolder(false); anchor.current = null; setCatchIds(null);
     if (noList) {
       setItems([]); setNext(null); setReady(!waitSplit); setSyncing(false);
       if (!waitSplit && !isUnified) api(`/folders/${folder.id}/sync?ifStale=1`, { method: "POST" }).catch(() => {});
@@ -844,6 +849,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     return { type: MESSAGE, data: m.id, accountId: acctOf(m) };
   };
 
+  // Catch up: offered in the Inbox with a few unread messages loaded (newest first, as the list is sorted)
+  const unreadIds = useMemo(() => items.filter((i) => !i.seen).map((i) => i.id), [items]);
+  const catchUpOffered = isInbox && smartReady && !search && category !== "screener" && unreadIds.length >= MIN_CATCH_UP;
+  const openCaught = (id: string) => { const m = items.find((i) => i.id === id); if (m) setSelection(selectionOf(m)); };
+
   // ---- keyboard ----
   const openRow = (index: number) => {
     const m = items[index]; if (!m) return;
@@ -1087,6 +1097,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
               </div>
               </div>
             )}
+            {catchUpOffered && <CatchUpStrip unread={unreadIds.length} open={!!catchIds && !selection} onOpen={() => { setCatchIds(unreadIds); setSelection(null); }} />}
             {isInbox && splitKnown && !split && !hintDone && (
               <div className="note split-hint" role="note">
                 <span>{tNode("{title} Mail from people you know on its own tab, newsletters and notifications on theirs, and a Screener for people writing to you for the first time.", { title: <b>{t("Try the split inbox.")}</b> })}</span>
@@ -1167,6 +1178,9 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           ? <Reader key={selection.threadId ?? selection.messageId} selection={selection} folder={folders.find((f) => f.id === selection.item.folderId) ?? folder} folders={folders} accounts={accounts}
               onChanged={patchLocal} onUnseen={unseenLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty}
               muted={!!selection.item.muted} onMute={readerMute} mayMute={mayMute} />
+          : catchIds && smartReady
+            ? <CatchUp ids={catchIds} onOpen={openCaught} onClose={() => setCatchIds(null)}
+                onMarkRead={(ids) => { const rows = items.filter((i) => ids.includes(i.id) && !i.seen); if (rows.length) runBulk("read", undefined, rows); }} />
           : <div className="reader-empty"><EmptyState icon="mailOpen" title={t("Select a message to read")} text={hint("help") ? tNode("Tip: press {key} for keyboard shortcuts", { key: <kbd>{hint("help")}</kbd> }) : undefined} /></div>}
       </section>
     </div>

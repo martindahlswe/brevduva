@@ -897,7 +897,7 @@ function OnlineMeetingSection({ m }: { m: OnlineMeeting }) {
 }
 
 // ---- the editor ----
-interface Draft { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string;
+export interface Draft { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string;
   /** one of the simple choices; "rule" for a repeat made in the custom repeat dialog (or one it can show), in `rrule`; "custom" for
    * one set in another app that the dialog can't show, kept as it is */
   repeat: Repeat | "custom" | "rule"; rrule: string; location: string; description: string; calendarId: string;
@@ -921,7 +921,7 @@ function draftOf(e: CalEvent, meeting: string | null): Draft {
     repeat: rule ? "rule" : (e.repeat as Draft["repeat"]) || "none", rrule: rule ? e.rrule! : "",
     location: placeOnly(e.location, meeting), description: notesOnly(e.description, meeting), calendarId: e.calendarId, timeZone, reminder };
 }
-function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: CalEvent; init?: Partial<Draft>; calendars: CalInfo[]; onClose: () => void; onSaved: () => void }) {
+export function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: CalEvent; init?: Partial<Draft>; calendars: CalInfo[]; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const copy = useCopy();
   const askConversation = useAskAboutConversation();

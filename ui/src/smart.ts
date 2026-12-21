@@ -25,7 +25,7 @@ export interface SmartStatus {
 
 export interface Summary { summary: string; decisions: string[]; questions: string[]; deadlines: string[]; replies: string[] }
 export interface Action { task: string; due: string | null }
-export type JobKind = "summary" | "actions" | "query" | "write";
+export type JobKind = "summary" | "actions" | "query" | "write" | "event" | "catchup";
 export interface SummaryResult { summary: Summary; language: string; cut: boolean; seconds: number }
 export interface ActionsResult { actions: Action[]; language: string; cut: boolean; seconds: number }
 export interface QueryResult { query: string; made: string; dropped: string[]; fallback: boolean }

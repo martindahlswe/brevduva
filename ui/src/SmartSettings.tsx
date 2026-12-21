@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
 import { useRun } from "./settingsKit.tsx";
+import { usePref } from "./prefs.ts";
 import { serverText, t, tNode } from "./i18n.ts";
 import { fmtGB, loadSmart, modelReady, setSmartStatus, useSmart, type CatalogModel, type SmartStatus } from "./smart.ts";
 
@@ -15,6 +16,7 @@ export function SmartSettings() {
   const dialog = useDialog();
   const { run, busy, note } = useRun();
   const [path, setPath] = useState("");
+  const [eventHints, setEventHints] = usePref("smartEventHints");
   const call = (p: string, init?: RequestInit, ok?: string) => run(async () => setSmartStatus(await api<SmartStatus>(p, init)), ok);
   const patch = (body: object, ok?: string) => call("/smart", { method: "PATCH", body: JSON.stringify(body) }, ok);
 
@@ -64,6 +66,11 @@ export function SmartSettings() {
           <input type="checkbox" checked={s.enabled} disabled={busy || s.supported === false} onChange={(e) => patch({ enabled: e.target.checked }, e.target.checked ? t("Smart features are on") : t("Smart features are off"))} />
           <span><b>{t("Use smart features")}</b>
             <span className="field-hint">{t("Summaries and lists of things to do are kept on this computer, encrypted, so a conversation opens with them at once. Turning this off deletes them.")}</span></span>
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={eventHints} disabled={!s.enabled} onChange={(e) => setEventHints(e.target.checked)} />
+          <span><b>{t("Offer to add meetings to the calendar")}</b>
+            <span className="field-hint">{t("When a message proposes a meeting or a time, a line under the sender offers to add it. The model reads the message when you open it; the day and time are worked out from its words, not by the model.")}</span></span>
         </label>
         {s.supported === false && <div className="note warning">{t("This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).")}</div>}
         <div className="note">

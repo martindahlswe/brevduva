@@ -769,7 +769,7 @@ const sv: Catalogue = {
   "density, compact, preview lines, columns, sender pictures": "täthet, kompakt, förhandsrader, kolumner, avsändarbilder",
   "global shortcut, hotkey, compose": "globalt kortkommando, snabbtangent, skriv nytt",
   "keyboard shortcuts, keys, hotkeys": "kortkommandon, tangenter, snabbtangenter",
-  "AI, language model, summaries, suggested replies, writing help, translate": "AI, språkmodell, sammanfattningar, föreslagna svar, skrivhjälp, översätt",
+  "AI, language model, summaries, suggested replies, writing help, translate, meetings, add to calendar": "AI, språkmodell, sammanfattningar, föreslagna svar, skrivhjälp, översätt, möten, lägg till i kalendern",
   "Qwen, download, model file, GGUF, llama": "Qwen, ladda ner, modellfil, GGUF, llama",
   "Nextcloud, connect, disconnect, app password, address, sign in": "Nextcloud, anslut, koppla från, applösenord, adress, logga in",
   "Files, attachments, Talk, meetings, Hubbub, status": "Filer, bilagor, Talk, möten, Hubbub, status",
