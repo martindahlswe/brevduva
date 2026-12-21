@@ -139,9 +139,7 @@ fn date_ms(s: &str) -> Option<i64> {
     if !DAY.is_match(s) {
         return None;
     }
-    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-        .ok()
-        .map(|d| d.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp_millis())
+    brevduva_time::ymd(s).map(|d| brevduva_time::utc_wall_ms(d.at(0, 0, 0, 0)))
 }
 
 /// A query turned into SQL conditions (on `m`, messages, and `f`, their folder).
@@ -300,14 +298,14 @@ pub fn clean_query(q: &str) -> (String, Vec<String>) {
 struct Crit {
     base: Vec<(String, Term)>,
     not: Option<Term>,
-    before: Option<chrono::NaiveDate>,
+    before: Option<brevduva_time::Date>,
     free: Vec<String>,
     in_folders: Vec<String>,
 }
 
 fn imap_criteria(q: &str) -> Crit {
     let mut out = Crit::default();
-    let day = |raw: &str| date_ms(raw).and_then(chrono::DateTime::from_timestamp_millis).map(|d| d.date_naive());
+    let day = |raw: &str| date_ms(raw).and_then(brevduva_time::utc_date);
     for m in TERM_RE.captures_iter(q) {
         let neg = &m[1] == "-";
         let op = m.get(2).map(|o| o.as_str().to_lowercase());
@@ -653,7 +651,7 @@ impl Core {
                     continue;
                 }
                 // unmirrored mail is older than the window; a before: in the query can only narrow that
-                let wb = chrono::DateTime::from_timestamp_millis(*window_start).map_or_else(|| chrono::Utc::now().date_naive(), |d| d.date_naive());
+                let wb = brevduva_time::utc_date(*window_start).unwrap_or_else(|| brevduva_time::utc_now().date());
                 let before = crit.before.filter(|d| *d < wb).unwrap_or(wb);
                 let mut terms: Vec<Term> = crit.base.iter().map(|(_, t)| t.clone()).collect();
                 if let Some(n) = &crit.not {
@@ -864,7 +862,7 @@ impl Core {
         let mut page_params = params.clone();
         if !server_paging && let (Some(d), Some(i)) = (&q.before_date, &q.before_id) {
             let bad = || Error::Refused(Refusal::BadInput, "Invalid cursor".into());
-            let d = chrono::DateTime::parse_from_rfc3339(d).map_err(|_| bad())?.timestamp_millis();
+            let d = brevduva_time::rfc3339_ms(d).ok_or_else(bad)?;
             page_params.push(Value::Integer(d));
             page_params.push(Value::Integer(i.parse().map_err(|_| bad())?));
             page_wh.push(format!("(m.date, m.id) < (?{}, ?{})", page_params.len() - 1, page_params.len()));
@@ -939,6 +937,13 @@ struct PullResult {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn days_in_queries_are_utc_midnights() {
+        assert_eq!(super::date_ms("2026-03-01"), Some(1_772_323_200_000));
+        assert_eq!(super::date_ms("2026-02-29"), None);
+        assert_eq!(super::date_ms("2026-3-1"), None);
+    }
     #[test]
     fn a_query_from_elsewhere_keeps_only_what_the_parser_knows() {
         use super::clean_query;
@@ -1034,7 +1039,7 @@ mod tests {
         assert_eq!(c.not, Some(Term::From("eva".into())));
         assert_eq!(c.free, vec!["hej"]);
         assert_eq!(c.in_folders, vec!["inbox"]);
-        assert_eq!(c.before, chrono::NaiveDate::from_ymd_opt(2026, 3, 1));
+        assert_eq!(c.before, brevduva_time::Date::new(2026, 3, 1).ok());
     }
 }
 
@@ -1053,7 +1058,7 @@ mod older {
     async fn big_inbox() -> Kit {
         let k = kit().await;
         k.core.set_sync_window("a", Some(1)).await.unwrap();
-        let old = chrono::Utc::now() - chrono::Duration::days(365);
+        let old = brevduva_time::Timestamp::now() - brevduva_time::SignedDuration::from_hours(365 * 24);
         for n in 0..BIG {
             k.imap.deliver_dated("INBOX", &mail("ann@example.test", &format!("Note {n}")), &["\\Seen"], old);
         }

@@ -103,7 +103,7 @@ pub(crate) fn next_try(attempts: i64, since: i64, now: i64) -> Option<i64> {
 }
 
 pub(crate) fn iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    brevduva_time::iso_millis(ms)
 }
 
 /// A claimed row: id, account, from, to (JSON), sealed raw, copies, draft uid, whether the main transaction went.
@@ -539,7 +539,7 @@ mod tests {
             (w.status.as_str(), w.retry.as_deref(), w.attempts, w.error.as_deref(), w.scheduled),
             ("pending", Some("later"), 1, Some("The outgoing mail server is busy."), false)
         );
-        let at = chrono::DateTime::parse_from_rfc3339(&w.send_at).unwrap().timestamp_millis();
+        let at = brevduva_time::rfc3339_ms(&w.send_at).unwrap();
         assert!((now + MIN - 1000..=now + MIN + 5000).contains(&at), "{at}");
         // no network: waits for the connection, not counted
         sending(&core).await;
@@ -768,7 +768,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let today = chrono::Utc::now().format("%d %b %Y").to_string();
+        let today = brevduva_time::format_utc(brevduva_time::now_ms(), "%d %b %Y");
         let dates = dates.lock().unwrap().clone();
         assert_eq!(dates.len(), 2, "{dates:?}");
         for d in dates {

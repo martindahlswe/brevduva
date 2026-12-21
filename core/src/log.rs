@@ -33,7 +33,7 @@ pub fn line(msg: &str) {
         let _ = std::fs::rename(path, old);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{} {msg}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"));
+        let _ = writeln!(f, "{} {msg}", brevduva_time::iso_millis(brevduva_time::now_ms()));
     }
 }
 

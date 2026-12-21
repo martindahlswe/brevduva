@@ -840,9 +840,7 @@ impl Core {
             _ => {}
         }
         let until = i.string("until");
-        let until_ms = until.as_deref().map(|s| {
-            chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis())
-        });
+        let until_ms = until.as_deref().map(brevduva_time::rfc3339_utc_ms);
         if let Some(None) = until_ms {
             i.issue(&["until"], "Invalid datetime");
         }
@@ -1631,9 +1629,7 @@ mod tests {
         });
         let (port, seen) = server("IMAP4rev1 UIDPLUS MOVE", 100, answer).await;
         let (_dir, core) = core_with_renumbered_folders(port).await;
-        let until = chrono::DateTime::from_timestamp_millis(store::now_ms() + 3_600_000)
-            .unwrap()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let until = brevduva_time::iso_millis(store::now_ms() + 3_600_000);
         let done = core.bulk(json!({ "action": "snooze", "messageIds": ["10", "11"], "until": until })).await.unwrap();
         assert_eq!((done.affected, done.queued), (2, None));
         assert_eq!(acted(&seen).iter().filter(|c| c.starts_with("UID MOVE")).count(), 1);

@@ -295,7 +295,7 @@ pub struct Keep {
 
 /// Now as iCalendar UTC (20261210T120000Z).
 pub(crate) fn stamp_now() -> String {
-    chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+    brevduva_time::format_utc(brevduva_time::now_ms(), "%Y%m%dT%H%M%SZ")
 }
 
 /// An invitation as a calendar object: no METHOD (not allowed in a stored object), STATUS tentative (or cancelled), and

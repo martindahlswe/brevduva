@@ -479,7 +479,7 @@ impl Session {
                             invite = has_invite(&b);
                             encrypted = is_encrypted(&b);
                         }
-                        MessageDataItem::InternalDate(d) => date = Some(d.as_ref().timestamp_millis()),
+                        MessageDataItem::InternalDate(d) => date = Some(crate::imap_dates::internal_date_ms(&d)),
                         MessageDataItem::BodyExt { data, .. } => {
                             block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default())
                         }

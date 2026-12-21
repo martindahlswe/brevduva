@@ -34,6 +34,7 @@ and no database server. Why it is built this way, and how it got here from Elect
 | `adapters/http/` | `brevduva-http` | the `/api/…` routes and their JSON, on axum. Also built as `brevduva-service`, a standalone binary the conformance checks run |
 | `core/` | `brevduva-core` | what the app does, as plain Rust: accounts, sync, search, conversations, compose and outbox, labels, filters, screener, smart features, sharing, tasks |
 | `core/store/` | `brevduva-store` | the SQLite database, its numbered migrations (`migrations.rs`) and the encryption of stored secrets |
+| `core/time/` | `brevduva-time` | dates and times (jiff), and the parsers that read RFC 3339 and other dates exactly as the app always has |
 | `core/mail/` | `brevduva-mail` | IMAP sync, SMTP, MIME, HTML cleaning, server discovery |
 | `core/dav/` | `brevduva-dav` | CalDAV and CardDAV, iCalendar and vCard, invitations (part of it derived from ical.js, MPL-2.0) |
 | `core/secure/` | `brevduva-secure` | OpenPGP and S/MIME |

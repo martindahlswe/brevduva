@@ -38,7 +38,7 @@ const AES256_CBC: &str = "2.16.840.1.101.3.4.1.42";
 const CLOCK_SKEW_MS: i64 = 5 * 60_000;
 
 fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    brevduva_time::now_ms()
 }
 
 // ------------------------------------------------------------------ reading keys and certificates
@@ -360,8 +360,7 @@ fn private_of(k: &StoredKey) -> Result<rsa::PrivateKey, String> {
 }
 
 fn utc_time(ms: i64) -> Vec<u8> {
-    let t = chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
-    der::element(UNIVERSAL, false, der::UTC_TIME, t.format("%y%m%d%H%M%SZ").to_string().as_bytes())
+    der::element(UNIVERSAL, false, der::UTC_TIME, brevduva_time::format_utc(ms, "%y%m%d%H%M%SZ").as_bytes())
 }
 
 fn attribute(oid: &str, value: Vec<u8>) -> Vec<u8> {
@@ -1093,6 +1092,14 @@ fn hash_len(h: Hash) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signing_times_are_utc_times() {
+        let t = |s: &str| der::element(UNIVERSAL, false, der::UTC_TIME, s.as_bytes());
+        assert_eq!(utc_time(1_765_533_600_250), t("251212100000Z"));
+        assert_eq!(utc_time(4_102_444_800_000), t("000101000000Z"));
+        assert_eq!(utc_time(i64::MAX), t("700101000000Z"));
+    }
 
     #[test]
     fn the_computers_certificates_come_only_from_the_app() {

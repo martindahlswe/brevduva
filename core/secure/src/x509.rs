@@ -407,22 +407,21 @@ fn time_of(n: Node<'_>) -> der::Result<i64> {
     let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
     let (year, rest) = match n.tag {
         der::UTC_TIME => {
-            let y: i32 = digits.get(0..2).ok_or(bad.clone())?.parse().map_err(|_| bad.clone())?;
+            let y: i16 = digits.get(0..2).ok_or(bad.clone())?.parse().map_err(|_| bad.clone())?;
             (if y < 50 { 2000 + y } else { 1900 + y }, &digits[2..])
         }
         _ => (digits.get(0..4).ok_or(bad.clone())?.parse().map_err(|_| bad.clone())?, &digits[4..]),
     };
-    let num = |r: std::ops::Range<usize>| -> u32 { rest.get(r).and_then(|x| x.parse().ok()).unwrap_or(0) };
-    let date = chrono::NaiveDate::from_ymd_opt(year, num(0..2), num(2..4)).ok_or(bad.clone())?;
-    let t = date.and_hms_opt(num(4..6), num(6..8), num(8..10)).ok_or(bad)?;
-    Ok(t.and_utc().timestamp_millis())
+    let num = |r: std::ops::Range<usize>| -> i8 { rest.get(r).and_then(|x| x.parse().ok()).unwrap_or(0) };
+    // from the calendar, so that 99991231235959Z (no end, RFC 5280 4.1.2.5) is read too; a leap second is not a time
+    let t = brevduva_time::DateTime::new(year, num(0..2), num(2..4), num(4..6), num(6..8), num(8..10), 0)
+        .map_err(|_| bad)?;
+    Ok(brevduva_time::utc_wall_ms(t))
 }
 
 /// "Sep  1 00:00:00 2009 GMT", as OpenSSL prints a time.
 pub fn time_text(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|t| t.format("%b %e %H:%M:%S %Y GMT").to_string())
-        .unwrap_or_default()
+    brevduva_time::utc_datetime(ms).map(|_| brevduva_time::format_utc(ms, "%b %e %H:%M:%S %Y GMT")).unwrap_or_default()
 }
 
 /// The extensions this program reads, or may pass over even when critical: basic constraints, key usage, extended
@@ -862,8 +861,8 @@ mod tests {
         cert(include_str!("../testdata/import-ca.pem"))
     }
 
-    fn ms(y: i32, m: u32, d: u32) -> i64 {
-        chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis()
+    fn ms(y: i16, m: i8, d: i8) -> i64 {
+        brevduva_time::utc_wall_ms(brevduva_time::Date::new(y, m, d).unwrap().at(0, 0, 0, 0))
     }
 
     /// The certificates the tests take apart, as DER: RSA and EC, people and CAs, with and without extensions.
@@ -917,7 +916,7 @@ mod tests {
         let c = cert(include_str!("../testdata/import-erin-future.pem"));
         assert_eq!(c.not_before, ms(2125, 1, 1));
         assert_eq!(c.not_after, ms(2126, 1, 1));
-        assert!(c.not_before > chrono::Utc::now().timestamp_millis());
+        assert!(c.not_before > brevduva_time::now_ms());
     }
 
     /// Two-digit years: 50 to 99 are the 1900s, 00 to 49 the 2000s (RFC 5280 §4.1.2.5.1); nonsense is an error.
@@ -934,6 +933,12 @@ mod tests {
         assert!(utc("261319000000Z").is_err(), "month 13");
         assert!(utc("260230000000Z").is_err(), "30 February");
         assert!(utc("261219250000Z").is_err(), "hour 25");
+        assert!(utc("261219123460Z").is_err(), "a leap second");
+        assert_eq!(general("99991231235959Z"), Ok(253_402_300_799_000), "no end (RFC 5280 4.1.2.5)");
+        assert_eq!(general("00000101000000Z"), Ok(-62_167_219_200_000));
+        assert_eq!(time_text(253_402_300_799_000), "Dec 31 23:59:59 9999 GMT");
+        assert_eq!(time_text(1_251_763_200_000), "Sep  1 00:00:00 2009 GMT");
+        assert_eq!(time_text(253_402_300_800_000), "");
         assert!(utc("2").is_err());
         assert!(general("202").is_err());
         assert!(utc("").is_err());

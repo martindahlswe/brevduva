@@ -24,7 +24,7 @@ base64 = "0.22"
 rusqlite = { workspace = true }
 sha2 = "0.11"
 open = "5"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+brevduva-time = { workspace = true }
 rfd = "0.18"
 rusty-leveldb = "4.0.2"
 # reading the data key Electron kept with safeStorage (safestorage.rs): the versions core/secure uses

@@ -498,8 +498,7 @@ const MAX_REFERENCES: usize = 21;
 
 /// A Date header line for `ms` (milliseconds since 1970), in UTC.
 pub fn date_line(ms: i64) -> String {
-    let date = chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
-    format!("Date: {}", date.format("%a, %d %b %Y %H:%M:%S +0000"))
+    format!("Date: {}", brevduva_time::format_utc(ms, "%a, %d %b %Y %H:%M:%S +0000"))
 }
 
 /// A finished message with its top-level Date set to `ms` (the time it is actually sent): the Date line replaced, or
@@ -765,7 +764,6 @@ pub struct Mdn<'a> {
 pub fn build_mdn(o: &Mdn) -> Vec<u8> {
     let domain = id_part(&o.from_email.rsplit_once('@').map(|(_, d)| d.to_lowercase()).unwrap_or_default());
     let boundary = format!("----=_mdn_{}", random_hex(12));
-    let utc = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
     let subject = if o.subject.trim().is_empty() { "(no subject)".to_string() } else { o.subject.trim().to_string() };
     let field = |s: &str| {
         s.replace(['\r', '\n'], " ").chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect::<String>()
@@ -774,7 +772,7 @@ pub fn build_mdn(o: &Mdn) -> Vec<u8> {
         format!(
             "This is a read receipt for the message you sent to {} on {} with the subject \"{subject}\".",
             o.from_email,
-            utc(o.original_date_ms).format("%a, %d %b %Y %H:%M:%S GMT")
+            brevduva_time::format_utc(o.original_date_ms, "%a, %d %b %Y %H:%M:%S GMT")
         ),
         String::new(),
         "It means the message was shown on the recipient's screen. It does not mean it was read or understood.".into(),
@@ -799,7 +797,7 @@ pub fn build_mdn(o: &Mdn) -> Vec<u8> {
         format!("From: {from}"),
         format!("To: {}", one_line(o.to)),
         format!("Subject: {}", encode_header_text(&format!("Read: {}", subject.replace(['\r', '\n'], " ")))),
-        format!("Date: {}", utc(o.date_ms).format("%a, %d %b %Y %H:%M:%S +0000")),
+        format!("Date: {}", brevduva_time::format_utc(o.date_ms, "%a, %d %b %Y %H:%M:%S +0000")),
         format!("Message-ID: <{}@{domain}>", random_hex(16)),
     ];
     if let Some(id) = o.original_message_id {
@@ -830,6 +828,13 @@ pub fn build_mdn(o: &Mdn) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_lines_are_in_utc() {
+        assert_eq!(date_line(1_764_928_800_000), "Date: Fri, 05 Dec 2025 10:00:00 +0000");
+        assert_eq!(date_line(0), "Date: Thu, 01 Jan 1970 00:00:00 +0000");
+        assert_eq!(date_line(i64::MAX), "Date: Thu, 01 Jan 1970 00:00:00 +0000");
+    }
 
     #[test]
     fn recipients() {

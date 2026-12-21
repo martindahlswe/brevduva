@@ -226,7 +226,7 @@ pub fn is_utc(tzid: &str) -> bool {
 }
 
 fn year_start(year: i16) -> Option<Timestamp> {
-    Date::new(year, 1, 1).ok()?.to_zoned(TimeZone::UTC).ok().map(|z| z.timestamp())
+    Date::new(year, 1, 1).ok()?.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp())
 }
 
 fn changes(tz: &TimeZone, from: i16, to: i16) -> Vec<Change> {
@@ -526,9 +526,13 @@ mod tests {
             let ours = read(tzid, 2026);
             for (m, d) in [(1, 15), (4, 15), (7, 15), (10, 15), (12, 31)] {
                 for y in [2026, 2028] {
-                    let want =
-                        Date::new(y, m, d).unwrap().at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap().offset().seconds()
-                            as i64;
+                    let want = Date::new(y, m, d)
+                        .unwrap()
+                        .at(12, 0, 0, 0)
+                        .to_zoned_datetime(tz.clone())
+                        .unwrap()
+                        .offset()
+                        .seconds() as i64;
                     assert_eq!(
                         Time::new(y as i64, m as i64, d as i64, 12, 0, 0, false, Zone::Tz(ours.clone())).utc_offset(),
                         want,
@@ -568,7 +572,7 @@ mod tests {
                     let want = Date::new(y as i16, m, d)
                         .unwrap()
                         .at(12, 0, 0, 0)
-                        .to_zoned(tz.clone())
+                        .to_zoned_datetime(tz.clone())
                         .unwrap()
                         .offset()
                         .seconds() as i64;

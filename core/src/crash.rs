@@ -139,13 +139,13 @@ fn record(kind: Kind, thread: Option<String>, message: String, location: Option<
     if !WRITTEN.allow(kind) {
         return false;
     }
-    let now = chrono::Utc::now();
+    let now = brevduva_time::now_ms();
     let report = Report {
         kind,
         version: VERSION.get().cloned().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
         os: std::env::consts::OS.to_owned(),
         arch: std::env::consts::ARCH.to_owned(),
-        time: now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        time: brevduva_time::iso_millis(now),
         thread,
         message,
         location,
@@ -156,7 +156,7 @@ fn record(kind: Kind, thread: Option<String>, message: String, location: Option<
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
-    let stamp = now.format("%Y%m%dT%H%M%S%3fZ").to_string();
+    let stamp = brevduva_time::format_utc(now, "%Y%m%dT%H%M%S%3fZ");
     let mut path = dir.join(format!("crash-{stamp}.txt"));
     for n in 1.. {
         if !path.exists() {

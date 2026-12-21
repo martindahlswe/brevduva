@@ -997,7 +997,7 @@ impl Core {
             return Ok(None);
         }
         self.smart().uses.fetch_add(1, Ordering::SeqCst);
-        let today = chrono::Local::now().format("%Y-%m-%d (%A)").to_string();
+        let today = brevduva_time::format_local(brevduva_time::now_ms(), "%Y-%m-%d (%A)");
         // the mail first (it may not be there), then the model (it counts the mail's tokens)
         let read = match kind {
             Kind::Summary | Kind::Actions | Kind::Write if !ids.is_empty() => {

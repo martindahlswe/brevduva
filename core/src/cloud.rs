@@ -191,10 +191,7 @@ fn is_datetime(s: &str) -> bool {
 
 /// `YYYY-MM-DD`, a real day.
 fn is_date(s: &str) -> bool {
-    s.len() == 10
-        && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
-        && s.as_bytes()[4] == b'-'
-        && s.as_bytes()[7] == b'-'
+    s.len() == 10 && brevduva_time::ymd(s).is_some() && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-'
 }
 
 /// The shape zod's date regex checks (`\d{4}-\d{2}-\d{2}`), not whether the day exists.
@@ -203,20 +200,17 @@ fn date_shaped(s: &str) -> bool {
     b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
-/// An iCalendar time in UTC (`20260101T100000Z`).
-fn stamp(d: chrono::DateTime<chrono::Utc>) -> String {
-    d.format("%Y%m%dT%H%M%SZ").to_string()
+/// An iCalendar time in UTC (`20260101T100000Z`) of ms since 1970.
+fn stamp(ms: i64) -> String {
+    brevduva_time::format_utc(ms, "%Y%m%dT%H%M%SZ")
 }
 
-/// A date or date-time as JavaScript's `new Date(s)` reads the two forms checked above.
-fn js_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+/// A date or date-time as JavaScript's `new Date(s)` reads the two forms checked above, in ms since 1970.
+fn js_date(s: &str) -> Option<i64> {
     if date_shaped(s) {
-        return chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-            .ok()
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .map(|d| d.and_utc());
+        return brevduva_time::ymd(s).map(|d| brevduva_time::utc_wall_ms(d.at(0, 0, 0, 0)));
     }
-    chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&chrono::Utc))
+    brevduva_time::rfc3339_ms(s)
 }
 
 /// JavaScript's `\s`.
@@ -1166,8 +1160,7 @@ impl Core {
         let one_line = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
         let (name, addr, subject) = (one_line(&m.from_name), one_line(&m.from_addr), one_line(&m.subject));
         let from = if name.is_empty() { addr } else { format!("{name} <{addr}>") };
-        let date =
-            chrono::DateTime::from_timestamp_millis(m.date).unwrap_or_default().format("%a, %d %b %Y %H:%M:%S GMT");
+        let date = brevduva_time::format_utc(m.date, "%a, %d %b %Y %H:%M:%S GMT");
         let subject = if subject.is_empty() { "(no subject)" } else { &subject };
         [
             note.trim().to_string(),
@@ -1207,7 +1200,7 @@ impl Core {
         let (cal, cal_name) = self.own_calendar(&l, &list.unwrap_or_default(), "VTODO").await?;
         let uid = format!("{}@ncmail", store::new_id());
         let link = Self::message_link(&l, m.id);
-        let now = stamp(chrono::Utc::now());
+        let now = stamp(brevduva_time::now_ms());
         let mut props = vec![
             ("UID".to_string(), uid.clone()),
             ("DTSTAMP".into(), now.clone()),
@@ -1252,14 +1245,14 @@ impl Core {
         let ends_first = || refuse(Refusal::BadInput, "The event ends before it starts.");
         let when: Vec<(String, String)> = if all_day {
             let (s, e) = (&start[..10], &end[..10]);
-            let after = chrono::NaiveDate::parse_from_str(e, "%Y-%m-%d").ok().and_then(|d| d.succ_opt());
+            let after = brevduva_time::ymd(e).and_then(|d| d.tomorrow().ok());
             if e < s {
                 return Err(ends_first());
             }
             let Some(after) = after else { return Err(ends_first()) };
             vec![
                 ("DTSTART;VALUE=DATE".into(), s.replace('-', "")),
-                ("DTEND;VALUE=DATE".into(), after.format("%Y%m%d").to_string()),
+                ("DTEND;VALUE=DATE".into(), after.strftime("%Y%m%d").to_string()),
             ]
         } else {
             match (js_date(&start), js_date(&end)) {
@@ -1267,7 +1260,7 @@ impl Core {
                 _ => return Err(ends_first()),
             }
         };
-        let mut props = vec![("UID".to_string(), uid.clone()), ("DTSTAMP".into(), stamp(chrono::Utc::now()))];
+        let mut props = vec![("UID".to_string(), uid.clone()), ("DTSTAMP".into(), stamp(brevduva_time::now_ms()))];
         props.extend(when);
         props.push(("SUMMARY".into(), text::esc_text(&title.unwrap_or_default())));
         props.push(("DESCRIPTION".into(), text::esc_text(&Self::describe(&m, &link, &note))));
@@ -1916,6 +1909,10 @@ mod tests {
         assert!(date_shaped("2026-02-30"));
         assert_eq!(js_date("2026-01-01T10:00:00+01:00").map(stamp).as_deref(), Some("20260101T090000Z"));
         assert_eq!(js_date("2026-01-01").map(stamp).as_deref(), Some("20260101T000000Z"));
+        assert_eq!(js_date("2026-01-01T10:00:00.5Z"), Some(1_767_261_600_500));
+        assert_eq!(js_date("2026-02-30"), None);
+        assert_eq!(js_date("2026-01-01T10:00:00"), None);
+        assert!(is_date("2026-12-20") && !is_date("2026-02-30") && !is_date("2026-1-020"));
     }
 
     #[test]

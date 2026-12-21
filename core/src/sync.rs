@@ -954,11 +954,12 @@ impl Core {
             if had == 0 {
                 let months = self.sync_window(&f.account_id).await?.months.unwrap_or(DEFAULT_MONTHS);
                 if months > 0 && sel.exists > CAP_MIN_MESSAGES {
-                    let since = chrono::Local::now().date_naive() - chrono::Months::new(months as u32);
+                    let since = brevduva_time::local_now()
+                        .date()
+                        .saturating_sub(brevduva_time::Span::new().months(months.min(1200)));
                     fresh = s.uid_search(crate::mail::imap::since(since)).await.map_err(refused)?;
                     older = i64::from(sel.exists).saturating_sub(fresh.len() as i64).max(0);
-                    window_start =
-                        (older > 0).then(|| since.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp_millis());
+                    window_start = (older > 0).then(|| brevduva_time::utc_wall_ms(since.at(0, 0, 0, 0)));
                 } else {
                     fresh = s.uids_from((max_uid + 1) as u32).await.map_err(refused)?;
                     window_start = None;
@@ -1195,7 +1196,7 @@ impl Core {
                         return Err(refused(e));
                     }
                     let have: HashSet<u32> = self.write(move |c| mirrored_uids(c, fid, i64::MAX)).await?;
-                    let day = chrono::DateTime::from_timestamp_millis(start).map_or_else(|| chrono::Utc::now().date_naive(), |d| d.date_naive());
+                    let day = brevduva_time::utc_date(start).unwrap_or_else(|| brevduva_time::utc_now().date());
                     let mut below: Vec<u32> = s
                         .uid_search(crate::mail::imap::before(day))
                         .await
@@ -2176,7 +2177,7 @@ mod scenarios {
     async fn the_first_sync_of_a_big_folder_takes_the_recent_months() {
         let k = kit().await;
         k.core.set_sync_window("a", Some(1)).await.unwrap();
-        let old = chrono::Utc::now() - chrono::Duration::days(400);
+        let old = brevduva_time::Timestamp::now() - brevduva_time::SignedDuration::from_hours(400 * 24);
         for n in 0..CAP_MIN_MESSAGES {
             k.imap.deliver_dated("INBOX", &mail(ANN, &format!("Old {n}")), &["\\Seen"], old);
         }

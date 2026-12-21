@@ -1942,14 +1942,14 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let from_email = one_line(from_email);
     let from_email = from_email.trim();
     let from = crate::mail::compose::mailbox(from_name, from_email);
-    let date = chrono::DateTime::from_timestamp_millis(store::now_ms()).unwrap_or_default();
+    let date = brevduva_time::format_utc(store::now_ms(), "%a, %d %b %Y %H:%M:%S +0000");
     let ics = ics.replace("\r\n", "\n").replace('\n', "\r\n");
     let head = [
         format!("From: {from}"),
         format!("To: {}", to.iter().map(|t| one_line(t)).collect::<Vec<_>>().join(",\r\n ")),
         format!("Subject: {}", encode_header_text(&one_line(&subject))),
         format!("Message-ID: {}", new_message_id(from_email)),
-        format!("Date: {}", date.format("%a, %d %b %Y %H:%M:%S +0000")),
+        format!("Date: {date}"),
         "MIME-Version: 1.0".into(),
         format!("Content-Type: multipart/alternative; boundary=\"{boundary}\""),
     ];

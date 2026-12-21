@@ -114,7 +114,7 @@ pub fn reminder_line(body: &str) -> String {
     parts.join(" · ")
 }
 
-/// A day or month as chrono writes it in English (%a, %b), as Swedish writes it.
+/// A day or month as strftime writes it in English (%a, %b), as Swedish writes it.
 fn date_word(w: &str) -> Option<&'static str> {
     Some(match w {
         "Mon" => "mån",

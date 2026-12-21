@@ -246,7 +246,7 @@ pub fn draw(app: &AppHandle) {
     }
     let state = t.state.lock().unwrap().clone();
     let unread = *t.unread.lock().unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = brevduva_time::now_ms();
     let v = menubar::view(state.as_ref(), now, &menubar::clock, unread);
 
     match build_menu(app, &v, state.is_some()) {

@@ -897,8 +897,7 @@ fn photo_line(photo: &str, v4: bool) -> Option<String> {
 
 /// A REV value for now.
 pub fn rev_now(now_ms: i64) -> String {
-    let t = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_default();
-    format!("REV:{}", t.format("%Y%m%dT%H%M%SZ"))
+    format!("REV:{}", brevduva_time::format_utc(now_ms, "%Y%m%dT%H%M%SZ"))
 }
 
 /// The card with these fields: `existing` (the card as the server has it) keeps every line the view doesn't edit, and
@@ -1490,6 +1489,12 @@ pub fn merge(cards: &[&str], keep: usize, photo: Option<usize>) -> ContactFields
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rev_is_a_utc_time() {
+        assert_eq!(rev_now(1_765_533_600_250), "REV:20251212T100000Z");
+        assert_eq!(rev_now(i64::MAX), "REV:19700101T000000Z");
+    }
 
     #[test]
     fn a_member_with_a_letter_across_byte_9_is_no_panic() {

@@ -136,9 +136,11 @@ pub fn is_quiet(q: &Quiet, weekday: u8, minute: u16) -> bool {
 
 /// The computer's day of the week (0 Sunday) and minute of the day now.
 fn local_clock() -> (u8, u16) {
-    use chrono::{Datelike, Timelike};
-    let now = chrono::Local::now();
-    (now.weekday().num_days_from_sunday() as u8, (now.hour() * 60 + now.minute()) as u16)
+    clock_of(&brevduva_time::local_now())
+}
+
+fn clock_of(t: &brevduva_time::ZonedDateTime) -> (u8, u16) {
+    (t.weekday().to_sunday_zero_offset() as u8, t.hour() as u16 * 60 + t.minute() as u16)
 }
 
 /// The notification settings beside "Show a notification for new mail" (`/api/prefs`).
@@ -760,8 +762,8 @@ impl Core {
             return Err(Error::Refused(Refusal::BadInput, "This account has no address to send from.".into()));
         };
         let who = if a.from_name.is_empty() { a.from_addr.clone() } else { a.from_name.clone() };
-        let when = chrono::DateTime::from_timestamp_millis(a.date)
-            .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y at %H:%M").to_string())
+        let when = brevduva_time::moment(a.date)
+            .map(|_| brevduva_time::format_local(a.date, "%-d %b %Y at %H:%M"))
             .unwrap_or_default();
         let (html, text) =
             reply_body(&typed, me, &who, &when, quoted.as_ref().map(|(h, t)| (h.as_deref(), t.as_str())));
@@ -816,6 +818,16 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_is_a_weekday_from_sunday_and_a_minute_of_the_day() {
+        let z = brevduva_time::TimeZone::get("Europe/Stockholm").unwrap();
+        let at = |ms: i64| clock_of(&brevduva_time::moment(ms).unwrap().to_zoned_datetime(z.clone()));
+        assert_eq!(at(1_765_533_600_000), (5, 11 * 60)); // Friday 12 December 2025, 11:00 there
+        assert_eq!(at(1_765_670_340_000), (0, 59)); // Sunday 14 December, 00:59 there
+        let (day, minute) = local_clock();
+        assert!(day < 7 && minute < 24 * 60);
+    }
 
     /// An account with an Inbox (synced or not) and an Archive.
     fn setup(c: &rusqlite::Connection) {
@@ -1347,8 +1359,7 @@ mod tests {
         let w = serde_json::to_value(&waiting).unwrap();
         assert_eq!(w[0]["subject"], "Re: Lunch?");
         assert!(w[0]["to"].to_string().contains("bo@example.com"), "{w}");
-        let wait = chrono::DateTime::parse_from_rfc3339(w[0]["sendAt"].as_str().unwrap()).unwrap().timestamp_millis()
-            - now_ms();
+        let wait = brevduva_time::rfc3339_ms(w[0]["sendAt"].as_str().unwrap()).unwrap() - now_ms();
         assert!((20_000..=31_000).contains(&wait), "{wait}");
         let seen: bool =
             core.store.with(|c| c.query_row("select seen from messages where id = 1", [], |r| r.get(0)).unwrap());
