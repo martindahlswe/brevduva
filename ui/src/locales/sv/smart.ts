@@ -179,6 +179,7 @@ const sv: Catalogue = {
   "Use search by meaning": "Använd sök på innebörd",
   "It reads the subject, the sender and the start of each message's own words (where “Search inside message text” is on). Turning it off deletes what it read.": "Den läser ämnet, avsändaren och början av varje meddelandes egen text (där ”Sök i meddelandetext” är på). Stänger du av den raderas det den läst.",
   "Download the search model to start.": "Ladda ner sökmodellen för att börja.",
+  "On battery: new mail is read, the rest when the computer is plugged in.": "På batteri: ny post läses, resten när datorn är ansluten till laddare.",
   "Messages read": "Lästa meddelanden",
   "{read} of {total} messages read": "{read} av {total} meddelanden lästa",
   "All {total} messages read": "Alla {total} meddelanden lästa",

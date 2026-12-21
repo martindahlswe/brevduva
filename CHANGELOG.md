@@ -26,7 +26,8 @@ All notable changes to Brevduva are documented here. The format follows
   downloaded only when you press Download) reads each message once, newest first, in the background, so a search also
   shows the messages closest in meaning under its results ("the heating at the summer house" finds "heat pump for the
   cottage", in Swedish or English). It reads the subject, the sender and the start of the text where "Search inside
-  message text" is on. The word search stays as it is. Turning it off deletes what it read. The database gets a new
+  message text" is on. The word search stays as it is. Turning it off deletes what it read. On battery it reads only
+  new mail; the older mail waits until the computer is plugged in. The database gets a new
   table for it (migration 34).
 - **Filters in plain words.** Settings › Filters › Describe a filter: write what you want ("Put invoices from
   kraft-example.test in Bills and mark them read") and the smart model turns it into a rule of the editor's own kind,

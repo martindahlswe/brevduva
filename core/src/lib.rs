@@ -39,6 +39,7 @@ pub mod mute;
 pub mod notices;
 pub mod outbox;
 mod pool;
+pub mod power;
 pub mod protect;
 pub mod reading;
 pub mod screener;

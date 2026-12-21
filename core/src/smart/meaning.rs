@@ -49,6 +49,12 @@ const IDLE: Duration = Duration::from_secs(5 * 60);
 /// What the question is asked as (Qwen3 Embedding reads a question with an instruction; the mail without).
 const QUERY: &str = "Instruct: Given a question about the user's email, find the emails it is about\nQuery: ";
 
+/// What one turn reads: messages from this time on (ms), in at most this many batches. Plugged in: all of it, for as
+/// long as a turn lasts; on the battery: one batch of the last two days' mail, the older mail waiting for the charger.
+pub fn reading_window(battery: bool, now_ms: i64) -> (i64, usize) {
+    if battery { (now_ms - 2 * 86_400_000, 1) } else { (0, usize::MAX) }
+}
+
 fn scope() -> String {
     format!("f.selectable and (f.special_use is null or f.special_use not in ('\\Trash', '\\Junk')) and {READABLE}")
 }
@@ -171,6 +177,8 @@ impl Core {
             "indexed": done,
             "total": total,
             "running": self.smart().meaning_running.load(Ordering::SeqCst),
+            // the older mail waits for the charger
+            "onBattery": crate::power::on_battery(),
         }))
     }
 
@@ -211,17 +219,21 @@ impl Core {
         self.smart().meaning_stop.store(false, Ordering::SeqCst);
         let started = Instant::now();
         let mut read = 0usize;
+        // on the battery: only the new mail (a batch of the last two days), the older mail when it's plugged in
+        let (since, most) = reading_window(crate::power::on_battery(), brevduva_time::now_ms());
         let r: Result<(), Error> = async {
-            while started.elapsed() < SLICE {
+            let mut batches = 0;
+            while started.elapsed() < SLICE && batches < most {
+                batches += 1;
                 let s = scope();
                 let rows: Vec<(i64, String, String, String, Option<String>)> = self
                     .read(move |c| {
                         let mut st = c.prepare(&format!(
                             "select m.id, m.subject, m.from_name, m.from_addr, (select t.text from message_text t where t.rowid = m.id)
                              from messages m join folders f on f.id = m.folder_id left join meaning v on v.message_id = m.id
-                             where v.message_id is null and {s} order by m.date desc, m.id desc limit ?1"
+                             where v.message_id is null and {s} and m.date >= ?2 order by m.date desc, m.id desc limit ?1"
                         ))?;
-                        st.query_map([BATCH], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()
+                        st.query_map([BATCH, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()
                     })
                     .await?;
                 if rows.is_empty() {
@@ -391,6 +403,13 @@ mod tests {
         assert_eq!(plain_question("from:anna"), "");
     }
 
+    #[test]
+    fn on_the_battery_only_the_new_mail_is_read() {
+        let now = 10 * 86_400_000;
+        assert_eq!(reading_window(false, now), (0, usize::MAX));
+        assert_eq!(reading_window(true, now), (8 * 86_400_000, 1));
+    }
+
     #[tokio::test]
     async fn off_until_turned_on_with_the_smart_features_and_off_forgets() {
         let dir = tempfile::tempdir().unwrap();
@@ -418,6 +437,7 @@ mod tests {
         .unwrap();
         let s = core.meaning_status().await.unwrap();
         assert_eq!((s["indexed"].as_i64(), s["total"].as_i64()), (Some(1), Some(1)));
+        assert!(s["onBattery"].is_boolean());
         // off: every vector gone
         let s = core.set_meaning(json!({ "enabled": false })).await.unwrap();
         assert_eq!((s["enabled"].as_bool(), s["indexed"].as_i64()), (Some(false), Some(0)));

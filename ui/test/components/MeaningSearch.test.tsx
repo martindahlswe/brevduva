@@ -75,3 +75,16 @@ test("the card: how much of the mail is read", async () => {
   await screen.findByText(/600 of 1,?200 messages read/);
   assert.equal(screen.getByRole("progressbar", { name: "Messages read" }).getAttribute("aria-valuenow"), "50");
 });
+
+test("the card: on the battery, it says the rest waits for the charger", async () => {
+  mockApi(routes({ ...STATUS, enabled: true, downloaded: true, indexed: 600, onBattery: true }, { "GET /smart": { ...SMART, models: [CHAT, { ...EMBED, downloaded: true }] } }));
+  await loadSmart();
+  const { unmount } = show(<MeaningSettings />);
+  await screen.findByText("On battery: new mail is read, the rest when the computer is plugged in.");
+  unmount();
+  // all read: nothing to wait for
+  mockApi(routes({ ...STATUS, enabled: true, downloaded: true, indexed: 1200, onBattery: true }, { "GET /smart": { ...SMART, models: [CHAT, { ...EMBED, downloaded: true }] } }));
+  show(<MeaningSettings />);
+  await screen.findByText(/All 1,?200 messages read/);
+  absent(screen.queryByText(/On battery/));
+});

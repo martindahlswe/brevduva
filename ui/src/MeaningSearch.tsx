@@ -13,7 +13,7 @@ import { fmtMediumDate } from "./format.ts";
  * has its card (on or off, the model's download, how much is read); a search shows the closest messages under the
  * word search's results.
  */
-export interface MeaningStatus { enabled: boolean; model: string; downloaded: boolean; indexed: number; total: number; running: boolean }
+export interface MeaningStatus { enabled: boolean; model: string; downloaded: boolean; indexed: number; total: number; running: boolean; onBattery?: boolean }
 export type MeaningHit = MessageItem & { folderId: string; folderName: string; score: number };
 export interface MeaningAnswer { available: boolean; items: MeaningHit[] }
 
@@ -75,6 +75,7 @@ export function MeaningSettings() {
         <div className="meaning-progress">
           <div className="progress smart-progress" role="progressbar" aria-label={t("Messages read")} aria-valuenow={so.pct} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${so.pct}%` }} /></div>
           <span className="hint sm">{m.indexed >= m.total ? t("All {total} messages read", { total: fmtNumber(m.total) }) : so.text}</span>
+          {m.onBattery && m.indexed < m.total && <span className="hint sm">{t("On battery: new mail is read, the rest when the computer is plugged in.")}</span>}
         </div>
       )}
       {note}
