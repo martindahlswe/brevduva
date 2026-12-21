@@ -15,6 +15,11 @@ const sv: Catalogue = {
   // above a conversation
   "Summarize": "Sammanfatta",
   "Summarize again": "Sammanfatta igen",
+  "What's new": "Vad är nytt",
+  "What's new again": "Vad är nytt, igen",
+  "Reading what's new": "Läser det nya",
+  "A summary of the {count} messages that came after you last read this conversation": { one: "En sammanfattning av det {count} meddelande som kommit sedan du senast läste konversationen", other: "En sammanfattning av de {count} meddelanden som kommit sedan du senast läste konversationen" },
+  "New since you last read: {count} messages": { one: "Nytt sedan du senast läste: {count} meddelande", other: "Nytt sedan du senast läste: {count} meddelanden" },
   "Summarizing": "Sammanfattar",
   "Looking for things to do": "Letar efter saker att göra",
   "Stop": "Stoppa",

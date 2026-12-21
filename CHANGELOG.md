@@ -37,6 +37,9 @@ All notable changes to Brevduva are documented here. The format follows
   title"). Review… shows each with a box to tick, and Update contact saves the card the usual way. Phone numbers are
   read by Brevduva's own code, and the model only picks out the title and company, which must be the signature's own
   words. A signature seen before isn't read again. "Never for …" stops it for that person.
+- **What's new in a conversation.** A conversation you had read part of, with new messages since, gets a What's new
+  button next to Summarize. It sums up only the new messages, with the last one you read as background, so it doesn't
+  repeat what you already know.
 - **Each smart feature can be turned on or off on its own** in Settings › Smart features: summaries and suggested
   replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, Before this
   meeting, filters in plain words, new contact details from signatures, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no

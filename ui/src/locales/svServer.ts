@@ -433,6 +433,7 @@ export const EXACT: Record<string, string> = {
   "Smart features are off. Turn them on in Settings › Smart features.": "Smarta funktioner är avstängda. Slå på dem i Inställningar › Smarta funktioner.",
   "Ask a question of at most 300 characters.": "Ställ en fråga på högst 300 tecken.",
   "Which messages?": "Vilka meddelanden?",
+  "Which messages are new?": "Vilka meddelanden är nya?",
   "The model could not answer.": "Modellen kunde inte svara.",
   "That question is no longer known.": "Den frågan finns inte längre.",
   "The conversation is too long for the model.": "Konversationen är för lång för modellen.",

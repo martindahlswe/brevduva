@@ -219,6 +219,8 @@ struct Ask<'a> {
     /// Where its answer is kept.
     key: &'a str,
     write: &'a WriteAsk,
+    /// A summary of what's new: how many of the messages (the first ones) the reader had read, given only for context.
+    since: usize,
 }
 
 /// Said when reading the prompt takes longer than [`PREFILL`].
@@ -319,11 +321,19 @@ fn mail_question(
     lang: Lang,
     me: &str,
     today: &str,
+    since: usize,
 ) -> (String, prompts::User, String) {
     let l = limits(kind);
     let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
     let count = |s: &str| model.count_tokens(s);
     let mails = prompts::mark_reader(mails, me);
+    // what's new: what was read before gets a third of the room, the new messages the rest
+    if kind == Kind::Summary && since > 0 && since < mails.len() {
+        let before = prompts::conversation(&mails[..since], budget / 3, &count);
+        let new = prompts::conversation(&mails[since..], budget - budget / 3, &count);
+        let (s, u) = prompts::news_prompt(lang, me, &before, &new);
+        return (s, u, prompts::summary_grammar());
+    }
     let text = prompts::conversation(&mails, budget, &count);
     if kind == Kind::Summary {
         let (s, u) = prompts::summary_prompt(lang, me, &text);
@@ -1011,6 +1021,8 @@ impl Core {
         let people = i.strings("people");
         let account = i.string("accountId").unwrap_or_default();
         let refresh = i.bool("refresh").unwrap_or(false);
+        // a summary of what's new: how many of the messages, the first ones, were read before
+        let since = i.int("since").unwrap_or(0);
         let cached_only = i.bool("cachedOnly").unwrap_or(false);
         i.done()?;
         let Some(kind) = kind else { unreachable!("refused above") };
@@ -1026,6 +1038,12 @@ impl Core {
             }
             Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp if ids.is_empty() => {
                 return Err(refuse(Refusal::BadInput, "Which messages?"));
+            }
+            Kind::Summary if since < 0 || since as usize >= ids.len() => {
+                return Err(refuse(Refusal::BadInput, "Which messages are new?"));
+            }
+            _ if kind != Kind::Summary && since != 0 => {
+                return Err(refuse(Refusal::BadInput, "Which messages are new?"));
             }
             Kind::Signature if ids.len() != 1 => {
                 return Err(refuse(Refusal::BadInput, "Which messages?"));
@@ -1063,9 +1081,12 @@ impl Core {
         };
         // the newest messages count most; the conversation's first one says what it's about
         // (Catch up: the newest ones, which come first)
+        let mut since = since as usize;
         let ids: Vec<String> = if kind == Kind::CatchUp {
             ids.into_iter().take(MAX_CATCH_UP).collect()
         } else if ids.len() > MAX_MESSAGES {
+            // what's new: the first one kept is one read before, the context
+            since = since.min(1);
             [&ids[..1], &ids[ids.len() - (MAX_MESSAGES - 1)..]].concat()
         } else {
             ids
@@ -1083,6 +1104,8 @@ impl Core {
                 cache_key(kind, &chosen.id, &ids),
                 h.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>()
             )
+        } else if since > 0 {
+            format!("{}:new{since}", cache_key(kind, &chosen.id, &ids))
         } else {
             cache_key(kind, &chosen.id, &ids)
         };
@@ -1140,6 +1163,7 @@ impl Core {
                 account: &account,
                 key: &key,
                 write: &write,
+                since,
             };
             let r = core.run_job(&id, &ask, &cancel).await;
             let mut jobs = lock(&core.smart().jobs);
@@ -1353,7 +1377,7 @@ impl Core {
     /// off (then it ends with `None`, loading nothing more and keeping nothing); a summary or list of actions is kept
     /// before the turn is let go, so turning off (which waits for the turn) forgets it too.
     async fn run_job(&self, id: &str, ask: &Ask<'_>, cancel: &Arc<AtomicBool>) -> Result<Option<Value>, Error> {
-        let Ask { kind, chosen, ids, question, account, key, write } = *ask;
+        let Ask { kind, chosen, ids, question, account, key, write, since } = *ask;
         let _turn = self.smart().turn.lock().await;
         if !self.going_on(cancel).await {
             return Ok(None);
@@ -1469,7 +1493,7 @@ impl Core {
                     (s, u, prompts::prep_grammar(), lang, owner, signals)
                 }
                 Some((mails, lang, me, owner, signals)) => {
-                    let (s, u, g) = mail_question(&model, kind, &mails, lang, &me, &today);
+                    let (s, u, g) = mail_question(&model, kind, &mails, lang, &me, &today, since);
                     (s, u, g, lang, owner, signals)
                 }
                 None if kind == Kind::Signature => {
@@ -1834,6 +1858,14 @@ mod tests {
         assert!(e.to_string().contains("Which messages?"), "{e}");
         assert!(core.start_smart_job(json!({ "kind": "catchup", "messageIds": ["1", "x"] })).await.is_err());
         assert!(core.start_smart_job(json!({ "kind": "event", "messageIds": [] })).await.is_err());
+        // what's new: some read before, and some new after them; only for a summary
+        for (kind, since) in [("summary", 2), ("summary", -1), ("actions", 1)] {
+            let e = core
+                .start_smart_job(json!({ "kind": kind, "messageIds": ["1", "2"], "since": since }))
+                .await
+                .unwrap_err();
+            assert!(e.to_string().contains("Which messages are new?"), "{kind} {since}: {e}");
+        }
         // what is kept is known by its kind
         let ids: Vec<String> = (1..=20).map(|i| i.to_string()).collect();
         let key = cache_key(Kind::CatchUp, "qwen2.5-1.5b", &ids[..MAX_CATCH_UP]);
@@ -2295,6 +2327,14 @@ mod tests {
         let (s, u) = prompts::actions_prompt(lang, "Me <me@example.com>", "2026-12-12 (Saturday)", &text);
         let actions = parse::actions(&ask(Kind::Actions, s, u, prompts::actions_grammar())).expect("actions");
         eprintln!("parsed: {actions:#?}");
+        // what's new since the reader's own reply: only Anna's last message
+        let marked = prompts::mark_reader(&mails, "Me <me@example.com>");
+        let before = prompts::conversation(&marked[..2], BUDGET / 3, &count);
+        let new = prompts::conversation(&marked[2..], BUDGET, &count);
+        let (s, u) = prompts::news_prompt(lang, "Me <me@example.com>", &before, &new);
+        let news = parse::summary(&ask(Kind::Summary, s, u, prompts::summary_grammar())).expect("what's new");
+        eprintln!("parsed: {news:#?}");
+        assert!(!news.summary.is_empty());
         // and one in Swedish: the instructions and the answer in Swedish
         let sv = vec![
             MailText { from: "Bo Ek <bo@example.se>".into(), to: "me@example.com".into(), date: "2026-12-10 10:00".into(), subject: "Julfesten".into(),
@@ -2389,7 +2429,7 @@ mod tests {
             let mut row = json!({ "id": id, "language": lang.code() });
             for kind in [Kind::Summary, Kind::Actions] {
                 let (system, mut user, grammar) =
-                    mail_question(&model, kind, &mails, lang, &s(case, "me"), "2026-12-17 (Wednesday)");
+                    mail_question(&model, kind, &mails, lang, &s(case, "me"), "2026-12-17 (Wednesday)", 0);
                 if std::env::var_os("BREVDUVA_SMART_THINKS").is_some() {
                     user.push(brevduva_llm::Part::text(" /no_think"));
                 }

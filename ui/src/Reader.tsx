@@ -531,16 +531,25 @@ function ForwardedLine({ from, replyFrom }: { from: string; replyFrom?: string }
 
 interface ThreadItem extends MessageItem { folderId: string; folderName: string }
 
+/** The first unread message after one you had read (none when all are new, or none is): where "What's new" starts. */
+export function firstNewOf(list: { id: string; seen: boolean }[]): string | null {
+  const i = list.findIndex((m) => !m.seen);
+  return i > 0 ? list[i]!.id : null;
+}
+
 /** A whole conversation, oldest first. Unread messages and the newest one start expanded. */
 function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: string; folder: Folder; onEmpty: () => void }) {
   const [items, setItems] = useState<ThreadItem[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [err, setErr] = useState("");
   const seenIds = useRef(new Set<string>());
+  // the first message that was new to you when the conversation was opened (with some read before it): "What's new"
+  const [firstNew, setFirstNew] = useState<string | null>(null);
   const dialog = useDialog();
 
   const apply = (list: ThreadItem[], initial: boolean) => {
     if (!list.length) { onEmpty(); return; }
+    if (initial) setFirstNew(firstNewOf(list));
     setItems(list);
     setOpen((cur) => {
       const next = new Set(initial ? [] : cur);
@@ -560,7 +569,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
     return cload<ThreadItem[]>(path).then((list) => apply(list, initial && !cached)).catch((e) => setErr(e.message));
   };
 
-  useEffect(() => { seenIds.current = new Set(); setItems(null); setErr(""); load(true); }, [threadId]);
+  useEffect(() => { seenIds.current = new Set(); setItems(null); setErr(""); setFirstNew(null); load(true); }, [threadId]);
   useEffect(() => { // a new reply arriving while the conversation is open
     const h = () => load(false);
     window.addEventListener("brevduva:refresh", h);
@@ -602,7 +611,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
           )}
         </div>
       </div>
-      {items.length >= SMART_THREAD && <SmartPanel key={threadId} messageIds={items.map((m) => m.id)} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
+      {items.length >= SMART_THREAD && <SmartPanel key={threadId} messageIds={items.map((m) => m.id)} newFrom={Math.max(0, items.findIndex((m) => m.id === firstNew))} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
       <div className="thread-list">
         {items.map((m) => (
           <MessageView key={m.id} item={m} inThread primary={m.id === primaryId} smartAbove={items.length >= SMART_THREAD} folder={c.folders.find((f) => f.id === m.folderId) ?? folder} {...c}
