@@ -455,8 +455,79 @@ impl Model {
     }
 }
 
+/// The most tokens of one text an embedding reads (the rest is left out).
+pub const EMBED_TOKENS: usize = 512;
+
+/// A vector cut to its first `dims` numbers and scaled to length 1 (models trained for it, as Qwen3-Embedding, keep
+/// their meaning in the first numbers); empty when it has no length.
+pub fn normalized(v: &[f32], dims: usize) -> Vec<f32> {
+    let v = &v[..dims.min(v.len())];
+    let len = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if len == 0.0 || !len.is_finite() {
+        return Vec::new();
+    }
+    v.iter().map(|x| x / len).collect()
+}
+
+impl Model {
+    /// The meaning of each text as a vector of `dims` numbers, of length 1 (an embedding model's: its own pooling, as
+    /// its file says). Texts are read one at a time, each cut to [`EMBED_TOKENS`]; `cancel` is checked between them
+    /// (the ones done so far come back). A text with nothing to read gets an empty vector.
+    pub fn embed(&self, texts: &[&str], dims: usize, cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, LlmError> {
+        let backend = backend()?;
+        let n = u32::try_from(EMBED_TOKENS.min(self.context_size())).unwrap_or(512);
+        let params = LlamaContextParams::default()
+            .with_embeddings(true)
+            .with_n_ctx(NonZeroU32::new(n))
+            .with_n_batch(n)
+            .with_n_ubatch(n)
+            .with_n_threads(threads())
+            .with_n_threads_batch(threads());
+        let mut ctx = self.model.new_context(backend, params).map_err(|e| LlmError::Failed(e.to_string()))?;
+        let vocab = self.model.vocab();
+        let mut batch = LlamaBatch::new(n as usize, 1);
+        let mut out = Vec::with_capacity(texts.len());
+        for text in texts {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            // the model's own start and end tokens (Qwen3-Embedding reads its meaning at the end one); the text's
+            // words never become control tokens
+            let mut tokens = vocab.tokenize(defuse(text).as_bytes(), true, false);
+            if tokens.is_empty() {
+                out.push(Vec::new());
+                continue;
+            }
+            if tokens.len() > n as usize {
+                // the end token kept: the pooling reads it
+                let last = tokens[tokens.len() - 1];
+                tokens.truncate(n as usize - 1);
+                tokens.push(last);
+            }
+            ctx.clear_kv_cache();
+            batch.clear();
+            let end = tokens.len() - 1;
+            for (i, t) in tokens.iter().enumerate() {
+                batch.add(*t, i as i32, &[0], i == end).map_err(|e| LlmError::Failed(e.to_string()))?;
+            }
+            ctx.decode(&mut batch).map_err(|e| LlmError::Failed(e.to_string()))?;
+            let v = ctx.embeddings_seq_ith(0).map_err(|e| LlmError::Failed(format!("no embedding: {e}")))?;
+            out.push(normalized(v, dims));
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_vector_is_cut_and_given_length_one() {
+        let v = super::normalized(&[3.0, 4.0, 12.0], 2);
+        assert_eq!(v, vec![0.6, 0.8]);
+        assert!(super::normalized(&[0.0, 0.0], 2).is_empty());
+        assert_eq!(super::normalized(&[2.0], 8), vec![1.0]);
+    }
+
     #[test]
     fn a_processor_without_avx2_never_reaches_llama_cpp() {
         assert!(!super::cpu_supported_unless(true));

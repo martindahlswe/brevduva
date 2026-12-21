@@ -166,5 +166,18 @@ const sv: Catalogue = {
   "From {count} messages, read on this computer.": { one: "Från {count} meddelande, läst på den här datorn.", other: "Från {count} meddelanden, lästa på den här datorn." },
   "Cut short: the model reached its limit.": "Avkortat: modellen nådde sin gräns.",
   "It can be wrong.": "Det kan vara fel.",
+  "Search by meaning": "Sök på innebörd",
+  "Search by meaning is on": "Sök på innebörd är på",
+  "Search by meaning is off; what it read is deleted": "Sök på innebörd är av; det den läst är raderat",
+  "A search also finds mail about what you ask for when it doesn't use the same words: “the heating at the summer house” finds “heat pump for the cottage”, in Swedish or English. A small model reads each message once, newest first, in the background; the word search stays as it is.": "En sökning hittar också post om det du frågar efter när den inte använder samma ord: ”värmen i sommarstugan” hittar ”värmepump till stugan”, på svenska eller engelska. En liten modell läser varje meddelande en gång, nyaste först, i bakgrunden; ordsökningen är som förut.",
+  "Use search by meaning": "Använd sök på innebörd",
+  "It reads the subject, the sender and the start of each message's own words (where “Search inside message text” is on). Turning it off deletes what it read.": "Den läser ämnet, avsändaren och början av varje meddelandes egen text (där ”Sök i meddelandetext” är på). Stänger du av den raderas det den läst.",
+  "Download the search model to start.": "Ladda ner sökmodellen för att börja.",
+  "Messages read": "Lästa meddelanden",
+  "{read} of {total} messages read": "{read} av {total} meddelanden lästa",
+  "All {total} messages read": "Alla {total} meddelanden lästa",
+  "By meaning": "På innebörd",
+  "{count} messages about what you searched for": { one: "{count} meddelande om det du sökte efter", other: "{count} meddelanden om det du sökte efter" },
+  "Found on this computer by meaning, not by the words. It can be wrong.": "Hittat på den här datorn på innebörd, inte på orden. Det kan vara fel.",
 };
 export default sv;

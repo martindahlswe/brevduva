@@ -1555,6 +1555,27 @@ pub(crate) async fn set_smart(State(app): Shared, Body(input): JsonBody) -> Resp
     answer(app.core.set_smart(input).await)
 }
 
+pub(crate) async fn meaning(State(app): Shared) -> Response {
+    answer(app.core.meaning_status().await)
+}
+
+pub(crate) async fn set_meaning(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_meaning(input).await)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct MeaningQuery {
+    q: Option<String>,
+}
+
+pub(crate) async fn search_meaning(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Query(q): Query<MeaningQuery>,
+) -> Response {
+    answer(app.core.search_meaning(&id, q.q.as_deref().unwrap_or("")).await)
+}
+
 pub(crate) async fn smart_file(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.use_model_file(input).await)
 }

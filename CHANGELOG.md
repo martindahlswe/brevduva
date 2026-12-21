@@ -21,6 +21,12 @@ All notable changes to Brevduva are documented here. The format follows
   the meeting's people about it (what is to be discussed, open questions, amounts and dates), with the messages they come
   from, which open on a click. The app chooses the mail by plain rules (the people, the words of the meeting's name, the
   last 90 days); the model only writes the lines, and a line the mail says nothing of is left out.
+- **Search by meaning.** Settings › Smart features › Search by meaning: a small model (Qwen3 Embedding 0.6B, 0.6 GB,
+  downloaded only when you press Download) reads each message once, newest first, in the background, so a search also
+  shows the messages closest in meaning under its results ("the heating at the summer house" finds "heat pump for the
+  cottage", in Swedish or English). It reads the subject, the sender and the start of the text where "Search inside
+  message text" is on. The word search stays as it is. Turning it off deletes what it read. The database gets a new
+  table for it (migration 34).
 - **Each smart feature can be turned on or off on its own** in Settings › Smart features: summaries and suggested
   replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, Before this
   meeting, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no

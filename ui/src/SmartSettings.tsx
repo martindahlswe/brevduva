@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
 import { useRun } from "./settingsKit.tsx";
+import { MeaningSettings } from "./MeaningSearch.tsx";
 import { setPref, usePref } from "./prefs.ts";
 import { serverText, t, tNode } from "./i18n.ts";
 import { fmtGB, loadSmart, modelReady, setSmartStatus, SMART_FEATURES, useSmart, type CatalogModel, type SmartStatus } from "./smart.ts";
@@ -76,6 +77,8 @@ export function SmartSettings() {
 
       <FeatureSwitches enabled={s.enabled} />
 
+      <MeaningSettings />
+
       <section className="card">
         <h3>{t("Model")}</h3>
         <p className="hint">
@@ -83,7 +86,7 @@ export function SmartSettings() {
           {s.freeBytes != null && <> {t("Free space on this computer: {size}.", { size: fmtGB(s.freeBytes) })}</>}
         </p>
         <div className="list" role="radiogroup" aria-label={t("Model")}>
-          {s.models.map((m) => {
+          {s.models.filter((m) => !m.embeds).map((m) => {
             const mine = dl?.model === m.id ? dl : null;
             const pct = mine ? Math.floor((100 * mine.received) / Math.max(1, mine.total)) : 0;
             return (

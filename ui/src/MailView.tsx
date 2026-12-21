@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { CatchUp, CatchUpStrip, MIN_CATCH_UP } from "./CatchUp.tsx";
-import { useSmartFeature } from "./smart.ts";
+import { MeaningMatches } from "./MeaningSearch.tsx";
+import { useSmartFeature, useSmartReady } from "./smart.ts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@brevduva/shared";
@@ -315,6 +316,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [selection, setSelection] = useState<Selection | null>(null);
   // Catch up in the reading pane (smart features): the unread messages it was opened for, newest first
   const smartReady = useSmartFeature("smartCatchUp");
+  // search by meaning: asked for with every search while the smart features are ready (the service says when it's off)
+  const meaningOn = useSmartReady();
   const [catchIds, setCatchIds] = useState<string[] | null>(null);
   const [syncing, setSyncing] = useState(false);
   // cut off from the mail server: say so, with when the copy was made, instead of "syncing…"
@@ -1122,6 +1125,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           </div>
         )}
         {meta?.notes.map((n) => <div key={n} className="note warning" style={{ margin: "0 12px 8px" }}>{serverText(n)}</div>)}
+        {search && meaningOn && !isUnified && <MeaningMatches accountId={folder.accountId} q={search.q} onOpen={(h) => setSelection({ key: keyOf(h), messageId: h.id, threadId: null, item: h })} />}
         {folder.syncError && !rechecking && (
           // shown only once a fresh attempt failed too (App checks again when you come back to the tab)
           <div className="note warning sync-warning" role="status" style={{ margin: "0 12px 8px" }}>

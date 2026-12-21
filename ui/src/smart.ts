@@ -14,6 +14,8 @@ import { followJob } from "./smartJobs.ts";
 export interface CatalogModel {
   id: string; name: string; about: string; file: string; size: number; sha256: string; licence: string; page: string;
   downloaded: boolean; partial: number;
+  /** search by meaning's model (MeaningSearch.tsx): never one to choose for answers */
+  embeds?: boolean;
 }
 export interface DownloadState { model: string; status: "downloading" | "verifying" | "paused" | "failed" | "done"; received: number; total: number; error?: string }
 export interface SmartStatus {

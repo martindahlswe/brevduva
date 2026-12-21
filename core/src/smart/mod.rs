@@ -13,6 +13,7 @@
 //! - The model's answers are untrusted text: parsed (parse.rs) into bounded plain strings; a search query it writes is
 //!   kept only as far as the search's own parser accepts it (search::clean_query).
 
+pub mod meaning;
 pub mod models;
 pub mod parse;
 pub mod prep;
@@ -169,6 +170,12 @@ pub(crate) struct Smart {
     uses: AtomicU64,
     /// Tests: behave as on a processor the engine can't run on (brevduva_llm::cpu_supported).
     pretend_old_cpu: std::sync::atomic::AtomicBool,
+    /// Search by meaning's model (meaning.rs), apart from the one that answers; its uses, for its idle timer.
+    embedder: Mutex<Option<Loaded>>,
+    embed_uses: AtomicU64,
+    /// Search by meaning's indexer is reading mail; asked to stop.
+    meaning_running: AtomicBool,
+    meaning_stop: Arc<AtomicBool>,
 }
 
 /// The model chosen in Settings, as a file.
@@ -771,7 +778,7 @@ impl Core {
         let mut i = In::new(&input);
         let enabled = i.bool("enabled");
         let model = i.string("model");
-        if model.as_deref().is_some_and(|m| models::find(m).is_none()) {
+        if model.as_deref().is_some_and(|m| models::find(m).is_none_or(|m| m.embeds)) {
             i.issue(&["model"], "Unknown model");
         }
         i.done()?;
@@ -790,8 +797,10 @@ impl Core {
                 for j in lock(&self.smart().jobs).values() {
                     j.cancel.store(true, Ordering::SeqCst);
                 }
+                self.smart().meaning_stop.store(true, Ordering::SeqCst);
                 let _turn = self.smart().turn.lock().await;
                 self.unload();
+                lock(&self.smart().embedder).take();
                 self.read(|db| db.execute("delete from smart_cache", [])).await?;
             }
         }
@@ -926,6 +935,11 @@ impl Core {
         if lock(&self.smart().loaded).as_ref().is_some_and(|l| l.path == path) {
             self.unload();
         }
+        if lock(&self.smart().embedder).as_ref().is_some_and(|l| l.path == path) {
+            self.smart().meaning_stop.store(true, Ordering::SeqCst);
+            let _turn = self.smart().turn.lock().await;
+            lock(&self.smart().embedder).take();
+        }
         let _ = std::fs::remove_file(models::part_of(&path));
         if path.exists() {
             std::fs::remove_file(&path)
@@ -949,7 +963,9 @@ impl Core {
     /// answer being written when this is called keeps its own copy until it ends; the quitting app stops it with the
     /// process.
     pub fn unload_smart_model(&self) {
+        self.smart().meaning_stop.store(true, Ordering::SeqCst);
         self.unload();
+        lock(&self.smart().embedder).take();
     }
 
     /// `POST /api/smart/jobs`: asks the model something, in the background. `kind` "summary" or "actions" with

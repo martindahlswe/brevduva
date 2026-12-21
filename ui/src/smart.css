@@ -73,3 +73,13 @@
 .prep-source .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .prep-source .hint { white-space: nowrap; flex: none; }
 .prep-source svg { flex: none; align-self: center; color: var(--c-muted); }
+
+/* search by meaning (MeaningSearch.tsx): its Settings card, and the closest messages under a search's results */
+.meaning-progress { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.meaning-matches { margin: 0 12px 8px; padding: 6px 10px 8px; border: 1px solid var(--c-border); border-radius: var(--r-lg); background: var(--c-surface); display: grid; gap: 4px; }
+.meaning-head { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--c-text); font: inherit; padding: 2px 0; cursor: pointer; text-align: left; }
+.meaning-head svg { color: var(--c-muted); flex: none; }
+.meaning-matches ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.meaning-row { display: grid; width: 100%; gap: 1px; border: 0; background: none; color: var(--c-text); font: inherit; text-align: left; padding: 4px 6px; margin: 0 -6px; border-radius: var(--r-sm); cursor: pointer; min-width: 0; }
+.meaning-row:hover { background: var(--c-hover); }
+.meaning-row .subj, .meaning-row .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

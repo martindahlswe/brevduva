@@ -869,7 +869,7 @@ impl Core {
         }
         page_params.push(Value::Integer(if server_paging { TEXT_RESULT_CAP } else { limit + 1 }));
         let page_sql = format!(
-            "select m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.to_addrs, m.cc_addrs, f.id as fid, f.name as fname
+            "select {HIT_COLUMNS}
              from messages m join folders f on f.id = {folder} where {} order by m.date desc, m.id desc limit ?{}",
             page_wh.join(" and "),
             page_params.len()
@@ -878,33 +878,8 @@ impl Core {
             .read(move |c| {
                 let total: i64 = c.query_row(&count_sql, params_from_iter(count_params), |r| r.get(0))?;
                 let mut st = c.prepare(&page_sql)?;
-                let rows = st
-                    .query_map(params_from_iter(page_params), |r| {
-                        let flags: Vec<String> =
-                            serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
-                        let (sent_to, sent_to_more) = crate::messages::sent_to(
-                            &r.get::<_, String>("to_addrs")?,
-                            &r.get::<_, String>("cc_addrs")?,
-                        );
-                        Ok(Hit {
-                            id: r.get::<_, i64>("id")?.to_string(),
-                            uid: r.get::<_, i64>("uid")?.to_string(),
-                            subject: r.get("subject")?,
-                            from_name: r.get("from_name")?,
-                            from_addr: r.get("from_addr")?,
-                            date: store::iso(r.get("date")?),
-                            seen: flags.iter().any(|f| f == "\\Seen"),
-                            flagged: flags.iter().any(|f| f == "\\Flagged"),
-                            answered: flags.iter().any(|f| f == "\\Answered"),
-                            has_attachments: r.get("has_attachments")?,
-                            size: r.get("size")?,
-                            folder_id: r.get::<_, i64>("fid")?.to_string(),
-                            folder_name: r.get("fname")?,
-                            to_list: sent_to,
-                            to_more: sent_to_more,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let rows =
+                    st.query_map(params_from_iter(page_params), hit_of)?.collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok((total, rows))
             })
             .await?;
@@ -925,6 +900,33 @@ impl Core {
             index,
         })))
     }
+}
+
+/// The columns a [`Hit`] is read from (`m` the message, `f` its folder).
+pub(crate) const HIT_COLUMNS: &str = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.to_addrs, m.cc_addrs, f.id as fid, f.name as fname";
+
+/// A search result from a row of [`HIT_COLUMNS`].
+pub(crate) fn hit_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
+    let flags: Vec<String> = serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
+    let (sent_to, sent_to_more) =
+        crate::messages::sent_to(&r.get::<_, String>("to_addrs")?, &r.get::<_, String>("cc_addrs")?);
+    Ok(Hit {
+        id: r.get::<_, i64>("id")?.to_string(),
+        uid: r.get::<_, i64>("uid")?.to_string(),
+        subject: r.get("subject")?,
+        from_name: r.get("from_name")?,
+        from_addr: r.get("from_addr")?,
+        date: store::iso(r.get("date")?),
+        seen: flags.iter().any(|f| f == "\\Seen"),
+        flagged: flags.iter().any(|f| f == "\\Flagged"),
+        answered: flags.iter().any(|f| f == "\\Answered"),
+        has_attachments: r.get("has_attachments")?,
+        size: r.get("size")?,
+        folder_id: r.get::<_, i64>("fid")?.to_string(),
+        folder_name: r.get("fname")?,
+        to_list: sent_to,
+        to_more: sent_to_more,
+    })
 }
 
 #[derive(Default)]

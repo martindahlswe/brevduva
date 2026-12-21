@@ -285,6 +285,14 @@ impl Core {
                 tokio::time::sleep(crate::bodyindex::TICK).await;
             }
         });
+        // search by meaning: the next messages read into its index (nothing when it is off)
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                core.meaning_tick().await;
+            }
+        });
         // calendar copies: changes made offline every half minute, every shown calendar every few minutes
         let every =
             std::env::var("BREVDUVA_DAV_SYNC_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(5 * 60_000);
