@@ -26,6 +26,8 @@ const DEFAULTS = {
   smartSummary: true, smartActions: true, smartWriting: true, smartTranslate: true, smartSearch: true, smartCatchUp: true,
   /** Smart features: a line under the sender when a message proposes a meeting or a time, to add it to the calendar (EventHint.tsx). */
   smartEventHints: true,
+  /** Smart features: "Before this meeting" in an event's details, from the recent mail with its people (MeetingPrep.tsx). */
+  smartMeetingPrep: true,
   /** At the start, offer the crash report the last run left (kept on this computer; nothing is sent by itself). */
   offerCrashReports: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */

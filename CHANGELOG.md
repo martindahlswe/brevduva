@@ -17,9 +17,13 @@ All notable changes to Brevduva are documented here. The format follows
   calendar, Edit… (the usual event form, filled in) and Not now. The model only points at the message's words; the day
   and time are worked out from them by the app, from the day the message was sent, and an end time nobody named is marked
   as guessed.
+- **Before this meeting.** An event's details in the calendar offer Prepare: a few lines from your recent mail with
+  the meeting's people about it (what is to be discussed, open questions, amounts and dates), with the messages they come
+  from, which open on a click. The app chooses the mail by plain rules (the people, the words of the meeting's name, the
+  last 90 days); the model only writes the lines, and a line the mail says nothing of is left out.
 - **Each smart feature can be turned on or off on its own** in Settings › Smart features: summaries and suggested
-  replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, and the offer to
-  add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
+  replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, Before this
+  meeting, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
   button or line anywhere and never gives your mail to the model.
 
 ### Fixed

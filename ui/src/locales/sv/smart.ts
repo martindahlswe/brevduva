@@ -155,5 +155,16 @@ const sv: Catalogue = {
   "A question like “the PDF Johan sent before Christmas” becomes a search.": "En fråga som ”pdf:en Johan skickade före jul” blir en sökning.",
   "The newest unread messages in the Inbox, a line each, from a strip at the top of the list.": "De nyaste olästa meddelandena i inkorgen, en rad vardera, från en rad överst i listan.",
   "A line under the sender when a message proposes a meeting or a time. The model reads the message when you open it; the day and time are worked out from its words, not by the model.": "En rad under avsändaren när ett meddelande föreslår ett möte eller en tid. Modellen läser meddelandet när du öppnar det; dag och tid räknas fram ur orden, inte av modellen.",
+  "Before this meeting": "Inför mötet",
+  "In an event's details: a few lines from your recent mail with its people about it, and the messages they come from.": "I en händelses detaljer: några rader ur din senaste post med deltagarna om mötet, och meddelandena de kommer från.",
+  "Prepare": "Förbered",
+  "Reads your recent mail with these people, on this computer.": "Läser din senaste post med de här personerna, på den här datorn.",
+  "Reading your mail about it": "Läser din post om mötet",
+  "No recent mail about this meeting.": "Ingen ny post om det här mötet.",
+  "Nothing in the mail to point out.": "Inget i posten att ta upp.",
+  "Sources": "Källor",
+  "From {count} messages, read on this computer.": { one: "Från {count} meddelande, läst på den här datorn.", other: "Från {count} meddelanden, lästa på den här datorn." },
+  "Cut short: the model reached its limit.": "Avkortat: modellen nådde sin gräns.",
+  "It can be wrong.": "Det kan vara fel.",
 };
 export default sv;

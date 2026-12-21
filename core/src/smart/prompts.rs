@@ -292,6 +292,14 @@ pub fn catch_up_entry(m: &MailText, chars: usize) -> String {
     format!("From: {}\nSubject: {}\n\n{}", m.from, m.subject, clip(m.text.trim(), chars))
 }
 
+/// "Before this meeting": one to three lines.
+pub fn prep_grammar() -> String {
+    format!(
+        r#"root ::= "{{" ws "\"lines\":" ws "[" ws text ( "," ws text ){{0,2}} ws "]" ws "}}"
+{STRING}"#
+    )
+}
+
 /// A search query.
 pub fn query_grammar() -> String {
     format!(
@@ -481,6 +489,49 @@ pub fn catch_up_prompt(lang: Lang, me: &str, message: &str) -> (String, User) {
                 text("\n---\nThe reader is "),
                 material(me),
                 text(". Write the line about the email above, in English."),
+            ],
+        ),
+    }
+}
+
+/// The system and user messages for "Before this meeting": what the reader should know before a meeting, from the
+/// recent mail with its people about it (`title`: the meeting's name in the calendar).
+pub fn prep_prompt(lang: Lang, me: &str, title: &str, conversation: &str) -> (String, User) {
+    match lang {
+        Lang::Sv => (
+            format!(
+                "Du förbereder läsaren inför ett möte, med hjälp av de senaste mejlen med mötets deltagare. {}\n\
+                 Svara med JSON: {{\"lines\": [...]}}: en till tre korta meningar på svenska, högst 20 ord var, om det läsaren \
+                 behöver veta inför mötet: vad som ska tas upp, frågor som inte är besvarade, vad någon har bett läsaren om, \
+                 och belopp och datum som mejlen nämner. Skriv bara det som står i mejlen.",
+                guard(lang)
+            ),
+            vec![
+                text("Mötet: "),
+                material(title),
+                text("\n\nMejlen, äldst först:\n\n"),
+                material(conversation),
+                text("\n---\nLäsaren är "),
+                material(me),
+                text(". Vad behöver läsaren veta inför mötet? Svara på svenska."),
+            ],
+        ),
+        Lang::En => (
+            format!(
+                "You prepare the reader for a meeting, from the recent emails with the meeting's people. {}\n\
+                 Answer with JSON: {{\"lines\": [...]}}: one to three short sentences in English, at most 20 words each, on \
+                 what the reader needs to know before the meeting: what is to be discussed, questions not answered yet, what \
+                 someone asked the reader for, and amounts and dates the emails name. Write only what the emails say.",
+                guard(lang)
+            ),
+            vec![
+                text("The meeting: "),
+                material(title),
+                text("\n\nThe emails, oldest first:\n\n"),
+                material(conversation),
+                text("\n---\nThe reader is "),
+                material(me),
+                text(". What does the reader need to know before the meeting? Answer in English."),
             ],
         ),
     }

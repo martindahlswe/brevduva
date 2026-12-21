@@ -313,6 +313,16 @@ pub fn catch_up_line(text: &str) -> String {
     tidy(&line, 200)
 }
 
+/// "Before this meeting": up to three lines from the model's answer; `None` when it can't be read.
+pub fn prep(text: &str) -> Option<Vec<String>> {
+    let t = unwrap(text);
+    match object(&t) {
+        Some(o) => Some(strings(o.get("lines"), 3, 200)),
+        // cut off by the token limit: the lines that were finished
+        None => scan_key(&t, "lines").map(|v| strings(Some(&Value::from(v)), 3, 200)),
+    }
+}
+
 /// A proposed meeting from the model's answer; `None` when it can't be read.
 pub fn event(text: &str) -> Option<EventWords> {
     let t = unwrap(text);

@@ -577,7 +577,7 @@ function MailApp() {
       {shown === "calendar" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">{t("Loading…")}</p></main>}>
-            <CalendarApp tools={viewTools} showDay={calendarDay} ask={calendarAsk} onAsked={clearCalendarAsk} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: t("Add a mail account first.") }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
+            <CalendarApp tools={viewTools} onOpenMessage={openMessage} showDay={calendarDay} ask={calendarAsk} onAsked={clearCalendarAsk} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: t("Add a mail account first.") }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
         </div>
       ) : shown === "tasks" ? (

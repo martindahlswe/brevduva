@@ -28,6 +28,7 @@ import { daysBetween, mayDrag, moveBody, moveByDays, moveDates, moveTimed, other
 import { setLastUndo } from "./undoStack.ts";
 import { N_, serverText, t, tn, tNode, useLang } from "./i18n.ts";
 import { TimePicker } from "./TimePicker.tsx";
+import { MeetingPrep } from "./MeetingPrep.tsx";
 
 /**
  * The calendar: the events of the calendars connected under Settings > Calendars and contacts (Nextcloud or any CalDAV server),
@@ -53,7 +54,7 @@ const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return
 
 /** `tools`: the place in the app's header for this view's search and Refresh (the same place in every view). */
 /** `ask`: open an event's panel, or New event (from a desktop app's menu bar); `onAsked` once done. */
-export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose, tools, ask, onAsked }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null; onCompose?: (to: string, subject: string) => void; tools?: HTMLElement | null;
+export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose, onOpenMessage, tools, ask, onAsked }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null; onCompose?: (to: string, subject: string) => void; onOpenMessage?: (id: string) => void; tools?: HTMLElement | null;
   ask?: { n: number; open?: CalEvent; create?: boolean } | null; onAsked?: () => void }) {
   const hint = useHints(); // re-rendered when Settings changes a shortcut
   const toast = useToast();
@@ -461,7 +462,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       {selected && <Resizer side="after" cssVar="--cal-panel-w" storageKey="brevduva.w.calPanel" min={280} max={720} label={t("Resize event panel")} />}
       {selected && (
         <EventPanel event={selected} calendar={calName(selected.calendarId)} onClose={() => setSelected(null)}
-          onEdit={() => setEditor({ event: selected })} onDelete={() => remove(selected)} onExport={() => exportEvent(selected)} onAnswer={answer} />
+          onEdit={() => setEditor({ event: selected })} onDelete={() => remove(selected)} onExport={() => exportEvent(selected)} onAnswer={answer} onOpenMessage={onOpenMessage} />
       )}
       {navOpen && <div className="scrim cal-scrim" onClick={onCloseNav} />}
       {editor && (
@@ -791,7 +792,7 @@ function Agenda({ from, to, events, meet, onOpen, empty = t("Nothing in the next
 
 // ---- one event ----
 const ANSWERS: { value: "ACCEPTED" | "TENTATIVE" | "DECLINED"; label: string }[] = [{ value: "ACCEPTED", label: N_("Going") }, { value: "TENTATIVE", label: N_("Maybe") }, { value: "DECLINED", label: N_("Not going") }];
-function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onExport: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
+function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, onAnswer, onOpenMessage }: { event: CalEvent; calendar?: CalInfo; onOpenMessage?: (id: string) => void; onClose: () => void; onEdit: () => void; onDelete: () => void; onExport: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
   const hint = useHints(); // re-rendered when Settings changes a shortcut
   const toast = useToast();
   const meeting = talkLinkIn(ncBaseUrls(useNc()), e.location, e.description); // a Talk meeting on one of the user's own Nextclouds
@@ -854,6 +855,7 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, o
           </div>
         )}
         {notes && <p className="cal-desc">{notes}</p>}
+        <MeetingPrep event={e} onOpenMessage={onOpenMessage} />
         {people.length > 0 && (
           <div className="cal-people">
             <div className="cal-sec-head">{tn("{count} person", "{count} people", people.length)}</div>

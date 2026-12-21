@@ -15,6 +15,7 @@
 
 pub mod models;
 pub mod parse;
+pub mod prep;
 pub mod prompts;
 pub mod when;
 
@@ -87,6 +88,7 @@ fn limits(kind: Kind) -> Limits {
         Kind::Event => Limits { tokens: 160, time: Duration::from_secs(60), temperature: 0.0 },
         // for each message (one line at a time)
         Kind::CatchUp => Limits { tokens: 64, time: Duration::from_secs(30), temperature: 0.0 },
+        Kind::Prep => Limits { tokens: 260, time: Duration::from_secs(90), temperature: 0.1 },
     }
 }
 
@@ -103,6 +105,8 @@ pub enum Kind {
     /// Catch up: the Inbox's new messages, a line each, sorted into needs a reply, dates and FYI.
     #[serde(rename = "catchup")]
     CatchUp,
+    /// "Before this meeting": a few lines from the recent mail with a meeting's people about it (prep.rs finds it).
+    Prep,
 }
 
 /// The longest draft writing help reads (characters).
@@ -315,6 +319,16 @@ fn mail_question(
     }
 }
 
+/// The question for "Before this meeting": the meeting's name and its mail, in the model's budget.
+fn prep_question(model: &Model, mails: &[MailText], lang: Lang, me: &str, title: &str) -> (String, prompts::User) {
+    let l = limits(Kind::Prep);
+    let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
+    let count = |s: &str| model.count_tokens(s);
+    let mails = prompts::mark_reader(mails, me);
+    let text = prompts::conversation(&mails, budget, &count);
+    prompts::prep_prompt(lang, me, title, &text)
+}
+
 /// What the app itself knows of the newest message, besides its words (the model can't tell these well).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Signals {
@@ -406,7 +420,7 @@ fn fit_actions(actions: &mut Vec<parse::Action>, today: &str, signals: &Signals)
 
 /// Whether answers of this kind are kept (by conversation, newest message and model).
 fn kept(kind: Kind) -> bool {
-    matches!(kind, Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp)
+    matches!(kind, Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp | Kind::Prep)
 }
 
 /// Catch up's lines, one question per message (a small model given several at once mixes them up), each in its
@@ -951,8 +965,9 @@ impl Core {
             Some("write") => Some(Kind::Write),
             Some("event") => Some(Kind::Event),
             Some("catchup") => Some(Kind::CatchUp),
+            Some("prep") => Some(Kind::Prep),
             _ => {
-                i.issue(&["kind"], "Expected summary, actions, query, write, event or catchup");
+                i.issue(&["kind"], "Expected summary, actions, query, write, event, catchup or prep");
                 None
             }
         };
@@ -962,6 +977,9 @@ impl Core {
         let to = i.string("to").unwrap_or_default();
         let ids = i.strings("messageIds");
         let question = i.string("question").unwrap_or_default();
+        // "Before this meeting": the event's name and its people's addresses
+        let title = i.string("title").unwrap_or_default();
+        let people = i.strings("people");
         let account = i.string("accountId").unwrap_or_default();
         let refresh = i.bool("refresh").unwrap_or(false);
         let cached_only = i.bool("cachedOnly").unwrap_or(false);
@@ -980,6 +998,9 @@ impl Core {
             Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp if ids.is_empty() => {
                 return Err(refuse(Refusal::BadInput, "Which messages?"));
             }
+            Kind::Prep if title.trim().is_empty() || title.chars().count() > 300 || people.len() > 200 => {
+                return Err(refuse(Refusal::BadInput, "Which meeting?"));
+            }
             _ if ids.iter().any(|x| !x.chars().all(|c| c.is_ascii_digit()) || x.is_empty()) => {
                 return Err(refuse(Refusal::BadInput, "Which messages?"));
             }
@@ -995,6 +1016,12 @@ impl Core {
             _ => WriteAsk::default(),
         };
         let chosen = self.chosen().await?;
+        // the meeting's mail, found by the app (its name goes where a question would)
+        let (ids, question) = if kind == Kind::Prep {
+            (self.meeting_mail(&title, &people).await?, title.trim().to_string())
+        } else {
+            (ids, question)
+        };
         // the newest messages count most; the conversation's first one says what it's about
         // (Catch up: the newest ones, which come first)
         let ids: Vec<String> = if kind == Kind::CatchUp {
@@ -1004,7 +1031,18 @@ impl Core {
         } else {
             ids
         };
-        let key = cache_key(kind, &chosen.id, &ids);
+        let key = if kind == Kind::Prep {
+            // the meeting's name too (hashed: the keys are not sealed)
+            use sha2::{Digest, Sha256};
+            let h = Sha256::digest(question.to_lowercase().as_bytes());
+            format!(
+                "{}:{}",
+                cache_key(kind, &chosen.id, &ids),
+                h.iter().take(6).map(|b| format!("{b:02x}")).collect::<String>()
+            )
+        } else {
+            cache_key(kind, &chosen.id, &ids)
+        };
         let id = store::new_id();
         let limits = limits(kind);
         // Catch up asks once for each message
@@ -1028,6 +1066,11 @@ impl Core {
         }
         if cached_only {
             return Ok(json!({ "job": null }));
+        }
+        // no mail about the meeting: nothing to ask the model
+        if kind == Kind::Prep && ids.is_empty() {
+            let result = json!({ "lines": [], "sources": [], "language": "", "cut": false, "seconds": 0.0 });
+            return Ok(json!({ "job": JobView { status: "done", result: Some(result), ..view } }));
         }
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -1265,11 +1308,21 @@ impl Core {
         }
         self.smart().uses.fetch_add(1, Ordering::SeqCst);
         let today = brevduva_time::format_local(brevduva_time::now_ms(), "%Y-%m-%d (%A)");
+        // "Before this meeting": the mail's words (its lines are checked against them) and the messages read
+        let (mut prep_words, mut sources): (String, Vec<Value>) = (String::new(), Vec::new());
         // the mail first (it may not be there), then the model (it counts the mail's tokens)
         let read = match kind {
-            Kind::Summary | Kind::Actions | Kind::Write | Kind::Event if !ids.is_empty() => {
+            Kind::Summary | Kind::Actions | Kind::Write | Kind::Event | Kind::Prep if !ids.is_empty() => {
                 self.set_status(id, "reading");
                 let m = self.material(ids).await?;
+                if kind == Kind::Prep {
+                    prep_words = m.0.iter().map(|x| format!("{} {}", x.subject, x.text).to_lowercase()).collect();
+                    sources = ids
+                        .iter()
+                        .zip(&m.0)
+                        .map(|(id, x)| json!({ "id": id, "from": x.from, "subject": x.subject, "date": x.date }))
+                        .collect();
+                }
                 if !self.going_on(cancel).await {
                     return Ok(None);
                 }
@@ -1344,6 +1397,10 @@ impl Core {
                     let (s, u) = event_question(&model, &mails, lang, &me);
                     let newest = mails.last().cloned().unwrap_or_default();
                     (s, u, prompts::event_grammar(), lang, owner, Signals { newest: Some(newest), ..signals })
+                }
+                Some((mails, lang, me, owner, signals)) if kind == Kind::Prep => {
+                    let (s, u) = prep_question(&model, &mails, lang, &me, question);
+                    (s, u, prompts::prep_grammar(), lang, owner, signals)
                 }
                 Some((mails, lang, me, owner, signals)) => {
                     let (s, u, g) = mail_question(&model, kind, &mails, lang, &me, &today);
@@ -1428,6 +1485,12 @@ impl Core {
                 let today = brevduva_time::local_now().date();
                 let event = signals.newest.as_ref().and_then(|m| fit_event(&words, m, &signals, today));
                 json!({ "event": event, "language": code, "seconds": out.elapsed.as_secs_f32() })
+            }
+            Kind::Prep => {
+                let lines = parse::prep(&out.text)
+                    .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                let lines = prep::fit_prep(lines, &prep_words);
+                json!({ "lines": lines, "sources": sources, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Query => {
                 let made = parse::query(&out.text).unwrap_or_default();
@@ -1621,6 +1684,43 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         core.unload_smart_model();
         assert!(lock(&core.smart().loaded).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_meeting_with_no_mail_about_it_gets_no_brief_and_no_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.set_smart(json!({ "enabled": true, "model": "qwen2.5-1.5b" })).await.unwrap();
+        let e = core.start_smart_job(json!({ "kind": "prep", "title": "  ", "people": [] })).await.unwrap_err();
+        assert!(e.to_string().contains("Which meeting?"), "{e}");
+        // the model "downloaded" (never loaded: there is no mail to read)
+        let m = models::find("qwen2.5-1.5b").unwrap();
+        std::fs::create_dir_all(core.models_dir()).unwrap();
+        std::fs::write(core.models_dir().join(m.file), b"not a model").unwrap();
+        let r = core
+            .start_smart_job(json!({ "kind": "prep", "title": "Q1 planning review", "people": ["sara@x.test"] }))
+            .await
+            .unwrap();
+        assert_eq!(r["job"]["status"], "done");
+        assert_eq!(r["job"]["result"]["lines"], json!([]));
+        assert_eq!(r["job"]["result"]["sources"], json!([]));
+        assert!(lock(&core.smart().loaded).is_none());
+    }
+
+    #[test]
+    fn a_brief_is_read_from_the_model_s_answer() {
+        assert_eq!(
+            parse::prep(r#"{"lines": ["Sara wants to go through the Q1 plan.", "none", "Erik brings the numbers."]}"#),
+            Some(vec!["Sara wants to go through the Q1 plan.".to_string(), "Erik brings the numbers.".to_string()])
+        );
+        // cut off: the lines that were finished
+        assert_eq!(
+            parse::prep(r#"{"lines": ["The quote expires 15 Jan.", "Anna ask"#).unwrap()[0],
+            "The quote expires 15 Jan."
+        );
+        assert!(prompts::prep_grammar().contains("\\\"lines\\\":"));
+        let (system, _) = prompts::prep_prompt(Lang::Sv, "Me", "Budget", "…");
+        assert!(system.contains("svenska"));
     }
 
     #[tokio::test]
@@ -2105,6 +2205,18 @@ mod tests {
         assert_eq!(lang, Lang::Sv);
         let (s, u) = prompts::summary_prompt(lang, "Me <me@example.com>", &text);
         eprintln!("parsed: {:#?}", parse::summary(&ask(Kind::Summary, s, u, prompts::summary_grammar())));
+        // "Before this meeting", from two conversations with its people
+        let prep = vec![
+            MailText { from: "Sara Nilsson <sara@example.com>".into(), to: "me@example.com".into(), date: "2026-12-21 09:12".into(), subject: "Planning review next week?".into(),
+                text: "Hi,\n\nShall we go through the Q1 plan on Thursday at 14 in Saturnus? Erik, please bring the numbers for the heating project.\n\nSara".into() },
+            MailText { from: "Erik Holm <erik@example.com>".into(), to: "me@example.com".into(), date: "2026-12-17 15:00".into(), subject: "Quote: heat pump, Storgatan 4".into(),
+                text: "Hello,\n\nAttached is the quote for the heat pump: 148,500 SEK including installation. It is valid until 15 January.\n\nErik".into() },
+        ];
+        let text = prompts::conversation(&prep, BUDGET, &count);
+        let (s, u) = prompts::prep_prompt(Lang::En, "Me <me@example.com>", "Q1 planning review", &text);
+        let lines = parse::prep(&ask(Kind::Prep, s, u, prompts::prep_grammar())).expect("lines");
+        let words: String = prep.iter().map(|m| format!("{} {}", m.subject, m.text).to_lowercase()).collect();
+        eprintln!("parsed: {:#?}", prep::fit_prep(lines, &words));
         let q = "the PDF Johan sent before Christmas";
         let (s, u) = prompts::query_prompt(prompts::language(q), "2026-12-12 (Saturday)", q);
         let made = parse::query(&ask(Kind::Query, s, u, prompts::query_grammar())).unwrap_or_default();

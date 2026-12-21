@@ -26,7 +26,7 @@ export interface SmartStatus {
 
 export interface Summary { summary: string; decisions: string[]; questions: string[]; deadlines: string[]; replies: string[] }
 export interface Action { task: string; due: string | null }
-export type JobKind = "summary" | "actions" | "query" | "write" | "event" | "catchup";
+export type JobKind = "summary" | "actions" | "query" | "write" | "event" | "catchup" | "prep";
 export interface SummaryResult { summary: Summary; language: string; cut: boolean; seconds: number }
 export interface ActionsResult { actions: Action[]; language: string; cut: boolean; seconds: number }
 export interface QueryResult { query: string; made: string; dropped: string[]; fallback: boolean }
@@ -83,7 +83,7 @@ export function useSmart(): SmartStatus | null {
 export const useSmartReady = () => modelReady(useSmart());
 
 /** One smart feature, which can be turned off on its own (Settings › Smart features). */
-export type SmartFeature = "smartSummary" | "smartActions" | "smartWriting" | "smartTranslate" | "smartSearch" | "smartCatchUp" | "smartEventHints";
+export type SmartFeature = "smartSummary" | "smartActions" | "smartWriting" | "smartTranslate" | "smartSearch" | "smartCatchUp" | "smartEventHints" | "smartMeetingPrep";
 /** The features as Settings lists them: those that run only when asked, then the one that runs by itself. */
 export const SMART_FEATURES: { key: SmartFeature & keyof Prefs; icon: "list" | "check" | "edit" | "thread" | "search" | "inbox" | "calendar"; name: string; about: string; byItself?: boolean }[] = [
   { key: "smartSummary", icon: "list", name: N_("Summaries and suggested replies"), about: N_("Summarize in a conversation; three short replies to start from.") },
@@ -91,6 +91,7 @@ export const SMART_FEATURES: { key: SmartFeature & keyof Prefs; icon: "list" | "
   { key: "smartWriting", icon: "edit", name: N_("Writing help"), about: N_("Draft a reply, rewrite or translate what you write, in the composer.") },
   { key: "smartTranslate", icon: "thread", name: N_("Translate messages"), about: N_("Translate a message you read into another language.") },
   { key: "smartSearch", icon: "search", name: N_("Search in plain words"), about: N_("A question like “the PDF Johan sent before Christmas” becomes a search.") },
+  { key: "smartMeetingPrep", icon: "calendar", name: N_("Before this meeting"), about: N_("In an event's details: a few lines from your recent mail with its people about it, and the messages they come from.") },
   { key: "smartCatchUp", icon: "inbox", name: N_("Catch up"), about: N_("The newest unread messages in the Inbox, a line each, from a strip at the top of the list.") },
   { key: "smartEventHints", icon: "calendar", name: N_("Offer to add meetings to the calendar"), about: N_("A line under the sender when a message proposes a meeting or a time. The model reads the message when you open it; the day and time are worked out from its words, not by the model."), byItself: true },
 ];
