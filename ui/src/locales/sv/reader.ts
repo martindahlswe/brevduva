@@ -105,6 +105,9 @@ const sv: Catalogue = {
   "{count} people": { one: "{count} person", other: "{count} personer" },
   "Collapse all": "Fäll ihop alla",
   "Expand all": "Fäll ut alla",
+  "Newest at the top": "Nyaste överst",
+  "Newest at the bottom": "Nyaste underst",
+  "Change the order of the messages in conversations (also in Settings › Reading)": "Ändra ordningen på meddelandena i konversationer (finns också i Inställningar › Läsning)",
   "Delete conversation forever…": "Radera konversationen för alltid…",
   "Delete conversation": "Radera konversationen",
 

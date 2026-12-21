@@ -6,6 +6,12 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Newest message at the top or at the bottom of a conversation.** Settings › Reading has "In an opened
+  conversation": oldest first with the newest at the bottom (as before), or newest first at the top. A button above
+  every opened conversation switches it too, and the choice is remembered.
+
 ## [1.6.4] - 2026-12-21
 
 ### Fixed
