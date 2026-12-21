@@ -305,7 +305,10 @@ pub fn window_gone(label: &str) {
 
 /// Stops the core: the window's requests get 503 from now on.
 pub fn stop(app: &AppHandle) {
-    app.state::<Shared>().core.lock().unwrap().take();
+    if let Some(r) = app.state::<Shared>().core.lock().unwrap().take() {
+        // the smart features' model goes first: left loaded, llama.cpp's Metal backend aborts the app as it exits
+        r.adapter.core().unload_smart_model();
+    }
 }
 
 /// A download the page asked for on the app's scheme: it went to a same-origin `/api/…` address answered with

@@ -26,6 +26,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 - Smart features turned on (or a model downloaded) in the Settings window work in the mail window at once, without
   restarting the app.
+- Quitting the app on a Mac with the smart features' model loaded no longer ends in a crash: the model is let go
+  first.
 
 ## [1.6.4] - 2026-12-21
 

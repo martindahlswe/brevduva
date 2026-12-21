@@ -930,6 +930,14 @@ impl Core {
         lock(&self.smart().loaded).take();
     }
 
+    /// Lets the model go now, for an app that is quitting: llama.cpp's Metal backend aborts the process at exit when a
+    /// model is still loaded then (its device is freed by the C++ runtime with the model's buffers still on it). An
+    /// answer being written when this is called keeps its own copy until it ends; the quitting app stops it with the
+    /// process.
+    pub fn unload_smart_model(&self) {
+        self.unload();
+    }
+
     /// `POST /api/smart/jobs`: asks the model something, in the background. `kind` "summary" or "actions" with
     /// `messageIds` (a conversation, oldest first), or "query" with `question` and `accountId`. A summary or list of
     /// actions given before for the same messages comes back at once (`refresh` asks again; `cachedOnly` only looks,
@@ -1605,6 +1613,14 @@ mod tests {
         ] {
             assert!(!asks_reader(s), "{s}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_quitting_app_can_let_the_model_go_when_none_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.unload_smart_model();
+        assert!(lock(&core.smart().loaded).is_none());
     }
 
     #[tokio::test]
