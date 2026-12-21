@@ -211,6 +211,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/nextcloud/connections/{id}", patch(routes::nextcloud_change))
         .route("/api/nextcloud/accounts/{id}", put(routes::set_account_nextcloud))
         .route("/api/nextcloud/files", get(routes::nextcloud_files))
+        .route("/api/nextcloud/meeting-files", get(routes::nextcloud_meeting_files))
         .route("/api/nextcloud/files/attach", post(routes::nextcloud_attach))
         .route("/api/nextcloud/integrations", get(routes::nextcloud_integrations))
         .route("/api/nextcloud/calendars", get(routes::nextcloud_calendars))

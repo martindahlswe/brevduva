@@ -20,7 +20,8 @@ All notable changes to Brevduva are documented here. The format follows
 - **Before this meeting.** An event's details in the calendar offer Prepare: a few lines from your recent mail with
   the meeting's people about it (what is to be discussed, open questions, amounts and dates), with the messages they come
   from, which open on a click. The app chooses the mail by plain rules (the people, the words of the meeting's name, the
-  last 90 days); the model only writes the lines, and a line the mail says nothing of is left out.
+  last 90 days); the model only writes the lines, and a line the mail says nothing of is left out. With a Nextcloud
+  connected, files there named like the meeting are listed too (found by Nextcloud's own search), and open on a click.
 - **Search by meaning.** Settings › Smart features › Search by meaning: a small model (Qwen3 Embedding 0.6B, 0.6 GB,
   downloaded only when you press Download) reads each message once, newest first, in the background, so a search also
   shows the messages closest in meaning under its results ("the heating at the summer house" finds "heat pump for the

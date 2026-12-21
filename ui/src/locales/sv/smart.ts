@@ -168,6 +168,7 @@ const sv: Catalogue = {
   "No recent mail about this meeting.": "Ingen ny post om det här mötet.",
   "Nothing in the mail to point out.": "Inget i posten att ta upp.",
   "Sources": "Källor",
+  "Files in Nextcloud": "Filer i Nextcloud",
   "From {count} messages, read on this computer.": { one: "Från {count} meddelande, läst på den här datorn.", other: "Från {count} meddelanden, lästa på den här datorn." },
   "Cut short: the model reached its limit.": "Avkortat: modellen nådde sin gräns.",
   "It can be wrong.": "Det kan vara fel.",

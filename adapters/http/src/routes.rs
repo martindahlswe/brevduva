@@ -1379,6 +1379,15 @@ pub(crate) struct PathQuery {
     nc: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct TitleQuery {
+    title: Option<String>,
+}
+
+pub(crate) async fn nextcloud_meeting_files(State(app): Shared, Query(q): Query<TitleQuery>) -> Response {
+    answer(app.core.nextcloud_meeting_files(q.title.as_deref()).await)
+}
+
 pub(crate) async fn nextcloud_files(State(app): Shared, Query(q): Query<PathQuery>) -> Response {
     answer(app.core.nextcloud_files(q.path.as_deref(), q.nc.as_deref().filter(|s| !s.is_empty())).await)
 }

@@ -11,8 +11,10 @@ import { fmtShortDate } from "./format.ts";
  * "Before this meeting" (smart features) in an event's details: a few lines from your recent mail with the meeting's
  * people about it, and the messages they come from. The app chooses the mail by plain rules (core smart/prep.rs: the
  * people, words of the meeting's name, the last 90 days); the model only writes the lines, and a line the mail says
- * nothing of is left out. Made when you press Prepare (an answer made before shows at once).
+ * nothing of is left out. Made when you press Prepare (an answer made before shows at once). Files in your Nextcloud
+ * named like the meeting are listed under it too (found by Nextcloud's own search, core cloud/meeting_files.rs).
  */
+export interface PrepFile { name: string; path: string; url: string; where: string }
 export interface PrepSource { id: string; from: string; subject: string; date: string }
 export interface PrepResult { lines: string[]; sources: PrepSource[]; language: string; cut: boolean; seconds: number }
 
@@ -37,6 +39,7 @@ export function MeetingPrep({ event: e, onOpenMessage }: { event: CalEvent; onOp
   const ready = useSmartFeature("smartMeetingPrep");
   const [job, setJob] = useState<Job<PrepResult> | null>(null);
   const [result, setResult] = useState<PrepResult | null>(null);
+  const [files, setFiles] = useState<PrepFile[]>([]);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const running = useRef<Running<PrepResult> | null>(null);
@@ -55,6 +58,17 @@ export function MeetingPrep({ event: e, onOpenMessage }: { event: CalEvent; onOp
       .catch(() => {});
     return () => { live = false; running.current?.cancel(); running.current = null; };
   }, [key, fits]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the meeting's files in Nextcloud, once there is a brief (a search, not the model)
+  const made = !!result;
+  useEffect(() => {
+    setFiles([]);
+    if (!fits || !made) return;
+    let live = true;
+    api<{ files: PrepFile[] }>(`/nextcloud/meeting-files?title=${encodeURIComponent(e.title)}`)
+      .then((r) => { if (live) setFiles(r.files.filter((f) => /^https?:\/\//i.test(f.url))); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [e.title, fits, made]);
 
   if (!fits) return null;
   const ask = (refresh = false) => {
@@ -92,6 +106,18 @@ export function MeetingPrep({ event: e, onOpenMessage }: { event: CalEvent; onOp
       )}
       {err && <div className="note error" role="alert">{err}</div>}
       {result && !result.sources.length && <p className="hint sm">{t("No recent mail about this meeting.")}</p>}
+      {result && files.length > 0 && (
+        <div className="prep-sources" role="group" aria-label={t("Files in Nextcloud")}>
+          <div className="field-label">{t("Files in Nextcloud")}</div>
+          {files.map((f) => (
+            <a key={f.url} className="prep-source" href={f.url} target="_blank" rel="noopener noreferrer" title={f.path || f.name}>
+              <Icon name="file" size={13} />
+              <span className="subj">{f.name}</span>
+              {f.where && <span className="hint sm">· {f.where}</span>}
+            </a>
+          ))}
+        </div>
+      )}
       {result && result.sources.length > 0 && (
         <>
           {result.lines.length > 0

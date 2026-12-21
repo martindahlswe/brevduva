@@ -75,6 +75,7 @@
 .prep-source { display: flex; align-items: baseline; gap: 6px; border: 0; background: none; color: var(--c-text); font: inherit; text-align: left; padding: 3px 4px; margin: 0 -4px; border-radius: var(--r-sm); cursor: pointer; min-width: 0; }
 .prep-source:hover:not(:disabled) { background: var(--c-hover); }
 .prep-source:disabled { cursor: default; }
+a.prep-source { text-decoration: none; }
 .prep-source .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .prep-source .hint { white-space: nowrap; flex: none; }
 .prep-source svg { flex: none; align-self: center; color: var(--c-muted); }

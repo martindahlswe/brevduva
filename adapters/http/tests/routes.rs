@@ -430,6 +430,13 @@ async fn smart_features_have_routes_of_their_own() {
     let r = app.clone().oneshot(get("/api/accounts/a/search/meaning?q=heating", Some(TOKEN))).await.unwrap();
     assert_eq!(json(r).await["available"], false);
     assert_eq!(app.clone().oneshot(get("/api/smart/meaning", None)).await.unwrap().status(), StatusCode::FORBIDDEN);
+    // a meeting's files in Nextcloud: none without a Nextcloud
+    let r = app.clone().oneshot(get("/api/nextcloud/meeting-files?title=Q1%20planning", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "connected": false, "files": [] }));
+    assert_eq!(
+        app.clone().oneshot(get("/api/nextcloud/meeting-files?title=x", None)).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
     // on, with no model downloaded
     let r = app
         .clone()

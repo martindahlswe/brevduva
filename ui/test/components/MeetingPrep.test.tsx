@@ -93,3 +93,29 @@ test("nothing when the feature is off", async () => {
   assert.ok(!calls.some((c) => c.path === "/smart/jobs"), "the mail isn't read");
   setPref("smartMeetingPrep", true);
 });
+
+test("files in Nextcloud named like the meeting are listed with the brief, as links (web addresses only)", async () => {
+  const calls = mockApi(routes(BRIEF, BRIEF, {
+    "GET /nextcloud/meeting-files": { connected: true, files: [
+      { name: "Q1 planning.xlsx", path: "/Documents/Q1 planning.xlsx", url: "https://nc.example.test/f/1", where: "in Documents" },
+      { name: "bad.pdf", path: "/bad.pdf", url: "javascript:alert(1)", where: "" },
+    ] },
+  }));
+  await loadSmart();
+  show(<MeetingPrep event={EVENT} />);
+  const files = await screen.findByRole("group", { name: "Files in Nextcloud" });
+  const links = files.querySelectorAll("a");
+  assert.equal(links.length, 1);
+  assert.equal(links[0]!.getAttribute("href"), "https://nc.example.test/f/1");
+  assert.match(links[0]!.textContent ?? "", /Q1 planning\.xlsx\s*· in Documents/);
+  assert.equal(calls.find((c) => c.path.startsWith("/nextcloud/meeting-files"))?.path, "/nextcloud/meeting-files?title=Q1%20planning%20review");
+});
+
+test("no files are looked for before there is a brief", async () => {
+  const calls = mockApi(routes(null, BRIEF, { "GET /nextcloud/meeting-files": { connected: true, files: [] } }));
+  await loadSmart();
+  show(<MeetingPrep event={EVENT} />);
+  await screen.findByRole("button", { name: "Prepare" });
+  await settle();
+  assert.ok(!calls.some((c) => c.path.startsWith("/nextcloud/meeting-files")));
+});
