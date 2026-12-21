@@ -6,7 +6,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The longest value an action may hold (a folder path for "move", an address for "forward").
+/// The longest value an action may hold (a folder path for "move" and "copy", an address for "forward").
 pub const MAX_ACTION_VALUE: usize = 200;
 pub const SCRIPT_NAME: &str = "ncmail";
 
@@ -19,7 +19,8 @@ const OPS: [&str; 10] =
 const ADDRESS_FIELDS: [&str; 3] = ["from", "to", "cc"];
 /// The longest header name a condition may test.
 const MAX_HEADER: usize = 100;
-const ACTIONS: [&str; 7] = ["move", "read", "star", "label", "discard", "forward", "stop"];
+/// "copy": into a folder as well, the message staying where it is (and going on to later rules).
+const ACTIONS: [&str; 8] = ["move", "copy", "read", "star", "label", "discard", "forward", "stop"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Vacation {
@@ -469,7 +470,7 @@ pub fn unsupported(script: &str, server: &[String]) -> Option<String> {
             "imap4flags" => {
                 "Your mail server doesn't support filters that mark messages as read, starred or labelled.".to_string()
             }
-            "copy" => "Your mail server doesn't support filters that forward a copy.".to_string(),
+            "copy" => "Your mail server doesn't support filters that forward a copy or copy to a folder.".to_string(),
             "body" => "Your mail server's filters can't look at the message text.".to_string(),
             other => format!("Your mail server doesn't support the Sieve extension \"{other}\"."),
         };
@@ -557,6 +558,7 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
         let mut flags: Vec<String> = Vec::new();
         let (mut folder, mut discard, mut stop) = (String::new(), false, false);
         let mut extra: Vec<String> = Vec::new();
+        let mut copies: Vec<String> = Vec::new();
         for a in &r.actions {
             match a.kind.as_str() {
                 "read" => flags.push("\\Seen".into()),
@@ -568,6 +570,12 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
                 "forward" if is_address(&a.value) => {
                     add(&mut need, "copy");
                     extra.push(format!("redirect :copy {};", q(&a.value)));
+                }
+                "copy" if !a.value.is_empty() => {
+                    add(&mut need, "copy");
+                    add(&mut need, "fileinto");
+                    add(&mut need, "mailbox");
+                    copies.push(brevduva_mail::mailbox::plain_name(&a.value));
                 }
                 "stop" => stop = true,
                 _ => {}
@@ -592,6 +600,10 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
                 acts.push(format!("fileinto :create{fl} {};", q(&folder)));
             } else if !flags.is_empty() {
                 acts.push(format!("keep{fl};"));
+            }
+            // a copy into each folder, marked as the message is
+            for c in &copies {
+                acts.push(format!("fileinto :copy :create{fl} {};", q(c)));
             }
             acts.extend(extra);
             // a message that was filed doesn't go on to later rules
@@ -863,6 +875,7 @@ mod tests {
                         Action { kind: "move".into(), value: "Lists/Rust".into() },
                         Action { kind: "read".into(), value: String::new() },
                         Action { kind: "label".into(), value: "work".into() },
+                        Action { kind: "copy".into(), value: "Archive/2026".into() },
                         Action { kind: "forward".into(), value: "me@example.org".into() },
                     ],
                 },

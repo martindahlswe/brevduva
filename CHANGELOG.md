@@ -8,9 +8,58 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Added
 
+- **Catch up.** With smart features on and a few unread messages in the Inbox, a line at the top of the list opens
+  Catch up in the reading pane: the newest unread messages (up to 12), a line each, under Needs a reply, Dates and FYI.
+  Newsletters, no-reply senders and mail that may be forged go under FYI from their headers, without the model, and can
+  be marked read at once. A line opens its message.
+- **Add a proposed meeting to the calendar.** When a message proposes a meeting or a time ("Thursday next week at 2",
+  "torsdag 7 januari kl 14–15"), a quiet line under the sender shows it with whether you're free, and offers Add to
+  calendar, Edit… (the usual event form, filled in) and Not now. The model only points at the message's words; the day
+  and time are worked out from them by the app, from the day the message was sent, and an end time nobody named is marked
+  as guessed.
+- **Before this meeting.** An event's details in the calendar offer Prepare: a few lines from your recent mail with
+  the meeting's people about it (what is to be discussed, open questions, amounts and dates), with the messages they come
+  from, which open on a click. The app chooses the mail by plain rules (the people, the words of the meeting's name, the
+  last 90 days); the model only writes the lines, and a line the mail says nothing of is left out. With a Nextcloud
+  connected, files there named like the meeting are listed too (found by Nextcloud's own search), and open on a click.
+- **Search by meaning.** Settings › Smart features › Search by meaning: a small model (Qwen3 Embedding 0.6B, 0.6 GB,
+  downloaded only when you press Download) reads each message once, newest first, in the background, so a search also
+  shows the messages closest in meaning under its results ("the heating at the summer house" finds "heat pump for the
+  cottage", in Swedish or English). It reads the subject, the sender and the start of the text where "Search inside
+  message text" is on. The word search stays as it is. Turning it off deletes what it read. On battery it reads only
+  new mail; the older mail waits until the computer is plugged in. The database gets a new
+  table for it (migration 34).
+- **Filters in plain words.** Settings › Filters › Describe a filter: write what you want ("Put invoices from
+  kraft-example.test in Bills and mark them read") and the smart model turns it into a rule of the editor's own kind,
+  shown as When and Then. Brevduva checks it with its own Sieve code, keeps only tests and actions your words ask for,
+  says what a filter can't do (amounts, deleting, forwarding, replying, attachments) and tries the rule on the last
+  year of your mail before you add it. Add puts it in your filter list unsaved; Save there saves it as any rule.
+- **Copy to folder in filters.** A filter can now put a copy of a message in a folder and leave it where it is (and go
+  on to later rules). Choose Copy to folder in the editor, or write "copy … to" in plain words. Your mail server needs
+  the Sieve copy extension, as it already does for Send a copy to.
+- **New contact details from signatures.** When someone in your contacts signs a message with a phone number, title
+  or company their card doesn't have, a line under the sender says so ("New in Erik's signature: mobile number and
+  title"). Review… shows each with a box to tick, and Update contact saves the card the usual way. Phone numbers are
+  read by Brevduva's own code, and the model only picks out the title and company, which must be the signature's own
+  words. A signature seen before isn't read again. "Never for …" stops it for that person.
+- **What's new in a conversation.** A conversation you had read part of, with new messages since, gets a What's new
+  button next to Summarize. It sums up only the new messages, with the last one you read as background, so it doesn't
+  repeat what you already know.
+- **Each smart feature can be turned on or off on its own** in Settings › Smart features: summaries and suggested
+  replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, Before this
+  meeting, filters in plain words, new contact details from signatures, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
+  button or line anywhere and never gives your mail to the model.
+
 - **Newest message at the top or at the bottom of a conversation.** Settings › Reading has "In an opened
   conversation": oldest first with the newest at the bottom (as before), or newest first at the top. A button above
   every opened conversation switches it too, and the choice is remembered.
+
+### Fixed
+
+- Smart features turned on (or a model downloaded) in the Settings window work in the mail window at once, without
+  restarting the app.
+- Quitting the app on a Mac with the smart features' model loaded no longer ends in a crash: the model is let go
+  first.
 
 ## [1.6.4] - 2026-12-21
 

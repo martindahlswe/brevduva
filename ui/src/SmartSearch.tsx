@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useActions } from "./commands.ts";
 import { Icon } from "./icons.tsx";
 import { serverText, t, tNode } from "./i18n.ts";
-import { jobWords, runJob, useSmartReady, type Job, type QueryResult, type Running } from "./smart.ts";
+import { jobWords, runJob, useSmartFeature, type Job, type QueryResult, type Running } from "./smart.ts";
 import "./smart.css";
 
 /**
@@ -21,7 +21,7 @@ export interface Ask {
 }
 
 export function useAsk(search: (q: string) => void, focus: () => void): Ask {
-  const ready = useSmartReady();
+  const ready = useSmartFeature("smartSearch");
   const [on, setOnState] = useState(false);
   const [job, setJob] = useState<Job<QueryResult> | null | undefined>(undefined);
   const [done, setDone] = useState<{ question: string; r: QueryResult } | null>(null);

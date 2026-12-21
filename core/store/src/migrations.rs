@@ -604,6 +604,14 @@ const MIGRATIONS: &[&str] = &[
     // a calendar's server lets you do with it: share it with people (1), publish it as a public link (2).
     "alter table dav_accounts add column subscription integer not null default 0;
      alter table dav_collections add column sharing integer not null default 0;",
+    // 34 (search by meaning): each message's meaning as numbers, made on this computer by an embedding model
+    // (core smart/meaning.rs): the model's id, and its vector cut to a few hundred numbers, stored as a scale (f32) and
+    // one signed byte for each number. Gone with its message; all of it gone when search by meaning is turned off.
+    "create table meaning (
+       message_id integer primary key references messages(id) on delete cascade,
+       model text not null,
+       vec blob not null
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

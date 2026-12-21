@@ -3,8 +3,10 @@ import { useEffect, useState } from "react";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
 import { useRun } from "./settingsKit.tsx";
+import { MeaningSettings } from "./MeaningSearch.tsx";
+import { setPref, usePref } from "./prefs.ts";
 import { serverText, t, tNode } from "./i18n.ts";
-import { fmtGB, loadSmart, modelReady, setSmartStatus, useSmart, type CatalogModel, type SmartStatus } from "./smart.ts";
+import { fmtGB, loadSmart, modelReady, setSmartStatus, SMART_FEATURES, useSmart, type CatalogModel, type SmartStatus } from "./smart.ts";
 
 /** The desktop app's own open dialog for a model file (the page can't learn a chosen file's path by itself). */
 const tauri: { invoke: (cmd: string, args?: object) => Promise<unknown> } | undefined = (window as any).__TAURI_INTERNALS__;
@@ -73,6 +75,10 @@ export function SmartSettings() {
         {note}
       </section>
 
+      <FeatureSwitches enabled={s.enabled} />
+
+      <MeaningSettings />
+
       <section className="card">
         <h3>{t("Model")}</h3>
         <p className="hint">
@@ -80,7 +86,7 @@ export function SmartSettings() {
           {s.freeBytes != null && <> {t("Free space on this computer: {size}.", { size: fmtGB(s.freeBytes) })}</>}
         </p>
         <div className="list" role="radiogroup" aria-label={t("Model")}>
-          {s.models.map((m) => {
+          {s.models.filter((m) => !m.embeds).map((m) => {
             const mine = dl?.model === m.id ? dl : null;
             const pct = mine ? Math.floor((100 * mine.received) / Math.max(1, mine.total)) : 0;
             return (
@@ -138,5 +144,40 @@ export function SmartSettings() {
         <p className="hint sm">{t("Models are kept in {folder}. The model stays in memory for a few minutes after it is used, then is let go.", { folder: s.folder })}</p>
       </section>
     </>
+  );
+}
+
+/** Each smart feature on or off: what runs only when you ask, and what runs by itself when you open a message. A
+ *  feature turned off shows no button or line anywhere and never gives your mail to the model. */
+function FeatureSwitches({ enabled }: { enabled: boolean }) {
+  const group = (byItself: boolean) => SMART_FEATURES.filter((f) => !!f.byItself === byItself);
+  // (the list never changes, so one hook for each is called in the same order every time)
+  const states = SMART_FEATURES.map((f) => usePref(f.key)[0]); // eslint-disable-line react-hooks/rules-of-hooks
+  const allOn = states.every((v) => v !== false);
+  return (
+    <section className="card smart-features" aria-label={t("What they do")}>
+      <div className="row">
+        <h3 style={{ margin: 0 }}>{t("What they do")}</h3>
+        <span className="spacer" />
+        {!allOn && <button className="btn sm ghost" disabled={!enabled} onClick={() => SMART_FEATURES.forEach((f) => setPref(f.key, true))}>{t("Turn all on")}</button>}
+      </div>
+      <p className="hint">{t("Turn off what you don't use. A feature that is off shows nothing and never gives your mail to the model.")}</p>
+      <h4 className="smart-features-group">{t("Only when you ask")}</h4>
+      {group(false).map((f) => <FeatureSwitch key={f.key} f={f} enabled={enabled} />)}
+      <h4 className="smart-features-group">{t("By itself, when you open a message")}</h4>
+      {group(true).map((f) => <FeatureSwitch key={f.key} f={f} enabled={enabled} />)}
+      {!enabled && <p className="hint">{t("Turn on smart features above to use these.")}</p>}
+    </section>
+  );
+}
+
+function FeatureSwitch({ f, enabled }: { f: (typeof SMART_FEATURES)[number]; enabled: boolean }) {
+  const [on, set] = usePref(f.key);
+  return (
+    <label className="check-row smart-feature">
+      <input type="checkbox" checked={on !== false} disabled={!enabled} onChange={(e) => set(e.target.checked)} />
+      <Icon name={f.icon} size={16} />
+      <span><b>{t(f.name)}</b><span className="field-hint">{t(f.about)}</span></span>
+    </label>
   );
 }

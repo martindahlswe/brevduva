@@ -1,0 +1,66 @@
+// Each smart feature on or off (Settings › Smart features; smart.ts SMART_FEATURES): the switches, and a feature that
+// is off showing nothing.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { SmartSettings } from "../../src/SmartSettings.tsx";
+import { SmartPanel } from "../../src/SmartPanel.tsx";
+import { loadSmart, setSmartStatus, SMART_FEATURES, useSmartReady, type SmartStatus } from "../../src/smart.ts";
+import { getPref, setPref } from "../../src/prefs.ts";
+import { absent, mockApi, settle, show } from "./helpers.tsx";
+
+const STATUS = { enabled: true, model: "qwen2.5-1.5b", models: [{ id: "qwen2.5-1.5b", name: "Qwen2.5 1.5B", about: "", file: "", size: 1e9, sha256: "", licence: "", page: "", downloaded: true, partial: 0 }],
+  file: null, download: null, folder: "/m", freeBytes: 1e11, loaded: false } as SmartStatus;
+
+test("every feature has a switch, all on at first; one turned off is remembered, and Turn all on brings it back", async () => {
+  mockApi({ "GET /smart": STATUS });
+  await loadSmart();
+  show(<SmartSettings />);
+  for (const f of SMART_FEATURES) assert.equal((screen.getByRole("checkbox", { name: new RegExp(`^${f.name.replace(/[?()]/g, "\\$&")}`) }) as HTMLInputElement).checked, true, f.name);
+  absent(screen.queryByRole("button", { name: "Turn all on" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /^Catch up/ }));
+  assert.equal(getPref("smartCatchUp"), false);
+  fireEvent.click(await screen.findByRole("button", { name: "Turn all on" }));
+  assert.equal(getPref("smartCatchUp"), true);
+  await waitFor(() => absent(screen.queryByRole("button", { name: "Turn all on" })));
+  // the one that runs by itself is listed apart
+  screen.getByText("By itself, when you open a message");
+});
+
+test("with the smart features off, the switches can't be changed", async () => {
+  mockApi({ "GET /smart": { ...STATUS, enabled: false } });
+  await loadSmart();
+  show(<SmartSettings />);
+  assert.equal((screen.getByRole("checkbox", { name: /^Writing help/ }) as HTMLInputElement).disabled, true);
+  screen.getByText("Turn on smart features above to use these.");
+});
+
+test("a conversation shows only the smart buttons that are on, and none with both off", async () => {
+  const calls = mockApi({ "POST /smart/jobs": { job: null } });
+  setSmartStatus(STATUS);
+  setPref("smartSummary", false);
+  const { unmount } = show(<SmartPanel messageIds={["1", "2"]} accountId="a" accounts={[]} onCompose={() => {}} />);
+  await settle();
+  absent(screen.queryByRole("button", { name: /Summarize/ }));
+  screen.getByRole("button", { name: /What do I need to do\?/ });
+  // what was kept is looked for only for what is on
+  assert.deepEqual(calls.filter((c) => c.path === "/smart/jobs").map((c) => c.body.kind), ["actions"]);
+  unmount();
+  setPref("smartActions", false);
+  show(<SmartPanel messageIds={["1", "2"]} accountId="a" accounts={[]} onCompose={() => {}} />);
+  await settle();
+  absent(screen.queryByRole("region", { name: "Smart features" }));
+  absent(screen.queryByRole("button", { name: /What do I need to do\?/ }));
+});
+
+test("smart features turned on in the Settings window reach the mail window at once", async () => {
+  setSmartStatus({ ...STATUS, enabled: false });
+  const Ready = () => <span>{useSmartReady() ? "ready" : "off"}</span>;
+  show(<Ready />);
+  screen.getByText("off");
+  // what the other window's Settings sends
+  const other = new BroadcastChannel("brevduva.smart");
+  other.postMessage(STATUS);
+  await screen.findByText("ready");
+  other.close();
+});

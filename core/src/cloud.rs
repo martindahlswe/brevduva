@@ -20,6 +20,7 @@ use crate::nextcloud::ocs::{self, TALK, first, js_number, js_string, meeting_of,
 use crate::nextcloud::{files, text};
 use crate::{Core, Error, Refusal, store};
 
+mod meeting_files;
 mod people;
 
 pub(crate) const NO_LINK: &str = "Connect your Nextcloud first under Settings > Nextcloud.";

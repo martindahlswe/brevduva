@@ -415,6 +415,28 @@ async fn smart_features_have_routes_of_their_own() {
     assert_eq!(json(r).await["enabled"], true);
     let r = app.clone().oneshot(send("PATCH", "/api/smart", serde_json::json!({ "model": "other" }))).await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    // the search model is never the one that answers
+    let r = app
+        .clone()
+        .oneshot(send("PATCH", "/api/smart", serde_json::json!({ "model": "qwen3-embedding-0.6b" })))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    // search by meaning: on, with its model not downloaded: nothing to search with
+    let r =
+        app.clone().oneshot(send("PATCH", "/api/smart/meaning", serde_json::json!({ "enabled": true }))).await.unwrap();
+    let m = json(r).await;
+    assert_eq!((m["enabled"].as_bool(), m["downloaded"].as_bool()), (Some(true), Some(false)));
+    let r = app.clone().oneshot(get("/api/accounts/a/search/meaning?q=heating", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await["available"], false);
+    assert_eq!(app.clone().oneshot(get("/api/smart/meaning", None)).await.unwrap().status(), StatusCode::FORBIDDEN);
+    // a meeting's files in Nextcloud: none without a Nextcloud
+    let r = app.clone().oneshot(get("/api/nextcloud/meeting-files?title=Q1%20planning", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "connected": false, "files": [] }));
+    assert_eq!(
+        app.clone().oneshot(get("/api/nextcloud/meeting-files?title=x", None)).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
     // on, with no model downloaded
     let r = app
         .clone()

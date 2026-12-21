@@ -31,6 +31,8 @@ pub struct CatalogModel {
     /// Qwen3 thinks aloud unless told not to ("/no_think").
     #[serde(skip)]
     pub thinks: bool,
+    /// A model for search by meaning (it turns text into numbers; it writes nothing), not one to choose for answers.
+    pub embeds: bool,
 }
 
 /// The models offered: Apache-2.0 multilingual instruct models from Qwen (they read and write Swedish and English),
@@ -50,6 +52,7 @@ pub const CATALOG: &[CatalogModel] = &[
         page: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF",
         url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
         thinks: false,
+        embeds: false,
     },
     CatalogModel {
         id: "qwen3-1.7b",
@@ -62,6 +65,7 @@ pub const CATALOG: &[CatalogModel] = &[
         page: "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF",
         url: "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf",
         thinks: true,
+        embeds: false,
     },
     CatalogModel {
         id: "qwen3-4b",
@@ -74,6 +78,7 @@ pub const CATALOG: &[CatalogModel] = &[
         page: "https://huggingface.co/Qwen/Qwen3-4B-GGUF",
         url: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf",
         thinks: true,
+        embeds: false,
     },
     CatalogModel {
         id: "qwen2.5-0.5b",
@@ -86,6 +91,20 @@ pub const CATALOG: &[CatalogModel] = &[
         page: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF",
         url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf",
         thinks: false,
+        embeds: false,
+    },
+    CatalogModel {
+        id: "qwen3-embedding-0.6b",
+        name: "Qwen3 Embedding 0.6B",
+        about: "For search by meaning: finds mail about what you ask for, in Swedish or English, without the same words.",
+        file: "Qwen3-Embedding-0.6B-Q8_0.gguf",
+        size: 639_150_592,
+        sha256: "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+        licence: "Apache-2.0",
+        page: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF",
+        url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf",
+        thinks: false,
+        embeds: true,
     },
 ];
 

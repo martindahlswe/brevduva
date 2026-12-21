@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
-import { lang, t } from "./i18n.ts";
+import { lang, N_, t } from "./i18n.ts";
+import { usePref, type Prefs } from "./prefs.ts";
 import { followJob } from "./smartJobs.ts";
 
 /**
@@ -13,6 +14,8 @@ import { followJob } from "./smartJobs.ts";
 export interface CatalogModel {
   id: string; name: string; about: string; file: string; size: number; sha256: string; licence: string; page: string;
   downloaded: boolean; partial: number;
+  /** search by meaning's model (MeaningSearch.tsx): never one to choose for answers */
+  embeds?: boolean;
 }
 export interface DownloadState { model: string; status: "downloading" | "verifying" | "paused" | "failed" | "done"; received: number; total: number; error?: string }
 export interface SmartStatus {
@@ -25,7 +28,7 @@ export interface SmartStatus {
 
 export interface Summary { summary: string; decisions: string[]; questions: string[]; deadlines: string[]; replies: string[] }
 export interface Action { task: string; due: string | null }
-export type JobKind = "summary" | "actions" | "query" | "write";
+export type JobKind = "summary" | "actions" | "query" | "write" | "event" | "catchup" | "prep" | "filter" | "signature";
 export interface SummaryResult { summary: Summary; language: string; cut: boolean; seconds: number }
 export interface ActionsResult { actions: Action[]; language: string; cut: boolean; seconds: number }
 export interface QueryResult { query: string; made: string; dropped: string[]; fallback: boolean }
@@ -45,11 +48,25 @@ const listeners = new Set<() => void>();
 const tell = () => listeners.forEach((l) => l());
 
 export function loadSmart(): Promise<void> {
-  loading ??= api<SmartStatus>("/smart").then((s) => { status = s; tell(); }).catch(() => {}).finally(() => { loading = null; });
+  loading ??= api<SmartStatus>("/smart").then(setSmartStatus).catch(() => {}).finally(() => { loading = null; });
   return loading;
 }
-/** Settings changed it: every view hears. */
-export function setSmartStatus(s: SmartStatus) { status = s; tell(); }
+/** Settings changed it: every view hears, in every window of the app (Settings is a window of its own in the desktop
+ *  app: without this the mail window went on thinking the smart features were off until the app was restarted). */
+export function setSmartStatus(s: SmartStatus) {
+  status = s; tell();
+  others?.postMessage(s);
+}
+/** The other windows of the app. One channel both tells and hears: it never hears what it told itself. */
+const others: BroadcastChannel | null = (() => {
+  try {
+    const ch = new BroadcastChannel("brevduva.smart");
+    ch.onmessage = (e: MessageEvent<SmartStatus>) => { if (e.data && typeof e.data === "object") { status = e.data; tell(); } };
+    // (in Node, where the tests run, a channel left open keeps the process from ending; browsers have no unref)
+    (ch as unknown as { unref?: () => void }).unref?.();
+    return ch;
+  } catch { return null; } // (no BroadcastChannel: one window only)
+})();
 
 /** Whether the model of this status can be used now. */
 export function modelReady(s: SmartStatus | null): boolean {
@@ -66,6 +83,28 @@ export function useSmart(): SmartStatus | null {
 }
 /** On, with a model to use. */
 export const useSmartReady = () => modelReady(useSmart());
+
+/** One smart feature, which can be turned off on its own (Settings › Smart features). */
+export type SmartFeature = "smartSummary" | "smartActions" | "smartWriting" | "smartTranslate" | "smartSearch" | "smartCatchUp" | "smartEventHints" | "smartMeetingPrep" | "smartFilters" | "smartSignatures";
+/** The features as Settings lists them: those that run only when asked, then the one that runs by itself. */
+export const SMART_FEATURES: { key: SmartFeature & keyof Prefs; icon: "list" | "check" | "edit" | "thread" | "search" | "inbox" | "calendar" | "filter" | "user"; name: string; about: string; byItself?: boolean }[] = [
+  { key: "smartSummary", icon: "list", name: N_("Summaries and suggested replies"), about: N_("Summarize in a conversation; three short replies to start from.") },
+  { key: "smartActions", icon: "check", name: N_("What do I need to do?"), about: N_("A list of what a conversation asks of you, with due days.") },
+  { key: "smartWriting", icon: "edit", name: N_("Writing help"), about: N_("Draft a reply, rewrite or translate what you write, in the composer.") },
+  { key: "smartTranslate", icon: "thread", name: N_("Translate messages"), about: N_("Translate a message you read into another language.") },
+  { key: "smartSearch", icon: "search", name: N_("Search in plain words"), about: N_("A question like “the PDF Johan sent before Christmas” becomes a search.") },
+  { key: "smartMeetingPrep", icon: "calendar", name: N_("Before this meeting"), about: N_("In an event's details: a few lines from your recent mail with its people about it, and the messages they come from.") },
+  { key: "smartFilters", icon: "filter", name: N_("Filters in plain words"), about: N_("In Settings › Filters: describe a filter, see it as a rule and how much of your mail it would have matched, then add it.") },
+  { key: "smartCatchUp", icon: "inbox", name: N_("Catch up"), about: N_("The newest unread messages in the Inbox, a line each, from a strip at the top of the list.") },
+  { key: "smartEventHints", icon: "calendar", name: N_("Offer to add meetings to the calendar"), about: N_("A line under the sender when a message proposes a meeting or a time. The model reads the message when you open it; the day and time are worked out from its words, not by the model."), byItself: true },
+  { key: "smartSignatures", icon: "user", name: N_("Offer new contact details from signatures"), about: N_("A line under the sender when someone in your contacts signs with a phone number, title or company their card doesn't have. Nothing changes until you press Update contact."), byItself: true },
+];
+/** Whether a smart feature can be used now: the smart features on, a model ready, and this feature not turned off. */
+export function useSmartFeature(k: SmartFeature): boolean {
+  const ready = useSmartReady();
+  const [on] = usePref(k);
+  return ready && on !== false;
+}
 
 // ------------------------------------------------------------------ jobs
 export interface Running<R> { done: Promise<Job<R>>; cancel: () => void }

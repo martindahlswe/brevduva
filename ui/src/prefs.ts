@@ -25,6 +25,16 @@ const DEFAULTS = {
   undoSend: 10, threads: true, persist: true, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
   /** The smart folders in the sidebar: every account's starred mail, and every account's unread mail. */
   smartStarred: true, smartUnread: true,
+  /** Each smart feature on or off (Settings › Smart features; smart.ts SMART_FEATURES): all on until turned off. */
+  smartSummary: true, smartActions: true, smartWriting: true, smartTranslate: true, smartSearch: true, smartCatchUp: true,
+  /** Smart features: a line under the sender when a message proposes a meeting or a time, to add it to the calendar (EventHint.tsx). */
+  smartEventHints: true,
+  /** Smart features: "Before this meeting" in an event's details, from the recent mail with its people (MeetingPrep.tsx). */
+  smartMeetingPrep: true,
+  /** Smart features: a filter described in plain words, in Settings › Filters (FilterInWords.tsx). */
+  smartFilters: true,
+  /** Smart features: a contact's new phone, title or company from their signature, under the sender (SignatureHint.tsx). */
+  smartSignatures: true,
   /** At the start, offer the crash report the last run left (kept on this computer; nothing is sent by itself). */
   offerCrashReports: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */

@@ -8,6 +8,7 @@ import { EmptyState, IconButton, Skeleton, useDialog } from "./ui.tsx";
 import { Field, SECURITY_OPTIONS, SaveBar, useRun, useSaved, useUnsaved } from "./settingsKit.tsx";
 import { N_, serverText, t, tNode, tn } from "./i18n.ts";
 import { fmtTime } from "./format.ts";
+import { FilterInWords } from "./FilterInWords.tsx";
 
 type Cond = { field: string; op: string; value: string; header?: string };
 /** A rule to add, made from a message ("Make a filter from this message"); `n` tells one request from the next. */
@@ -35,7 +36,7 @@ const withField = (c: Cond, field: string): Cond => {
   return { ...c, field, op: ops.includes(c.op) ? c.op : ops[0]!, header: field === "header" ? (c.header ?? "") : undefined };
 };
 const HEADER_NAME = /^[\x21-\x39\x3b-\x7e]{1,100}$/;
-const ACTS: [string, string][] = [["move", N_("Move to folder")], ["read", N_("Mark as read")], ["star", N_("Star it")], ["label", N_("Add label")], ["forward", N_("Send a copy to")], ["discard", N_("Delete it")], ["stop", N_("Stop here")]];
+const ACTS: [string, string][] = [["move", N_("Move to folder")], ["copy", N_("Copy to folder")], ["read", N_("Mark as read")], ["star", N_("Star it")], ["label", N_("Add label")], ["forward", N_("Send a copy to")], ["discard", N_("Delete it")], ["stop", N_("Stop here")]];
 const newRule = (): Rule => ({ id: Math.random().toString(36).slice(2, 10), name: "", enabled: true, match: "all", conditions: [{ field: "from", op: "contains", value: "" }], actions: [{ type: "move", value: "" }] });
 const json = (x: unknown) => JSON.stringify(x);
 
@@ -160,7 +161,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
 
   const save = async (over = false) => {
     if (cfg) {
-      const bad = cfg.rules.find((r) => r.enabled && (r.conditions.some((c) => (c.op !== "exists" && !c.value.trim()) || (c.field === "header" && !HEADER_NAME.test(c.header ?? ""))) || r.actions.some((a) => (a.type === "move" || a.type === "label" || a.type === "forward") && !a.value.trim())));
+      const bad = cfg.rules.find((r) => r.enabled && (r.conditions.some((c) => (c.op !== "exists" && !c.value.trim()) || (c.field === "header" && !HEADER_NAME.test(c.header ?? ""))) || r.actions.some((a) => (a.type === "move" || a.type === "copy" || a.type === "label" || a.type === "forward") && !a.value.trim())));
       if (bad) { setErr(t("The rule “{name}” is not finished: fill in every condition (a header's name has no spaces or colon), and choose the folder, label or address for each action.", { name: bad.name || t("(unnamed)") })); return; }
       if (cfg.vacation.enabled && !cfg.vacation.body.trim()) { setErr(t("Write the message for the out-of-office reply, or switch it off.")); return; }
     }
@@ -278,6 +279,11 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
         )}
       </section>
 
+      <FilterInWords accountId={account.id} folders={picks} onAdd={(r) => {
+        setCfg({ ...cfg, rules: [...cfg.rules, { ...newRule(), name: r.name.slice(0, 80), match: r.match, conditions: r.conditions, actions: r.actions }] });
+        requestAnimationFrame(() => document.querySelector(".filter-rules .subcard:last-of-type")?.scrollIntoView({ block: "center", behavior: "smooth" }));
+      }} />
+
       <section className="card filter-rules">
         <h3>{t("Filter rules")}</h3>
         <p className="hint">{t("Rules run on your mail server as mail arrives, from top to bottom. A message that is moved to a folder does not go on to the rules below it.")}</p>
@@ -313,7 +319,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
             {r.actions.map((a, k) => (
               <div className="row" key={k}>
                 <select aria-label={t("Action")} value={a.type} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { type: e.target.value, value: "" } : x)) })}>{ACTS.map(([x, y]) => <option key={x} value={x}>{t(y)}</option>)}</select>
-                {a.type === "move" && <select aria-label={t("Folder")} value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })}><option value="">{t("Choose a folder…")}</option>{sortFolders(picks).map((f) => <option key={f.id} value={f.path}>{folderPath(f)}</option>)}</select>}
+                {(a.type === "move" || a.type === "copy") && <select aria-label={t("Folder")} value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })}><option value="">{t("Choose a folder…")}</option>{sortFolders(picks).map((f) => <option key={f.id} value={f.path}>{folderPath(f)}</option>)}</select>}
                 {a.type === "label" && <select aria-label={t("Label")} value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })}><option value="">{t("Choose a label…")}</option>{labels.map((l) => <option key={l.slug} value={l.slug}>{l.name}</option>)}</select>}
                 {a.type === "forward" && <input className="grow" aria-label={t("Address")} type="email" placeholder={t("name@example.com")} value={a.value} onChange={(e) => setRule(i, { ...r, actions: r.actions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })} />}
                 {r.actions.length > 1 && <IconButton icon="x" label={t("Remove action")} size={14} onClick={() => setRule(i, { ...r, actions: r.actions.filter((_, j) => j !== k) })} />}

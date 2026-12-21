@@ -28,3 +28,76 @@
 .writing-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .writing-ask input { flex: 1; min-width: 200px; }
 .writing-text { white-space: pre-wrap; max-height: 240px; overflow: auto; padding: 8px 10px; border-radius: var(--r-sm); background: var(--c-bg); border: 1px solid var(--c-border); line-height: 1.45; }
+
+/* "Add this to your calendar?": one quiet line under the sender (EventHint.tsx), no colour of its own */
+.smart-hint { display: flex; align-items: center; gap: 8px; margin: 10px 24px 0; padding: 5px 6px 5px 10px; border: 1px solid var(--c-border); border-radius: var(--r); font-size: 13px; color: var(--c-text); }
+.smart-hint > svg { flex: none; color: var(--c-muted); }
+.smart-hint .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smart-hint .what .hint { font-size: 12.5px; }
+.smart-hint .btn.sm { flex: none; }
+.signature-hint { flex-direction: column; align-items: stretch; gap: 6px; }
+.signature-hint .row-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.signature-hint .row-line > svg { flex: none; color: var(--c-muted); }
+.signature-review { display: grid; gap: 6px; padding: 4px 4px 6px 22px; }
+.signature-review .check-row span { overflow-wrap: anywhere; }
+@media (max-width: 560px) { .smart-hint { margin: 8px 12px 0; } .smart-hint .btn.ghost { display: none; } }
+
+/* Catch up (CatchUp.tsx): a one-line strip at the top of the Inbox, and plain sections in the reading pane */
+.catch-strip { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--c-border); font-size: 12.5px; }
+.catch-strip > svg { flex: none; color: var(--c-muted); }
+.catch-strip > :last-child { margin-left: auto; }
+.catch-up { display: grid; gap: 16px; align-content: start; max-width: 720px; padding: 14px 24px 24px; overflow: auto; height: 100%; box-sizing: border-box; }
+.catch-head { display: flex; align-items: center; gap: 6px; }
+.catch-head .spacer { flex: 1; }
+.catch-group { display: grid; gap: 6px; justify-items: start; }
+.catch-group h4 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .03em; color: var(--c-muted); }
+.catch-group ul { list-style: none; margin: 0; padding: 0; display: grid; width: 100%; }
+.catch-row { display: grid; grid-template-columns: minmax(90px, 160px) minmax(0, 1fr); gap: 12px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--c-text); font: inherit; text-align: left; cursor: pointer; }
+.catch-row:hover { background: var(--c-hover); }
+.catch-row .who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catch-row .line { overflow-wrap: anywhere; }
+.catch-group ul.quiet .catch-row { color: var(--c-muted); }
+.catch-group ul.quiet .catch-row .who { font-weight: 500; }
+@media (max-width: 560px) { .catch-up { padding: 12px; } .catch-row { grid-template-columns: 1fr; gap: 0; } }
+
+/* Settings › Smart features: a switch for each feature (SmartSettings.tsx FeatureSwitches) */
+.smart-features-group { margin: 6px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--c-muted); font-weight: 500; }
+.check-row.smart-feature { align-items: flex-start; }
+.check-row.smart-feature > svg { flex: none; margin-top: 2px; color: var(--c-muted); }
+
+/* "Before this meeting" in an event's details (MeetingPrep.tsx) */
+.meeting-prep .prep-head { display: flex; align-items: center; gap: 6px; }
+.meeting-prep .prep-head .spacer { flex: 1; }
+.prep-offer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prep-lines { margin: 0; padding-left: 18px; display: grid; gap: 4px; line-height: 1.45; }
+.prep-lines li { overflow-wrap: anywhere; }
+.prep-sources { display: grid; gap: 2px; }
+.prep-source { display: flex; align-items: baseline; gap: 6px; border: 0; background: none; color: var(--c-text); font: inherit; text-align: left; padding: 3px 4px; margin: 0 -4px; border-radius: var(--r-sm); cursor: pointer; min-width: 0; }
+.prep-source:hover:not(:disabled) { background: var(--c-hover); }
+.prep-source:disabled { cursor: default; }
+a.prep-source { text-decoration: none; }
+.prep-source .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.prep-source .hint { white-space: nowrap; flex: none; }
+.prep-source svg { flex: none; align-self: center; color: var(--c-muted); }
+
+/* search by meaning (MeaningSearch.tsx): its Settings card, and the closest messages under a search's results */
+.meaning-progress { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.meaning-matches { margin: 0 12px 8px; padding: 6px 10px 8px; border: 1px solid var(--c-border); border-radius: var(--r-lg); background: var(--c-surface); display: grid; gap: 4px; }
+.meaning-head { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--c-text); font: inherit; padding: 2px 0; cursor: pointer; text-align: left; }
+.meaning-head svg { color: var(--c-muted); flex: none; }
+.meaning-matches ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.meaning-row { display: grid; width: 100%; gap: 1px; border: 0; background: none; color: var(--c-text); font: inherit; text-align: left; padding: 4px 6px; margin: 0 -6px; border-radius: var(--r-sm); cursor: pointer; min-width: 0; }
+.meaning-row:hover { background: var(--c-hover); }
+.meaning-row .subj, .meaning-row .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* a filter described in plain words, in Settings › Filters (FilterInWords.tsx) */
+.filter-words textarea { width: 100%; resize: vertical; }
+.filter-understood { display: grid; gap: 8px; border-top: 1px solid var(--c-border); padding-top: 10px; }
+.filter-understood h4 { margin: 0; }
+.filter-understood dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.filter-understood dt { font-weight: 600; }
+.filter-understood dd { margin: 0; overflow-wrap: anywhere; }
+.filter-tried ul { margin: 4px 0 0; padding-left: 18px; }
+.filter-made { flex-wrap: nowrap; align-items: flex-start; }
+.filter-made svg { flex: none; margin-top: 2px; }
+.filter-tried li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

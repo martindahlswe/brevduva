@@ -12,6 +12,8 @@ import { withHint } from "./shortcuts.ts";
 import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
+import { EventHint } from "./EventHint.tsx";
+import { SignatureHint } from "./SignatureHint.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
 import { isKnownContact, ncBaseUrls, ncField, ncOfAccount, setKnownContact, useNc, type NcConn } from "./nc.ts";
@@ -34,7 +36,7 @@ import { unsubscribeFrom } from "./unsubscribe.ts";
 import { canPopOut, openMessageWindow } from "./popout.ts";
 import { isVip, useVips, vipMenuItem } from "./vips.tsx";
 import { LONG_MESSAGE, SMART_THREAD, SmartPanel } from "./SmartPanel.tsx";
-import { useSmartReady } from "./smart.ts";
+import { useSmartFeature, useSmartReady } from "./smart.ts";
 import { TranslateView } from "./WritingHelp.tsx";
 import { t, tn, tNode, useLang } from "./i18n.ts";
 
@@ -134,6 +136,9 @@ interface Common {
 const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fmtDateTime(d); };
 
 /** One message: collapsed summary row, or expanded with toolbar, body and attachments. */
+/** Folders of mail you wrote or threw away: nothing in them proposes a meeting to you. */
+const OWN_FOLDERS = new Set(["\\Sent", "\\Drafts", "\\Trash", "\\Junk"]);
+
 function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, smartAbove, ...c }: Common & {
   item: MessageItem; folder: Folder; expanded: boolean; onToggle?: () => void; standalone?: boolean; inThread?: boolean; primary?: boolean;
   /** The conversation has the smart features above it (SmartPanel), so a long message needs none of its own. */
@@ -158,6 +163,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const ctxMenu = useContextMenu();
   const [showSource, setShowSource] = useState(false);
   const smartReady = useSmartReady();
+  const canTranslate = useSmartFeature("smartTranslate");
   const [translating, setTranslating] = useState(false);
   const [makeFilter, setMakeFilter] = useState(false);
   const { labels: allLabels } = useLabels(folder.accountId);
@@ -417,7 +423,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             ...(integrations?.talk ? [{ label: t("Share to Talk…"), icon: "send" as const, onClick: () => setToNc("talk") }] : []),
             ...(integrations && (integrations.tasks || integrations.calendar || integrations.talk) ? [{ label: "", divider: true }] : []),
             ...(canPopOut && !soloMessage ? [{ label: t("Open in new window"), icon: "popOut" as const, onClick: () => { if (!openMessageWindow(m.id)) toast({ kind: "error", message: t("A new window could not be opened.") }); } }] : []),
-            ...(smartReady && m.text.trim() ? [{ label: t("Translate…"), icon: "thread" as const, onClick: () => setTranslating(true) }] : []),
+            ...(canTranslate && m.text.trim() ? [{ label: t("Translate…"), icon: "thread" as const, onClick: () => setTranslating(true) }] : []),
             { label: t("Print"), icon: "file", onClick: () => printMessage(m, showImages) },
             ...(!isDraft ? [{ label: t("Make a filter from this message…"), icon: "filter" as const, onClick: () => setMakeFilter(true) }] : []),
             { label: t("View source and headers"), icon: "info", onClick: () => setShowSource(true) },
@@ -453,7 +459,11 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} notes={linkCheck.notes} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
-        {translating && smartReady && <TranslateView messageId={m.id} onHide={() => setTranslating(false)} />}
+        {/* a meeting the message proposes (not an invitation, which has its own banner), in mail that came in */}
+        {primary && smartReady && !m.hasInvite && !OWN_FOLDERS.has(folder.specialUse ?? "") && <EventHint key={m.id} messageId={m.id} />}
+        {/* someone in your contacts with new details in their signature */}
+        {primary && smartReady && !OWN_FOLDERS.has(folder.specialUse ?? "") && <SignatureHint key={`sig-${m.id}`} messageId={m.id} />}
+        {translating && canTranslate && <TranslateView messageId={m.id} onHide={() => setTranslating(false)} />}
         {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel key={m.id} messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
         {m.remoteBlocked && <div className="note warning">{t("Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.")}</div>}
         {m.receiptTo && !receiptDone && prefs.readReceipts === "ask" && (
@@ -522,6 +532,12 @@ function ForwardedLine({ from, replyFrom }: { from: string; replyFrom?: string }
 
 interface ThreadItem extends MessageItem { folderId: string; folderName: string }
 
+/** The first unread message after one you had read (none when all are new, or none is): where "What's new" starts. */
+export function firstNewOf(list: { id: string; seen: boolean }[]): string | null {
+  const i = list.findIndex((m) => !m.seen);
+  return i > 0 ? list[i]!.id : null;
+}
+
 /** A whole conversation, oldest first or newest first (Settings › Reading, or the button above it). Unread messages and
  *  the newest one start expanded. */
 function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: string; folder: Folder; onEmpty: () => void }) {
@@ -529,11 +545,14 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [err, setErr] = useState("");
   const seenIds = useRef(new Set<string>());
+  // the first message that was new to you when the conversation was opened (with some read before it): "What's new"
+  const [firstNew, setFirstNew] = useState<string | null>(null);
   const dialog = useDialog();
   const [order, setOrder] = usePref("threadOrder");
 
   const apply = (list: ThreadItem[], initial: boolean) => {
     if (!list.length) { onEmpty(); return; }
+    if (initial) setFirstNew(firstNewOf(list));
     setItems(list);
     setOpen((cur) => {
       const next = new Set(initial ? [] : cur);
@@ -553,7 +572,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
     return cload<ThreadItem[]>(path).then((list) => apply(list, initial && !cached)).catch((e) => setErr(e.message));
   };
 
-  useEffect(() => { seenIds.current = new Set(); setItems(null); setErr(""); load(true); }, [threadId]);
+  useEffect(() => { seenIds.current = new Set(); setItems(null); setErr(""); setFirstNew(null); load(true); }, [threadId]);
   useEffect(() => { // a new reply arriving while the conversation is open
     const h = () => load(false);
     window.addEventListener("brevduva:refresh", h);
@@ -599,7 +618,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
           )}
         </div>
       </div>
-      {items.length >= SMART_THREAD && <SmartPanel key={threadId} messageIds={items.map((m) => m.id)} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
+      {items.length >= SMART_THREAD && <SmartPanel key={threadId} messageIds={items.map((m) => m.id)} newFrom={Math.max(0, items.findIndex((m) => m.id === firstNew))} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
       <div className="thread-list">
         {inThreadOrder(items, order).map((m) => (
           <MessageView key={m.id} item={m} inThread primary={m.id === primaryId} smartAbove={items.length >= SMART_THREAD} folder={c.folders.find((f) => f.id === m.folderId) ?? folder} {...c}

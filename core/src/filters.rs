@@ -606,7 +606,7 @@ impl Core {
                 };
                 let mut out = FilterUpdate::default();
                 for a in cfg.rules.iter_mut().flat_map(|r| r.actions.iter_mut()) {
-                    if a.kind != "move" || !within(&a.value, from, delim) {
+                    if !(a.kind == "move" || a.kind == "copy") || !within(&a.value, from, delim) {
                         continue;
                     }
                     let next = format!("{to}{}", &a.value[from.len()..]);
@@ -700,7 +700,10 @@ impl Core {
                     cfg.rules
                         .iter()
                         .filter(|r| {
-                            r.enabled && r.actions.iter().any(|a| a.kind == "move" && within(&a.value, path, delim))
+                            r.enabled
+                                && r.actions
+                                    .iter()
+                                    .any(|a| (a.kind == "move" || a.kind == "copy") && within(&a.value, path, delim))
                         })
                         .count()
                 }))
