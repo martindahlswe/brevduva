@@ -15,7 +15,7 @@ const p = (kind: PrefPage | "nextcloud" | "dav") => ({ kind });
 const a = (tab: AccountTab) => ({ kind: "account" as const, tab });
 
 export const SEARCH: SearchEntry[] = [
-  { at: p("reading"), card: N_("Messages"), words: N_("split inbox, important, read receipt, mark as read, conversation, threads, images, remote content") },
+  { at: p("reading"), card: N_("Messages"), words: N_("split inbox, important, read receipt, mark as read, conversation, threads, order, newest first, oldest first, images, remote content") },
   { at: p("reading"), card: N_("Smart folders"), words: N_("unified inbox, all inboxes, flagged, unread, today") },
   { at: p("writing"), card: N_("Sending"), words: N_("undo send, delay, send later, outbox, reply, quote") },
   { at: p("writing"), card: N_("Format"), words: N_("rich text, plain text, html, font, read receipt") },

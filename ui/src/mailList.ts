@@ -149,3 +149,7 @@ export function bulkDoneText(action: BulkAction, n: number, o: { target?: Folder
 
 /** A folder's name in the list's heading: "Inbox" for every Inbox, All inboxes by its own name. */
 export const folderLabel = (f: { id?: string; name: string; specialUse: string | null }) => (f.specialUse === "\\Inbox" && f.id !== "unified" ? t("Inbox") : f.id === "unified" ? f.name : folderName(f));
+
+/** An opened conversation's messages (kept oldest first) in the order the "threadOrder" setting shows them: as they
+ *  are, or newest at the top. A copy when reversed, so the list it was given is left alone. */
+export const inThreadOrder = <T,>(oldestFirst: T[], order: "oldest" | "newest"): T[] => (order === "newest" ? [...oldestFirst].reverse() : oldestFirst);

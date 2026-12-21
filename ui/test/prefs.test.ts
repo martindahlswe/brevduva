@@ -20,6 +20,7 @@ test("a setting not set yet has its default", () => {
   assert.equal(getPref("threads"), true);
   assert.equal(getPref("readReceipt"), false);
   assert.equal(getPref("shortcuts"), "");
+  assert.equal(getPref("threadOrder"), "oldest"); // as before the setting: newest at the bottom
 });
 
 test("settings are read back as the type they have", () => {
@@ -44,9 +45,9 @@ test("settings are read back as the type they have", () => {
 
 test("values a setting can't have are read as its default", () => {
   store.clear();
-  for (const [k, bad, good] of [["listLayout", "grid", "table"], ["composeFormat", "markdown", "plain"], ["lang", "de", "sv"]] as const) {
+  for (const [k, bad, good] of [["listLayout", "grid", "table"], ["composeFormat", "markdown", "plain"], ["lang", "de", "sv"], ["threadOrder", "sideways", "newest"]] as const) {
     store.set(`ncmail.pref.${k}`, bad);
-    assert.equal(getPref(k), k === "listLayout" ? "comfortable" : k === "composeFormat" ? "rich" : "auto", k);
+    assert.equal(getPref(k), k === "listLayout" ? "comfortable" : k === "composeFormat" ? "rich" : k === "threadOrder" ? "oldest" : "auto", k);
     store.set(`ncmail.pref.${k}`, good);
     assert.equal(getPref(k), good, k);
   }

@@ -31,6 +31,7 @@ import { AttachmentPreview, MakeFilter, NcFilePicker, PickTime, SourceModal, ToN
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
 import { usePref } from "./prefs.ts";
+import { inThreadOrder } from "./mailList.ts";
 import { unsubscribeFrom } from "./unsubscribe.ts";
 import { canPopOut, openMessageWindow } from "./popout.ts";
 import { isVip, useVips, vipMenuItem } from "./vips.tsx";
@@ -537,7 +538,8 @@ export function firstNewOf(list: { id: string; seen: boolean }[]): string | null
   return i > 0 ? list[i]!.id : null;
 }
 
-/** A whole conversation, oldest first. Unread messages and the newest one start expanded. */
+/** A whole conversation, oldest first or newest first (Settings › Reading, or the button above it). Unread messages and
+ *  the newest one start expanded. */
 function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: string; folder: Folder; onEmpty: () => void }) {
   const [items, setItems] = useState<ThreadItem[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -546,6 +548,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   // the first message that was new to you when the conversation was opened (with some read before it): "What's new"
   const [firstNew, setFirstNew] = useState<string | null>(null);
   const dialog = useDialog();
+  const [order, setOrder] = usePref("threadOrder");
 
   const apply = (list: ThreadItem[], initial: boolean) => {
     if (!list.length) { onEmpty(); return; }
@@ -606,6 +609,10 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
           <button className="btn link" onClick={() => setOpen(open.size === items.length ? new Set() : new Set(items.map((m) => m.id)))}>
             {open.size === items.length ? t("Collapse all") : t("Expand all")}
           </button>
+          <button className="btn link" onClick={() => setOrder(order === "newest" ? "oldest" : "newest")}
+            title={t("Change the order of the messages in conversations (also in Settings › Reading)")}>
+            {order === "newest" ? t("Newest at the top") : t("Newest at the bottom")}
+          </button>
           {removable.length > 0 && (
             <button className="btn ghost danger" onClick={deleteAll}><Icon name="trash" size={14} /> {fromTrash ? t("Delete conversation forever…") : t("Delete conversation")}</button>
           )}
@@ -613,7 +620,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
       </div>
       {items.length >= SMART_THREAD && <SmartPanel key={threadId} messageIds={items.map((m) => m.id)} newFrom={Math.max(0, items.findIndex((m) => m.id === firstNew))} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
       <div className="thread-list">
-        {items.map((m) => (
+        {inThreadOrder(items, order).map((m) => (
           <MessageView key={m.id} item={m} inThread primary={m.id === primaryId} smartAbove={items.length >= SMART_THREAD} folder={c.folders.find((f) => f.id === m.folderId) ?? folder} {...c}
             expanded={open.has(m.id)}
             onToggle={() => setOpen((cur) => { const n = new Set(cur); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })}

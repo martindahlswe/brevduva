@@ -19,6 +19,9 @@ const DEFAULTS = {
   composeFormat: "rich" as "rich" | "plain",
   /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */
   replyInOriginalFormat: true,
+  /** The order of the messages in an opened conversation: "oldest" first (the newest at the bottom, as before there was a choice) or
+   *  "newest" first (at the top). */
+  threadOrder: "oldest" as "oldest" | "newest",
   undoSend: 10, threads: true, persist: true, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
   /** The smart folders in the sidebar: every account's starred mail, and every account's unread mail. */
   smartStarred: true, smartUnread: true,
@@ -56,6 +59,7 @@ export function getPref<K extends keyof Prefs>(k: K): Prefs[K] {
   if (k === "listLayout" && !["comfortable", "compact", "preview", "table"].includes(raw!)) return d as Prefs[K];
   if (k === "composeFormat" && raw !== "rich" && raw !== "plain") return d as Prefs[K];
   if (k === "lang" && raw !== "auto" && raw !== "en" && raw !== "sv") return d as Prefs[K];
+  if (k === "threadOrder" && raw !== "oldest" && raw !== "newest") return d as Prefs[K];
   return raw as Prefs[K];
 }
 export function setPref<K extends keyof Prefs>(k: K, v: Prefs[K]) {

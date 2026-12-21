@@ -247,3 +247,21 @@ test("a conversation opens its newest message; deleting it removes every message
   assert.deepEqual(acts, [["delete", [a.id, b.id]]]);
   assert.equal(emptied, 1);
 });
+
+test("a conversation can be shown newest first; the button above it switches the order and remembers it", async () => {
+  const a = message({ subject: "Trip", date: "2026-03-01T09:00:00Z" }), b = message({ subject: "Re: Trip", fromName: "Bo", fromAddr: "bo@example.com", date: "2026-03-02T09:00:00Z" });
+  localStorage.setItem("ncmail.pref.threadOrder", "newest");
+  mockApi({ "/threads/t2": [{ ...a, folderName: "Inbox" }, { ...b, folderName: "Inbox" }], [`/messages/${b.id}`]: b, "/prefs": {} });
+  show(<Reader selection={{ messageId: b.id, threadId: "t2", item: b }} folder={INBOX} folders={FOLDERS} accounts={ACCOUNTS} onEmpty={() => {}} onBack={() => {}}
+    onChanged={() => {}} onRemoved={() => {}} onCompose={() => {}} act={async () => {}} />);
+  await screen.findByRole("heading", { name: "Trip" });
+  await loaded();
+  const order = () => [...document.querySelectorAll(".thread-list > *")].map((el) => (el.textContent!.includes("Anna Berg") ? "a" : "b"));
+  // newest at the top: Bo's reply first, and it is the open one
+  assert.deepEqual(order(), ["b", "a"]);
+  assert.ok(screen.getByRole("button", { name: /^Anna Berg/ }).classList.contains("collapsed"));
+  fireEvent.click(screen.getByRole("button", { name: "Newest at the top" }));
+  await waitFor(() => assert.deepEqual(order(), ["a", "b"]));
+  assert.ok(screen.getByRole("button", { name: "Newest at the bottom" }));
+  assert.equal(localStorage.getItem("ncmail.pref.threadOrder"), "oldest");
+});

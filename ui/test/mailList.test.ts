@@ -186,3 +186,11 @@ test("the list's heading names every Inbox Inbox, and All inboxes by its own nam
   assert.equal(m.folderLabel({ id: "unified", name: "All inboxes", specialUse: "\\Inbox" }), "All inboxes");
   assert.equal(m.folderLabel({ id: "2", name: "Kunder", specialUse: null }), "Kunder");
 });
+
+test("an opened conversation is shown oldest first, or newest first, without changing the list it was given", () => {
+  const list = [item("1", "2026-03-01T09:00:00Z"), item("2", "2026-03-02T09:00:00Z"), item("3", "2026-03-03T09:00:00Z")];
+  assert.deepEqual(m.inThreadOrder(list, "oldest").map((i) => i.id), ["1", "2", "3"]);
+  assert.deepEqual(m.inThreadOrder(list, "newest").map((i) => i.id), ["3", "2", "1"]);
+  assert.deepEqual(list.map((i) => i.id), ["1", "2", "3"]);
+  assert.deepEqual(m.inThreadOrder([], "newest"), []);
+});

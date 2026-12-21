@@ -45,6 +45,10 @@ All notable changes to Brevduva are documented here. The format follows
   meeting, filters in plain words, new contact details from signatures, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
   button or line anywhere and never gives your mail to the model.
 
+- **Newest message at the top or at the bottom of a conversation.** Settings › Reading has "In an opened
+  conversation": oldest first with the newest at the bottom (as before), or newest first at the top. A button above
+  every opened conversation switches it too, and the choice is remembered.
+
 ### Fixed
 
 - Smart features turned on (or a model downloaded) in the Settings window work in the mail window at once, without
