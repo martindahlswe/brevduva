@@ -40,8 +40,11 @@ const TEXT_CHARS: usize = 1_200;
 /// Matches closer than this may be shown (cosine similarity; with Qwen3 Embedding 0.6B, a message about the question
 /// scores about 0.43–0.65 and one about something else 0.2–0.43).
 pub const MIN_SCORE: f32 = 0.40;
-/// …and only those this close to the best one (what scores are high depends on the question).
-pub const NEAR_BEST: f32 = 0.08;
+/// …and only those this close to the best one (what scores are high depends on the question). Tuned on the live
+/// test's 11 messages and 9 questions: at 0.08, three messages about something else were shown (a budget mail for
+/// "christmas party venue" 0.073 under the best, and for "dentist appointment" 0.078 under); at 0.06 one is (a heat
+/// pump quote for "electricity costs", which does speak of cost), and one right second match is missed (0.072 under).
+pub const NEAR_BEST: f32 = 0.06;
 /// The most matches a search gives.
 pub const MAX_HITS: usize = 10;
 /// The embedding model is let go after this long unused.
@@ -483,6 +486,32 @@ mod tests {
                 "Rörmokaren",
                 "Vi kan byta pannan i sommarstugan i januari. Offerten kommer på måndag.",
             ),
+            message_text(
+                "Your electricity bill for November",
+                "Kraft AB",
+                "Your invoice of 1,245 SEK is due on 30 December.",
+            ),
+            message_text(
+                "Påminnelse: tandläkartid",
+                "Folktandvården",
+                "Välkommen på undersökning tisdag 13 januari kl 08.40.",
+            ),
+            message_text(
+                "Hiking this weekend?",
+                "Lisa Ek",
+                "Shall we walk the mountain trail on Saturday if the weather holds?",
+            ),
+            message_text(
+                "Incident: website unavailable",
+                "Ops",
+                "The web server was down for 40 minutes last night. Root cause: full disk.",
+            ),
+            message_text("Nyhetsbrev december", "Bokhandeln", "Veckans boktips och julklappar för hela familjen."),
+            message_text(
+                "Re: Budget 2027",
+                "Anna Lind",
+                "Thanks for the draft. The board approved it with one change to travel costs.",
+            ),
         ];
         let never = AtomicBool::new(false);
         let t = Instant::now();
@@ -490,18 +519,32 @@ mod tests {
         let vecs = model.embed(&refs, DIMS, &never).unwrap();
         eprintln!("--- {} messages in {:.2} s", mails.len(), t.elapsed().as_secs_f32());
         let rows: Vec<(i64, Vec<u8>)> = vecs.iter().enumerate().map(|(i, v)| (i as i64, pack(v))).collect();
-        for (q, want) in [
-            ("the heating at the summer house", [0, 4]),
-            ("christmas party venue", [2, 2]),
-            ("when does my delivery come", [3, 3]),
-            ("money plan for next year", [1, 1]),
-        ] {
+        // each question, and the messages that are about it (the rest are not)
+        let cases: [(&str, &[i64]); 9] = [
+            ("the heating at the summer house", &[0, 4]),
+            ("christmas party venue", &[2]),
+            ("when does my delivery come", &[3]),
+            ("money plan for next year", &[1, 10]),
+            ("electricity costs", &[5]),
+            ("dentist appointment", &[6]),
+            ("mountain walk with friends", &[7]),
+            ("the site was offline", &[8]),
+            ("book tips", &[9]),
+        ];
+        let (mut right, mut wrong, mut missed) = (0, 0, 0);
+        for (q, about) in cases {
             let qv = model.embed(&[format!("{QUERY}{q}").as_str()], DIMS, &never).unwrap().pop().unwrap();
-            let all = closest(&qv, &rows, -1.0, 2.0, 10);
-            eprintln!("  shown: {:?}", closest(&qv, &rows, MIN_SCORE, NEAR_BEST, MAX_HITS));
-            eprintln!("{q:?}: {all:?}");
-            assert!(want.contains(&all[0].0), "{q}: {all:?}");
+            let all = closest(&qv, &rows, -1.0, 2.0, 20);
+            let shown = closest(&qv, &rows, MIN_SCORE, NEAR_BEST, MAX_HITS);
+            eprintln!("{q:?}\n  shown: {shown:?}\n  all: {:?}", &all[..5]);
+            assert!(about.contains(&all[0].0), "{q}: {all:?}");
+            for (id, _) in &shown {
+                if about.contains(id) { right += 1 } else { wrong += 1 }
+            }
+            missed += about.iter().filter(|a| !shown.iter().any(|(id, _)| id == *a)).count();
         }
+        eprintln!("--- shown right {right}, wrong {wrong}, missed {missed}");
+        assert!(wrong <= 1 && missed <= 1, "right {right}, wrong {wrong}, missed {missed}");
     }
 
     #[test]
