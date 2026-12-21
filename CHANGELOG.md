@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-21
+
 ### Added
 
 - **Catch up.** With smart features on and a few unread messages in the Inbox, a line at the top of the list opens
@@ -1425,7 +1427,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.4...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.0
 [1.6.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.4
 [1.6.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.3
 [1.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.2
