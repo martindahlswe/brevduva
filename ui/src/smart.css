@@ -92,4 +92,6 @@
 .filter-understood dt { font-weight: 600; }
 .filter-understood dd { margin: 0; overflow-wrap: anywhere; }
 .filter-tried ul { margin: 4px 0 0; padding-left: 18px; }
+.filter-made { flex-wrap: nowrap; align-items: flex-start; }
+.filter-made svg { flex: none; margin-top: 2px; }
 .filter-tried li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

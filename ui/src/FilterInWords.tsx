@@ -97,7 +97,7 @@ export function FilterInWords({ accountId, folders, onAdd }: { accountId: string
             {rule && <button className="btn primary sm" onClick={() => { onAdd(rule); setResult(null); setText(""); }}><Icon name="plus" size={14} /> {t("Add to my filters")}</button>}
             <button className="btn sm ghost" onClick={() => setResult(null)}>{t("Discard")}</button>
           </div>
-          <div className="smart-made hint sm"><Icon name="lock" size={12} /> {t("Written on this computer, checked by Brevduva's own Sieve code and tried on your mail. Nothing is saved until you press Save below.")}</div>
+          {rule && <div className="smart-made filter-made hint sm"><Icon name="lock" size={12} /><span>{t("Written on this computer, checked by Brevduva's own Sieve code and tried on your mail. Nothing is saved until you press Save below.")}</span></div>}
         </div>
       )}
     </section>

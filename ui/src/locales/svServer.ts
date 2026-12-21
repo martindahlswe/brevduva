@@ -413,6 +413,7 @@ export const EXACT: Record<string, string> = {
   "Forwarding is left out: choose Send a copy to in the editor if you want that.": "Vidarebefordran är utelämnad: välj Skicka en kopia till i redigeraren om du vill det.",
   "Replying is left out: a filter here can't write replies (the out-of-office reply is above).": "Att svara är utelämnat: ett filter här kan inte skriva svar (frånvarosvaret finns ovanför).",
   "Tests of attachments are left out: a filter can't look at them.": "Villkor om bilagor är utelämnade: ett filter kan inte se dem.",
+  "The rule moves the mail to the folder: a filter here can't also keep it in the Inbox.": "Regeln flyttar posten till mappen: ett filter här kan inte också behålla den i inkorgen.",
   "Amounts are left out: a mail server filter can't read them.": "Belopp är utelämnade: ett filter på e-postservern kan inte läsa dem.",
   "The search is too long.": "Sökningen är för lång.",
   "For search by meaning: finds mail about what you ask for, in Swedish or English, without the same words.": "För sök på innebörd: hittar post om det du frågar efter, på svenska eller engelska, utan samma ord.",

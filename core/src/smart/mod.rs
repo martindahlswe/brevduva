@@ -1389,7 +1389,7 @@ impl Core {
         };
         // a filter: the account's folders, for its "move to"
         let folders = if kind == Kind::Filter { self.filter_folders(account).await? } else { Vec::new() };
-        let folder_names: Vec<String> = folders.iter().map(|f| f.0.clone()).collect();
+        let folder_names = if kind == Kind::Filter { filter::prompt_folders(question, &folders) } else { Vec::new() };
         self.set_status(id, "loading");
         let model = self.model(chosen).await?;
         if !self.going_on(cancel).await {

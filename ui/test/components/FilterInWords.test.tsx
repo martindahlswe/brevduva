@@ -69,6 +69,7 @@ test("nothing a filter can do: said, with no Add", async () => {
   await waitFor(() => screen.getByText(/No filter could be made of that/));
   screen.getByText(/Deleting mail is left out/);
   absent(screen.queryByRole("button", { name: "Add to my filters" }));
+  absent(screen.queryByText(/Nothing is saved until you press Save/), "no rule, so nothing was checked or tried");
   fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   absent(screen.queryByRole("group", { name: "Brevduva understood" }));
 });

@@ -22,8 +22,10 @@ pub const MAX_DESCRIPTION: usize = 400;
 const TRY_DAYS: i64 = 365;
 /// The messages shown of those a rule would have matched.
 const TRY_SHOWN: i64 = 5;
-/// The most folders named to the model (the account's own; its own words may name any).
+/// The most folders named to the model (those the description names first); any of the account's may be chosen.
 const MAX_FOLDERS: usize = 80;
+/// The most folders read of an account.
+const ALL_FOLDERS: usize = 5000;
 
 pub(crate) const FIELDS: [&str; 5] = ["from", "to", "cc", "subject", "body"];
 pub(crate) const OPS: [&str; 5] = ["contains", "is", "not-contains", "starts-with", "ends-with"];
@@ -79,7 +81,13 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
 static PART_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[,;]|\.(\s|$)").expect("a valid pattern"));
 /// The words for each action, one of which the description must use for the action to be kept.
 const VERBS: &[(&str, &[&str])] = &[
-    ("move", &["move", "put", "file", "sort", "into", " in ", "lägg", "flytta", "sortera", " i "]),
+    (
+        "move",
+        &[
+            "move", "put", "file", "sort", "into", " in ", " to ", "copy", "lägg", "flytta", "sortera", "kopiera",
+            " i ", " till ",
+        ],
+    ),
     ("read", &["read", "läst", "läs"]),
     ("star", &["star", "flag", "important", "stjärn", "flagg", "viktig"]),
 ];
@@ -141,6 +149,31 @@ fn readable_name(s: &str) -> String {
         out.extend(if out.is_empty() { c.to_uppercase().collect::<Vec<_>>() } else { c.to_lowercase().collect() });
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The account's folder the description names by its name (the longest such, as a whole word; not the Inbox).
+pub fn named_folder(description: &str, folders: &[(String, String)]) -> Option<String> {
+    let d = format!(
+        " {} ",
+        description.to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '/' && c != '-', " ")
+    );
+    folders
+        .iter()
+        .filter(|(p, name)| {
+            let n = name.to_lowercase();
+            !p.eq_ignore_ascii_case("INBOX") && n.chars().count() >= 2 && d.contains(&format!(" {n} "))
+        })
+        .max_by_key(|(_, name)| name.chars().count())
+        .map(|(p, _)| p.clone())
+}
+
+/// The folder paths named to the model: those the description names first, then the rest, at most `MAX_FOLDERS`.
+pub fn prompt_folders(description: &str, folders: &[(String, String)]) -> Vec<String> {
+    let d = description.to_lowercase();
+    let (mut named, rest): (Vec<_>, Vec<_>) =
+        folders.iter().partition(|(_, n)| n.chars().count() >= 2 && d.contains(&n.to_lowercase()));
+    named.extend(rest);
+    named.into_iter().take(MAX_FOLDERS).map(|f| f.0.clone()).collect()
 }
 
 /// The rule fit to what a filter can be and to what the description says: tests whose values come from it (an address
@@ -231,6 +264,20 @@ pub fn fit(
         };
         actions.push(json!({ "type": kind, "value": value }));
     }
+    // a move the description asks for to a folder it names, though the model left it out
+    let asks_move = |p: &&String| VERBS[0].1.iter().any(|w| p.contains(w));
+    if !actions.iter().any(|a| a["type"] == "move")
+        && doable.iter().any(asks_move)
+        && let Some(f) = named_folder(description, folders)
+        && actions.len() < 3
+    {
+        actions.insert(0, json!({ "type": "move", "value": f }));
+    }
+    if actions.iter().any(|a| a["type"] == "move" && a["value"] != "")
+        && doable.iter().any(|p| p.contains("copy") || p.contains("kopiera"))
+    {
+        notes.push("The rule moves the mail to the folder: a filter here can't also keep it in the Inbox.".into());
+    }
     if conditions.is_empty() || actions.is_empty() {
         return None;
     }
@@ -289,7 +336,7 @@ impl Core {
         self.read(move |c| {
             let mut st = c.prepare(&format!(
                 "select f.path, f.name from folders f where f.account_id = ?1 and f.selectable and {READABLE}
-                 and (f.special_use is null or f.special_use not in ('\\Drafts', '\\Sent')) order by f.path limit {MAX_FOLDERS}"
+                 and (f.special_use is null or f.special_use not in ('\\Drafts', '\\Sent')) order by f.path limit {ALL_FOLDERS}"
             ))?;
             st.query_map([a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
         })
@@ -400,6 +447,32 @@ mod tests {
     }
 
     #[test]
+    fn copy_to_a_folder_the_model_missed_is_a_move_and_said() {
+        let mut many: Vec<(String, String)> = (0..120).map(|i| (format!("F{i:03}"), format!("F{i:03}"))).collect();
+        many.push(("Compliments".into(), "Compliments".into()));
+        let d = "Copy all emails from jira@citynetwork-example.test to the folder Compliments";
+        assert_eq!(prompt_folders(d, &many)[0], "Compliments", "named first, though past the first 80");
+        assert_eq!(prompt_folders(d, &many).len(), MAX_FOLDERS);
+        assert_eq!(named_folder(d, &many).as_deref(), Some("Compliments"));
+        assert_eq!(named_folder("Put it in the inbox", &folders()), None);
+        // the model wrote no action, or a folder of its own
+        for acts in [json!([]), json!([{ "type": "move", "value": "Archive" }])] {
+            let v = json!({ "name": "Jira", "match": "all", "conditions": [], "actions": acts });
+            let mut notes = Vec::new();
+            let r = fit(&v, d, &many, &mut notes, &mut Vec::new()).unwrap();
+            assert_eq!(
+                r["conditions"],
+                json!([{ "field": "from", "op": "contains", "value": "jira@citynetwork-example.test" }])
+            );
+            assert_eq!(r["actions"], json!([{ "type": "move", "value": "Compliments" }]));
+            assert_eq!(
+                notes,
+                ["The rule moves the mail to the folder: a filter here can't also keep it in the Inbox."]
+            );
+        }
+    }
+
+    #[test]
     fn a_description_in_parts() {
         assert_eq!(
             clauses("Put A in Bills, mark them read, and star big ones"),
@@ -424,6 +497,7 @@ mod tests {
             "Put invoices from the power company kraft-example.test in Bills, mark them read, and star the ones over 5000 kr",
             "Lägg nyhetsbrev från Clas Ohlson i Archive",
             "Star mail from my boss anna@work.test",
+            "Copy all emails from jira@citynetwork-example.test to the folder Archive",
             "Delete everything from spam@x.test and forward receipts to my accountant",
         ] {
             let (system, user) = super::super::prompts::filter_prompt(d, &names);
