@@ -202,6 +202,8 @@ const sv: Catalogue = {
   "Written on this computer, checked by Brevduva's own Sieve code and tried on your mail. Nothing is saved until you press Save below.": "Skrivet på den här datorn, kontrollerat av Brevduvas egen Sieve-kod och provat på din post. Inget sparas förrän du trycker på Spara nedan.",
   "Move to {folder}": "Flytta till {folder}",
   "Move to a folder (choose it)": "Flytta till en mapp (välj den)",
+  "Copy to {folder}": "Kopiera till {folder}",
+  "Copy to a folder (choose it)": "Kopiera till en mapp (välj den)",
   "and": "och",
   "Offer new contact details from signatures": "Föreslå nya kontaktuppgifter från signaturer",
   "A line under the sender when someone in your contacts signs with a phone number, title or company their card doesn't have. Nothing changes until you press Update contact.": "En rad under avsändaren när någon bland dina kontakter skriver under med ett telefonnummer, en titel eller ett företag som inte finns på kortet. Inget ändras förrän du trycker på Uppdatera kontakt.",

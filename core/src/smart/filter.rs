@@ -273,10 +273,11 @@ pub fn fit(
     {
         actions.insert(0, json!({ "type": "move", "value": f }));
     }
-    if actions.iter().any(|a| a["type"] == "move" && a["value"] != "")
-        && doable.iter().any(|p| p.contains("copy") || p.contains("kopiera"))
-    {
-        notes.push("The rule moves the mail to the folder: a filter here can't also keep it in the Inbox.".into());
+    // "copy … to": into the folder as well, the message staying where it is
+    if doable.iter().any(|p| p.contains("copy") || p.contains("kopiera")) {
+        for a in actions.iter_mut().filter(|a| a["type"] == "move") {
+            a["type"] = json!("copy");
+        }
     }
     if conditions.is_empty() || actions.is_empty() {
         return None;
@@ -287,7 +288,7 @@ pub fn fit(
     // the Sieve code's own check (a move with no folder yet is for the person to finish, as in the editor)
     let mut checked = rule.clone();
     for a in checked["actions"].as_array_mut().into_iter().flatten() {
-        if a["value"] == "" && a["type"] == "move" {
+        if a["value"] == "" && (a["type"] == "move" || a["type"] == "copy") {
             a["value"] = json!("INBOX");
         }
     }
@@ -447,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_to_a_folder_the_model_missed_is_a_move_and_said() {
+    fn copy_to_a_folder_the_model_missed_is_a_copy() {
         let mut many: Vec<(String, String)> = (0..120).map(|i| (format!("F{i:03}"), format!("F{i:03}"))).collect();
         many.push(("Compliments".into(), "Compliments".into()));
         let d = "Copy all emails from jira@citynetwork-example.test to the folder Compliments";
@@ -464,12 +465,20 @@ mod tests {
                 r["conditions"],
                 json!([{ "field": "from", "op": "contains", "value": "jira@citynetwork-example.test" }])
             );
-            assert_eq!(r["actions"], json!([{ "type": "move", "value": "Compliments" }]));
-            assert_eq!(
-                notes,
-                ["The rule moves the mail to the folder: a filter here can't also keep it in the Inbox."]
-            );
+            assert_eq!(r["actions"], json!([{ "type": "copy", "value": "Compliments" }]));
+            assert!(notes.is_empty(), "{notes:?}");
         }
+        // a move stays a move
+        let v = json!({ "name": "Jira", "match": "all", "conditions": [], "actions": [{ "type": "move", "value": "Compliments" }] });
+        let r = fit(
+            &v,
+            "Move all emails from jira@citynetwork-example.test to Compliments",
+            &many,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(r["actions"], json!([{ "type": "move", "value": "Compliments" }]));
     }
 
     #[test]

@@ -457,6 +457,11 @@ fn rule(n: usize, note: Option<&str>, test: &Test, block: &[Command]) -> Option<
             "fileinto" => {
                 let s = strings(&c.args, &["flags"]);
                 let [f] = s.as_slice() else { return None };
+                // ":copy": into the folder as well (the flags are the message's own, read from the keep or the move)
+                if c.args.iter().any(|a| matches!(a, Arg::Tag(t) if t == "copy")) {
+                    actions.push(Action { kind: "copy".into(), value: one(f)? });
+                    continue;
+                }
                 actions.push(Action { kind: "move".into(), value: one(f)? });
                 flags(&c.args, &mut actions)?;
                 moved = true;

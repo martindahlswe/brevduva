@@ -34,6 +34,9 @@ All notable changes to Brevduva are documented here. The format follows
   shown as When and Then. Brevduva checks it with its own Sieve code, keeps only tests and actions your words ask for,
   says what a filter can't do (amounts, deleting, forwarding, replying, attachments) and tries the rule on the last
   year of your mail before you add it. Add puts it in your filter list unsaved; Save there saves it as any rule.
+- **Copy to folder in filters.** A filter can now put a copy of a message in a folder and leave it where it is (and go
+  on to later rules). Choose Copy to folder in the editor, or write "copy … to" in plain words. Your mail server needs
+  the Sieve copy extension, as it already does for Send a copy to.
 - **New contact details from signatures.** When someone in your contacts signs a message with a phone number, title
   or company their card doesn't have, a line under the sender says so ("New in Erik's signature: mobile number and
   title"). Review… shows each with a box to tick, and Update contact saves the card the usual way. Phone numbers are

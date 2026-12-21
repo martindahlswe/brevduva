@@ -30,6 +30,10 @@ export function actionText(a: { type: string; value: string }, folders: Folder[]
     const f = folders.find((x) => x.path === a.value);
     return a.value ? t("Move to {folder}", { folder: f ? folderPath(f) : a.value }) : t("Move to a folder (choose it)");
   }
+  if (a.type === "copy") {
+    const f = folders.find((x) => x.path === a.value);
+    return a.value ? t("Copy to {folder}", { folder: f ? folderPath(f) : a.value }) : t("Copy to a folder (choose it)");
+  }
   return a.type === "read" ? t("Mark as read") : a.type === "star" ? t("Star it") : a.type;
 }
 

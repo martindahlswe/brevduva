@@ -311,6 +311,7 @@ const sv: Catalogue = {
   "is under": "är under",
   "is the address": "är adressen",
   "Move to folder": "Flytta till mapp",
+  "Copy to folder": "Kopiera till mapp",
   "Mark as read": "Markera som läst",
   "Star it": "Stjärnmärk",
   "Add label": "Lägg till etikett",

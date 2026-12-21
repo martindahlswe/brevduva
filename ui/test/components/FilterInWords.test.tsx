@@ -33,6 +33,8 @@ test("a test and an action in words, a folder by its place in the list", () => {
   assert.equal(condText(RULE.conditions[0]!), "From contains “kraft-example.test”");
   assert.equal(actionText(RULE.actions[0]!, FOLDERS), "Move to INBOX/Bills");
   assert.equal(actionText({ type: "move", value: "" }, FOLDERS), "Move to a folder (choose it)");
+  assert.equal(actionText({ type: "copy", value: RULE.actions[0]!.value }, FOLDERS), "Copy to INBOX/Bills");
+  assert.equal(actionText({ type: "copy", value: "" }, FOLDERS), "Copy to a folder (choose it)");
   assert.equal(actionText({ type: "star", value: "" }, FOLDERS), "Star it");
 });
 
