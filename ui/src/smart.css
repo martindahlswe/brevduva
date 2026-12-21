@@ -83,3 +83,13 @@
 .meaning-row { display: grid; width: 100%; gap: 1px; border: 0; background: none; color: var(--c-text); font: inherit; text-align: left; padding: 4px 6px; margin: 0 -6px; border-radius: var(--r-sm); cursor: pointer; min-width: 0; }
 .meaning-row:hover { background: var(--c-hover); }
 .meaning-row .subj, .meaning-row .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* a filter described in plain words, in Settings › Filters (FilterInWords.tsx) */
+.filter-words textarea { width: 100%; resize: vertical; }
+.filter-understood { display: grid; gap: 8px; border-top: 1px solid var(--c-border); padding-top: 10px; }
+.filter-understood h4 { margin: 0; }
+.filter-understood dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.filter-understood dt { font-weight: 600; }
+.filter-understood dd { margin: 0; overflow-wrap: anywhere; }
+.filter-tried ul { margin: 4px 0 0; padding-left: 18px; }
+.filter-tried li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

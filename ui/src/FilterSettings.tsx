@@ -8,6 +8,7 @@ import { EmptyState, IconButton, Skeleton, useDialog } from "./ui.tsx";
 import { Field, SECURITY_OPTIONS, SaveBar, useRun, useSaved, useUnsaved } from "./settingsKit.tsx";
 import { N_, serverText, t, tNode, tn } from "./i18n.ts";
 import { fmtTime } from "./format.ts";
+import { FilterInWords } from "./FilterInWords.tsx";
 
 type Cond = { field: string; op: string; value: string; header?: string };
 /** A rule to add, made from a message ("Make a filter from this message"); `n` tells one request from the next. */
@@ -277,6 +278,11 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
           </div>
         )}
       </section>
+
+      <FilterInWords accountId={account.id} folders={picks} onAdd={(r) => {
+        setCfg({ ...cfg, rules: [...cfg.rules, { ...newRule(), name: r.name.slice(0, 80), match: r.match, conditions: r.conditions, actions: r.actions }] });
+        requestAnimationFrame(() => document.querySelector(".filter-rules .subcard:last-of-type")?.scrollIntoView({ block: "center", behavior: "smooth" }));
+      }} />
 
       <section className="card filter-rules">
         <h3>{t("Filter rules")}</h3>

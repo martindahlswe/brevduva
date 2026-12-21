@@ -13,6 +13,7 @@
 //! - The model's answers are untrusted text: parsed (parse.rs) into bounded plain strings; a search query it writes is
 //!   kept only as far as the search's own parser accepts it (search::clean_query).
 
+pub mod filter;
 pub mod meaning;
 pub mod models;
 pub mod parse;
@@ -90,6 +91,7 @@ fn limits(kind: Kind) -> Limits {
         // for each message (one line at a time)
         Kind::CatchUp => Limits { tokens: 64, time: Duration::from_secs(30), temperature: 0.0 },
         Kind::Prep => Limits { tokens: 260, time: Duration::from_secs(90), temperature: 0.1 },
+        Kind::Filter => Limits { tokens: 360, time: Duration::from_secs(60), temperature: 0.0 },
     }
 }
 
@@ -108,6 +110,8 @@ pub enum Kind {
     CatchUp,
     /// "Before this meeting": a few lines from the recent mail with a meeting's people about it (prep.rs finds it).
     Prep,
+    /// A filter described in plain words, as a rule of the filter editor's (filter.rs), tried on the mail.
+    Filter,
 }
 
 /// The longest draft writing help reads (characters).
@@ -982,8 +986,9 @@ impl Core {
             Some("event") => Some(Kind::Event),
             Some("catchup") => Some(Kind::CatchUp),
             Some("prep") => Some(Kind::Prep),
+            Some("filter") => Some(Kind::Filter),
             _ => {
-                i.issue(&["kind"], "Expected summary, actions, query, write, event, catchup or prep");
+                i.issue(&["kind"], "Expected summary, actions, query, write, event, catchup, prep or filter");
                 None
             }
         };
@@ -1013,6 +1018,13 @@ impl Core {
             }
             Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp if ids.is_empty() => {
                 return Err(refuse(Refusal::BadInput, "Which messages?"));
+            }
+            Kind::Filter
+                if question.trim().is_empty()
+                    || question.chars().count() > filter::MAX_DESCRIPTION
+                    || account.is_empty() =>
+            {
+                return Err(refuse(Refusal::BadInput, "Describe the filter in at most 400 characters."));
             }
             Kind::Prep if title.trim().is_empty() || title.chars().count() > 300 || people.len() > 200 => {
                 return Err(refuse(Refusal::BadInput, "Which meeting?"));
@@ -1375,6 +1387,9 @@ impl Core {
                 None
             }
         };
+        // a filter: the account's folders, for its "move to"
+        let folders = if kind == Kind::Filter { self.filter_folders(account).await? } else { Vec::new() };
+        let folder_names: Vec<String> = folders.iter().map(|f| f.0.clone()).collect();
         self.set_status(id, "loading");
         let model = self.model(chosen).await?;
         if !self.going_on(cancel).await {
@@ -1421,6 +1436,10 @@ impl Core {
                 Some((mails, lang, me, owner, signals)) => {
                     let (s, u, g) = mail_question(&model, kind, &mails, lang, &me, &today);
                     (s, u, g, lang, owner, signals)
+                }
+                None if kind == Kind::Filter => {
+                    let (s, u) = prompts::filter_prompt(question, &folder_names);
+                    (s, u, prompts::filter_grammar(), prompts::language(question), String::new(), Signals::default())
                 }
                 None => {
                     let lang = prompts::language(question);
@@ -1507,6 +1526,18 @@ impl Core {
                     .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
                 let lines = prep::fit_prep(lines, &prep_words);
                 json!({ "lines": lines, "sources": sources, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+            }
+            Kind::Filter => {
+                let v = filter::parse(&out.text)
+                    .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                // (what a filter can't do is told from the description's words, not by the model)
+                let (mut notes, mut left_out) = (Vec::new(), Vec::new());
+                let rule = filter::fit(&v, question, &folders, &mut notes, &mut left_out);
+                let tried = match &rule {
+                    Some(r) => Some(self.try_filter(account, r).await?),
+                    None => None,
+                };
+                json!({ "rule": rule, "leftOut": left_out, "notes": notes, "tried": tried, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Query => {
                 let made = parse::query(&out.text).unwrap_or_default();

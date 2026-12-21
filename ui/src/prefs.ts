@@ -28,6 +28,8 @@ const DEFAULTS = {
   smartEventHints: true,
   /** Smart features: "Before this meeting" in an event's details, from the recent mail with its people (MeetingPrep.tsx). */
   smartMeetingPrep: true,
+  /** Smart features: a filter described in plain words, in Settings › Filters (FilterInWords.tsx). */
+  smartFilters: true,
   /** At the start, offer the crash report the last run left (kept on this computer; nothing is sent by itself). */
   offerCrashReports: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */

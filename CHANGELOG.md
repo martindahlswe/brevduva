@@ -27,9 +27,14 @@ All notable changes to Brevduva are documented here. The format follows
   cottage", in Swedish or English). It reads the subject, the sender and the start of the text where "Search inside
   message text" is on. The word search stays as it is. Turning it off deletes what it read. The database gets a new
   table for it (migration 34).
+- **Filters in plain words.** Settings › Filters › Describe a filter: write what you want ("Put invoices from
+  kraft-example.test in Bills and mark them read") and the smart model turns it into a rule of the editor's own kind,
+  shown as When and Then. Brevduva checks it with its own Sieve code, keeps only tests and actions your words ask for,
+  says what a filter can't do (amounts, deleting, forwarding, replying, attachments) and tries the rule on the last
+  year of your mail before you add it. Add puts it in your filter list unsaved; Save there saves it as any rule.
 - **Each smart feature can be turned on or off on its own** in Settings › Smart features: summaries and suggested
   replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, Before this
-  meeting, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
+  meeting, filters in plain words, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
   button or line anywhere and never gives your mail to the model.
 
 ### Fixed
