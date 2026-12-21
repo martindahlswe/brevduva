@@ -299,36 +299,18 @@ pub fn query(text: &str) -> Option<String> {
     (!q.is_empty()).then_some(q)
 }
 
-/// One of Catch up's lines: what a message is about, and whether it asks the reader something.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct CatchLine {
-    pub line: String,
-    pub asks: bool,
-}
-
-/// Catch up's lines from the model's answer, in order; a cut-off answer gives its lines so far (without "asks").
-pub fn catch_up(text: &str) -> Option<Vec<CatchLine>> {
+/// One of Catch up's lines from the model's answer ("" when there is none).
+pub fn catch_up_line(text: &str) -> String {
     let t = unwrap(text);
-    if let Some(o) = object(&t) {
-        let Some(Value::Array(items)) = o.get("items") else { return Some(Vec::new()) };
-        return Some(
-            items
-                .iter()
-                .map(|i| CatchLine {
-                    line: tidy(i.get("line").and_then(Value::as_str).unwrap_or(""), 200),
-                    asks: i.get("asks").and_then(Value::as_bool).unwrap_or(false),
-                })
-                .collect(),
-        );
-    }
-    let lines = scan_key(&t, "items")?;
-    Some(
-        lines
-            .into_iter()
-            .filter(|l| l != "true" && l != "false")
-            .map(|l| CatchLine { line: tidy(&l, 200), asks: false })
-            .collect(),
-    )
+    let line = match object(&t) {
+        Some(o) => o.get("line").and_then(Value::as_str).unwrap_or("").to_string(),
+        // cut off by the token limit: what there is, marked as cut
+        None => scan_key(&t, "line")
+            .and_then(|v| v.into_iter().next())
+            .map(|l| format!("{}…", l.trim_end()))
+            .unwrap_or_default(),
+    };
+    tidy(&line, 200)
 }
 
 /// A proposed meeting from the model's answer; `None` when it can't be read.
@@ -498,19 +480,17 @@ mod tests {
     }
 
     #[test]
-    fn reads_catch_up_lines() {
-        let l = catch_up(r#"{"items": [{"line": "Q1 plan review, Thu 7 Jan 14:00", "asks": true}, {"line": "- Quote valid until 15 Jan", "asks": false}]}"#).unwrap();
+    fn reads_a_catch_up_line() {
         assert_eq!(
-            l,
-            vec![
-                CatchLine { line: "Q1 plan review, Thu 7 Jan 14:00".into(), asks: true },
-                CatchLine { line: "Quote valid until 15 Jan".into(), asks: false },
-            ]
+            catch_up_line(r#"{"line": "- Q1 plan review, Thu 7 Jan 14:00"}"#),
+            "Q1 plan review, Thu 7 Jan 14:00"
         );
-        // cut off: the lines so far (a line cut short only if it already says something)
-        let l = catch_up(r#"{"items": [{"line": "Q1 plan review", "asks": true}, {"line": "Quote val"#).unwrap();
-        assert_eq!(l, vec![CatchLine { line: "Q1 plan review".into(), asks: false }]);
-        assert!(catch_up("no idea").is_none());
+        // cut off: what there is, if it already says something
+        assert_eq!(
+            catch_up_line(r#"{"line": "Sara asks to go through the Q1 plan on"#),
+            "Sara asks to go through the Q1 plan on…"
+        );
+        assert_eq!(catch_up_line("no idea"), "");
     }
 
     #[test]

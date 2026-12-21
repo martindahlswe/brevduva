@@ -85,7 +85,8 @@ fn limits(kind: Kind) -> Limits {
         Kind::Query => Limits { tokens: 80, time: Duration::from_secs(45), temperature: 0.0 },
         Kind::Write => Limits { tokens: 900, time: Duration::from_secs(180), temperature: 0.3 },
         Kind::Event => Limits { tokens: 160, time: Duration::from_secs(60), temperature: 0.0 },
-        Kind::CatchUp => Limits { tokens: 640, time: Duration::from_secs(240), temperature: 0.0 },
+        // for each message (one line at a time)
+        Kind::CatchUp => Limits { tokens: 64, time: Duration::from_secs(30), temperature: 0.0 },
     }
 }
 
@@ -408,23 +409,48 @@ fn kept(kind: Kind) -> bool {
     matches!(kind, Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp)
 }
 
-/// What Catch up asks the model: the messages from people (not bulk or suspect mail), as many as fit, each a few
-/// lines. Returns how many were given.
-fn catch_up_question(model: &Model, mails: &[MailText], lang: Lang, me: &str) -> (String, prompts::User, usize) {
-    let l = limits(Kind::CatchUp);
-    let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
-    let mut listing = String::new();
-    let mut n = 0;
+/// Catch up's lines, one question per message (a small model given several at once mixes them up), each in its
+/// message's language, as one answer:
+/// `{"items": [{"line": …}, …]}`, the tokens counted over them all.
+fn catch_up_lines(
+    model: &Model,
+    mails: &[MailText],
+    me: &str,
+    thinks: bool,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(usize),
+) -> Result<brevduva_llm::Output, brevduva_llm::LlmError> {
+    let grammar = prompts::catch_up_grammar();
+    let started = std::time::Instant::now();
+    let (mut lines, mut tokens, mut prompt_tokens, mut ended) = (Vec::new(), 0, 0, Stop::End);
     for m in mails {
-        let one = prompts::catch_up_entry(n + 1, m, CATCH_UP_CHARS);
-        if n > 0 && model.count_tokens(&listing) + model.count_tokens(&one) > budget {
+        // in the message's own language (a small model translating makes things up)
+        let lang = prompts::conversation_language(std::slice::from_ref(m));
+        let (system, mut user) = prompts::catch_up_prompt(lang, me, &prompts::catch_up_entry(m, CATCH_UP_CHARS));
+        if thinks {
+            user.push(brevduva_llm::Part::text(" /no_think"));
+        }
+        let before = tokens;
+        let out =
+            model.generate(&request(Kind::CatchUp, &system, &user, &grammar), stop, &mut |n| progress(before + n))?;
+        tokens += out.tokens;
+        prompt_tokens += out.prompt_tokens;
+        if out.stop == Stop::Cancelled {
+            ended = Stop::Cancelled;
             break;
         }
-        listing.push_str(&one);
-        n += 1;
+        if out.stop != Stop::End {
+            ended = out.stop;
+        }
+        lines.push(json!({ "line": parse::catch_up_line(&out.text) }));
     }
-    let (s, u) = prompts::catch_up_prompt(lang, me, &listing);
-    (s, u, n)
+    Ok(brevduva_llm::Output {
+        text: json!({ "items": lines }).to_string(),
+        prompt_tokens,
+        tokens,
+        stop: ended,
+        elapsed: started.elapsed(),
+    })
 }
 
 /// One new message for Catch up, as the app knows it without the model.
@@ -440,24 +466,71 @@ struct CatchItem {
     suspect: bool,
     /// its own words name a day
     day: bool,
+    /// its own words ask the reader something ([`asks_reader`])
+    asks: bool,
+    /// its subject and own words, lower case (a line about it must share a word with them)
+    words: String,
 }
 
-/// Catch up's answer: each message in a group, with a line. The headers decide FYI; the model's "asks" decides "needs a
-/// reply" (only for mail from people); a message from a person that names a day and asks nothing is under dates. A
-/// message the model gave no line for (more than fit) keeps its subject, under "also new".
-fn fit_catch_up(items: &[CatchItem], answers: &[parse::CatchLine]) -> Vec<Value> {
-    let mut asked = answers.iter();
+/// Whether a line the model wrote is about this message: it shares a word of four letters or more with it. (A small
+/// model may write one message's line for another, or echo the instructions.)
+fn line_fits(line: &str, words: &str) -> bool {
+    line.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .any(|w| words.split(|c: char| !c.is_alphanumeric()).any(|x| x == w))
+}
+
+/// Whether a message's own words ask the reader something: a question, or a request ("could you", "please", "kan du",
+/// "säg till"). Told from the text, not by the model, which gets it wrong as often as right.
+fn asks_reader(own: &str) -> bool {
+    const ASKS: [&str; 20] = [
+        "please",
+        "could you",
+        "can you",
+        "would you",
+        "will you",
+        "let me know",
+        "get back to me",
+        "i need you",
+        "kan du",
+        "kan ni",
+        "skulle du",
+        "skulle ni",
+        "vill du",
+        "vill ni",
+        "säg till",
+        "hör av dig",
+        "låt mig veta",
+        "glöm inte",
+        "snälla",
+        "behöver att du",
+    ];
+    let s = own.to_lowercase();
+    s.contains('?') || ASKS.iter().any(|a| s.contains(a))
+}
+
+/// Catch up's answer: each message in a group, with a line. The headers decide FYI (bulk and suspect mail); the text
+/// decides the rest: a person's message that asks something needs a reply, one that names a day and asks nothing is
+/// under dates, others are FYI. The line is the model's; a message it gave none for (more than fit) keeps its subject,
+/// under "also new".
+fn fit_catch_up(items: &[CatchItem], lines: &[String]) -> Vec<Value> {
+    let mut written = lines.iter();
     items
         .iter()
         .map(|it| {
             let (group, line) = if it.bulk || it.suspect {
                 ("fyi", it.subject.clone())
             } else {
-                match asked.next() {
-                    Some(a) => {
-                        let line = if a.line.is_empty() { it.subject.clone() } else { a.line.clone() };
+                match written.next() {
+                    Some(l) => {
+                        let line = if line_fits(l, &it.words) && when::same_facts(l, &it.words) {
+                            l.clone()
+                        } else {
+                            it.subject.clone()
+                        };
                         (
-                            if a.asks {
+                            if it.asks {
                                 "reply"
                             } else if it.day {
                                 "dates"
@@ -904,10 +977,14 @@ impl Core {
             }
             _ => {}
         }
-        let write = if kind == Kind::Write {
-            write_ask(action.as_deref(), &ids, draft, note, to)?
-        } else {
-            WriteAsk::default()
+        let write = match kind {
+            Kind::Write => write_ask(action.as_deref(), &ids, draft, note, to)?,
+            // Catch up's lines in the app's language ("sv" or "en"; else the mail's)
+            Kind::CatchUp => WriteAsk {
+                to: if matches!(to.as_str(), "sv" | "en") { to } else { String::new() },
+                ..Default::default()
+            },
+            _ => WriteAsk::default(),
         };
         let chosen = self.chosen().await?;
         // the newest messages count most; the conversation's first one says what it's about
@@ -922,13 +999,15 @@ impl Core {
         let key = cache_key(kind, &chosen.id, &ids);
         let id = store::new_id();
         let limits = limits(kind);
-        let max_seconds = (LOAD + PREFILL + limits.time).as_secs();
+        // Catch up asks once for each message
+        let asks = if kind == Kind::CatchUp { ids.len().max(1) } else { 1 };
+        let max_seconds = (LOAD + (PREFILL + limits.time) * asks as u32).as_secs();
         let view = JobView {
             id: id.clone(),
             kind,
             status: "waiting",
             tokens: 0,
-            max_tokens: limits.tokens,
+            max_tokens: limits.tokens * asks,
             max_seconds,
             result: None,
             error: None,
@@ -1119,6 +1198,8 @@ impl Core {
                 bulk,
                 suspect,
                 day: when::mentions_a_day(&own),
+                asks: asks_reader(&own),
+                words: format!("{} {}", m.item.subject, own).to_lowercase(),
             });
             if !bulk && !suspect {
                 mails.push(MailText {
@@ -1232,15 +1313,24 @@ impl Core {
         // the prompt (counting the mail's tokens, a while on a long conversation) and the answer, off the async threads
         let out = crate::blocking(move || {
             let question = question_owned.as_str();
+            let mut progress = |n: usize| {
+                if let Some(j) = lock(&smart.jobs).get_mut(&job) {
+                    j.view.tokens = n;
+                }
+            };
             // what's asked, and how the answer is read
             let (system, mut user, grammar, lang, owner, signals) = match read {
+                // Catch up: a question for each message
+                Some((mails, lang, me, owner, signals)) if kind == Kind::CatchUp => {
+                    if let Some(j) = lock(&smart.jobs).get_mut(&job) {
+                        j.view.status = "writing";
+                    }
+                    return catch_up_lines(&model, &mails, &me, thinks, &stop, &mut progress)
+                        .map(|out| (out, lang, owner, signals));
+                }
                 _ if kind == Kind::Write => {
                     let (s, u, lang, owner) = write_question(&model, &write_owned, read);
                     (s, u, prompts::write_grammar(), lang, owner, Signals::default())
-                }
-                Some((mails, lang, me, owner, signals)) if kind == Kind::CatchUp => {
-                    let (s, u, n) = catch_up_question(&model, &mails, lang, &me);
-                    (s, u, prompts::catch_up_grammar(n), lang, owner, signals)
                 }
                 Some((mails, lang, me, owner, signals)) if kind == Kind::Event => {
                     let (s, u) = event_question(&model, &mails, lang, &me);
@@ -1264,11 +1354,6 @@ impl Core {
                 j.view.status = "writing";
             }
             let req = request(kind, &system, &user, &grammar);
-            let mut progress = |n: usize| {
-                if let Some(j) = lock(&smart.jobs).get_mut(&job) {
-                    j.view.tokens = n;
-                }
-            };
             model.generate(&req, &stop, &mut progress).map(|out| (out, lang, owner, signals))
         })
         .await;
@@ -1319,8 +1404,14 @@ impl Core {
                 json!({ "text": text, "language": language, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::CatchUp => {
-                let lines = parse::catch_up(&out.text)
-                    .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                // (made by catch_up_lines: a line for each message given)
+                let lines: Vec<String> = serde_json::from_str::<Value>(&out.text)
+                    .ok()
+                    .and_then(|v| v["items"].as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|i| i["line"].as_str().unwrap_or("").to_string())
+                    .collect();
                 json!({ "items": fit_catch_up(&signals.catch_up, &lines), "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Event => {
@@ -1441,26 +1532,29 @@ mod tests {
 
     #[test]
     fn catch_up_sorts_by_the_headers_first_then_the_model() {
-        let item = |id: &str, bulk: bool, suspect: bool, day: bool| CatchItem {
+        let item = |id: &str, bulk: bool, suspect: bool, day: bool, asks: bool| CatchItem {
             id: id.into(),
             from: format!("From {id}"),
             subject: format!("Subject {id}"),
             bulk,
             suspect,
             day,
+            asks,
+            words: "the q1 plan review on thursday; our quote is valid until 15 jan".into(),
         };
         let items = [
-            item("1", false, false, true),  // a person, asks something: needs a reply
-            item("2", true, false, true),   // a newsletter: FYI, not given to the model
-            item("3", false, false, true),  // a person, a date, asks nothing: dates
-            item("4", false, true, false),  // forged: FYI, never "needs a reply"
-            item("5", false, false, false), // a person, nothing asked, no date: FYI
-            item("6", false, false, false), // more than fit: also new, with its subject
+            item("1", false, false, true, true),   // a person, asks something: needs a reply
+            item("2", true, false, true, true),    // a newsletter: FYI, not given to the model
+            item("3", false, false, true, false),  // a person, a date, asks nothing: dates
+            item("4", false, true, false, true),   // forged: FYI, never "needs a reply"
+            item("5", false, false, false, false), // a person, nothing asked, no date: FYI
+            item("6", false, false, false, true),  // more than fit: also new, with its subject
         ];
+        // the third line is about nothing in its message: its subject instead
         let lines = [
-            parse::CatchLine { line: "Q1 plan review on Thursday".into(), asks: true },
-            parse::CatchLine { line: "Quote valid until 15 Jan".into(), asks: false },
-            parse::CatchLine { line: String::new(), asks: false },
+            "Q1 plan review on Thursday".to_string(),
+            "Quote valid until 15 Jan".into(),
+            "Asks you to check tab 3".into(),
         ];
         let v = fit_catch_up(&items, &lines);
         let got: Vec<(&str, &str)> =
@@ -1483,6 +1577,36 @@ mod tests {
         assert!(fit_catch_up(&items[1..2], &[]).iter().all(|x| x["group"] == "fyi"));
     }
 
+    #[test]
+    fn a_line_must_be_about_its_message() {
+        let words = "planning review next week? could we go through the q1 plan on thursday";
+        assert!(line_fits("Q1 plan review on Thursday next week", words));
+        assert!(!line_fits("Asks you to check tab 3 of the budget", words));
+        assert!(!line_fits("", words));
+        assert!(!line_fits("on the", words), "short words don't count");
+    }
+
+    #[test]
+    fn knows_when_a_message_asks_the_reader_something() {
+        for s in [
+            "Could we go through the Q1 plan on Thursday?",
+            "Kan du ta med något gott",
+            "Please send me the report by Friday.",
+            "Säg till vad du tar med.",
+            "Let me know if the figures look right.",
+            "Hör av dig när du är tillbaka.",
+        ] {
+            assert!(asks_reader(s), "{s}");
+        }
+        for s in [
+            "Attached is our quote, as agreed. It is valid until 15 January.",
+            "Din tid är bokad måndag 11 januari kl 08.30.",
+            "The incident is resolved. No action is needed.",
+        ] {
+            assert!(!asks_reader(s), "{s}");
+        }
+    }
+
     #[tokio::test]
     async fn catch_up_is_asked_for_some_messages() {
         let dir = tempfile::tempdir().unwrap();
@@ -1499,12 +1623,11 @@ mod tests {
     }
 
     #[test]
-    fn catch_up_asks_for_one_line_per_message() {
-        assert!(prompts::catch_up_grammar(3).contains(r#"item ( "," ws item ){2}"#));
-        assert!(!prompts::catch_up_grammar(1).contains("{0}"));
+    fn catch_up_gives_the_model_the_start_of_each_message() {
+        assert!(!prompts::catch_up_grammar().contains("asks"), "told from the text, not by the model");
         let m = MailText { from: "Sara".into(), subject: "Plan".into(), text: "x".repeat(2000), ..Default::default() };
-        let e = prompts::catch_up_entry(2, &m, CATCH_UP_CHARS);
-        assert!(e.starts_with("[2] From: Sara\nSubject: Plan\n"));
+        let e = prompts::catch_up_entry(&m, CATCH_UP_CHARS);
+        assert!(e.starts_with("From: Sara\nSubject: Plan\n\n"));
         assert!(e.chars().count() < CATCH_UP_CHARS + 60);
     }
 
@@ -2082,6 +2205,8 @@ mod tests {
                     bulk: signals.no_replies,
                     suspect: signals.suspect,
                     day: when::mentions_a_day(&prompts::own_words(&newest.text)),
+                    asks: asks_reader(&prompts::own_words(&newest.text)),
+                    words: format!("{} {}", newest.subject, prompts::own_words(&newest.text)).to_lowercase(),
                 },
                 MailText { text: prompts::own_words(&newest.text), ..newest },
             ));
@@ -2093,14 +2218,11 @@ mod tests {
         let people: Vec<MailText> =
             catch_up.iter().rev().filter(|c| !c.0.bulk && !c.0.suspect).map(|c| c.1.clone()).collect();
         if !people.is_empty() {
-            let lang = prompts::conversation_language(&people);
-            let (system, user, n) = catch_up_question(&model, &people, lang, "me");
-            let grammar = prompts::catch_up_grammar(n);
-            let out = model
-                .generate(&request(Kind::CatchUp, &system, &user, &grammar), &AtomicBool::new(false), &mut |_| {})
-                .unwrap();
-            let lines = parse::catch_up(&out.text).unwrap_or_default();
-            let v = json!({ "catchUp": fit_catch_up(&items, &lines), "given": n, "seconds": out.elapsed.as_secs_f32(), "tokens": out.tokens, "stop": format!("{:?}", out.stop) });
+            let out = catch_up_lines(&model, &people, "me", false, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            let v: Value = serde_json::from_str(&out.text).unwrap();
+            let lines: Vec<String> =
+                v["items"].as_array().unwrap().iter().map(|i| i["line"].as_str().unwrap().to_string()).collect();
+            let v = json!({ "catchUp": fit_catch_up(&items, &lines), "raw": lines, "seconds": out.elapsed.as_secs_f32(), "tokens": out.tokens, "stop": format!("{:?}", out.stop) });
             eprintln!("{}", serde_json::to_string_pretty(&v).unwrap());
             report.push(v);
         }

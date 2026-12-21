@@ -229,6 +229,35 @@ pub fn mentions_a_day(text: &str) -> bool {
         || RELATIVE.is_match(&s)
 }
 
+/// The numbers, months and weekdays a text names: numbers without leading zeros ("08.30" is 8 and 30), months and
+/// weekdays as numbers whatever the language ("January" and "januari" are both month 1). ("may" is left out: it is a
+/// word more often than a month.)
+fn facts(text: &str) -> (Vec<String>, Vec<i8>, Vec<i8>) {
+    let s = norm(text);
+    let (mut numbers, mut months, mut days) = (Vec::new(), Vec::new(), Vec::new());
+    for w in s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let digits: String = w.chars().take_while(char::is_ascii_digit).collect();
+        if !digits.is_empty() {
+            let n = digits.trim_start_matches('0');
+            numbers.push(if n.is_empty() { "0".to_string() } else { n.to_string() });
+        } else if let Some(d) = (w.chars().count() >= 5).then(|| weekday_of(w)).flatten() {
+            days.push(d);
+        } else if w != "may" && MONTH_WORD.is_match(w) {
+            months.extend(month_of(w));
+        }
+    }
+    (numbers, months, days)
+}
+static MONTH_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^(?:{MONTHS})$")).unwrap());
+
+/// Whether a line written about a message names only numbers, months and weekdays the message names too: a small
+/// model can make up a date ("4 June" for "Thursday at 2").
+pub fn same_facts(line: &str, text: &str) -> bool {
+    let (ln, lm, ld) = facts(line);
+    let (tn, tm, td) = facts(text);
+    ln.iter().all(|n| tn.contains(n)) && lm.iter().all(|m| tm.contains(m)) && ld.iter().all(|d| td.contains(d))
+}
+
 /// Whether `words` stand in `text` (case and spaces aside): the model may only point at what the message says.
 pub fn said_in(words: &str, text: &str) -> bool {
     let w = norm(words);
@@ -324,6 +353,22 @@ mod tests {
         assert!(mentions_a_day("Deadline 15 Jan"));
         assert!(!mentions_a_day("Here are the numbers for the quarter."));
         assert!(!mentions_a_day("The new heat pump costs 148,500 SEK"));
+    }
+
+    #[test]
+    fn a_line_names_only_what_the_message_names() {
+        let sara = "Could we go through the Q1 plan on Thursday next week at 2?";
+        assert!(same_facts("Review the Q1 plan with Sara on Thursday at 2", sara));
+        assert!(!same_facts("Mejlet ber Erik om Q1 planen den 4:e juni kl. 2:00", sara), "a made-up date");
+        assert!(!same_facts("Review the Q1 plan on Friday", sara), "another weekday");
+        let dentist = "Din tid är bokad måndag 11 januari kl 08.30–09.15 hos tandläkare Berg.";
+        assert!(
+            same_facts("Appointment on Monday, January 11th at 8:30-9:15", dentist),
+            "the same facts in another language"
+        );
+        assert!(!same_facts("Appointment on Monday, February 11th", dentist));
+        // words that look like months or days but aren't
+        assert!(same_facts("Mark may want the report", "Mark says the report is late"));
     }
 
     #[test]

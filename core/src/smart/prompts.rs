@@ -279,19 +279,17 @@ pub fn event_grammar() -> String {
     )
 }
 
-/// Catch up's answer: exactly `n` lines, one for each message in order, and whether it asks the reader something.
-pub fn catch_up_grammar(n: usize) -> String {
-    let more = if n > 1 { format!(r#" ( "," ws item ){{{}}}"#, n - 1) } else { String::new() };
+/// One of Catch up's lines.
+pub fn catch_up_grammar() -> String {
     format!(
-        r#"root ::= "{{" ws "\"items\":" ws "[" ws item{more} ws "]" ws "}}"
-item ::= "{{" ws "\"line\":" ws text "," ws "\"asks\":" ws ("true" | "false") ws "}}"
+        r#"root ::= "{{" ws "\"line\":" ws text ws "}}"
 {STRING}"#
     )
 }
 
-/// One message as Catch up lists it: its number, sender, subject and the start of its own words.
-pub fn catch_up_entry(n: usize, m: &MailText, chars: usize) -> String {
-    format!("[{n}] From: {}\nSubject: {}\n{}\n\n", m.from, m.subject, clip(m.text.trim(), chars))
+/// One message as Catch up gives it: sender, subject and the start of its own words.
+pub fn catch_up_entry(m: &MailText, chars: usize) -> String {
+    format!("From: {}\nSubject: {}\n\n{}", m.from, m.subject, clip(m.text.trim(), chars))
 }
 
 /// A search query.
@@ -450,39 +448,39 @@ pub fn event_prompt(lang: Lang, me: &str, message: &str) -> (String, User) {
     }
 }
 
-/// The system and user messages for Catch up: a line for each new message, and whether it asks the reader something.
-pub fn catch_up_prompt(lang: Lang, me: &str, listing: &str) -> (String, User) {
+/// The system and user messages for one of Catch up's lines: what one new message tells or asks the reader (one
+/// message at a time: a small model given several mixes them up). Whether it asks the reader something is told by the
+/// app from the text, not by the model.
+pub fn catch_up_prompt(lang: Lang, me: &str, message: &str) -> (String, User) {
     match lang {
         Lang::Sv => (
             format!(
-                "Du hjälper läsaren att snabbt se vad som har kommit in. {}\n\
-                 Svara med JSON: \"items\": en post per meddelande, i samma ordning, var och en med \"line\" (en kort mening på svenska, \
-                 högst 12 ord: vad meddelandet gäller eller vill att läsaren gör, med datum och tider som det nämner) och \"asks\" \
-                 (true om avsändaren frågar läsaren något eller ber läsaren svara eller göra något, annars false).",
+                "Du skriver en rad om ett mejl i läsarens översikt över ny post. {}\n\
+                 Svara med JSON: {{\"line\": \"...\"}}: en kort mening på svenska, högst 12 ord, om vad avsändaren berättar eller ber \
+                 läsaren om, med datum och tider som mejlet nämner. Skriv med egna ord; kopiera inte mejlets meningar.",
                 guard(lang)
             ),
             vec![
-                text("Nya meddelanden, numrerade:\n\n"),
-                material(listing),
+                text("Mejlet:\n\n"),
+                material(message),
                 text("\n---\nLäsaren är "),
                 material(me),
-                text(". Skriv en rad för varje meddelande ovan."),
+                text(". Skriv raden om mejlet ovan, på svenska."),
             ],
         ),
         Lang::En => (
             format!(
-                "You help the reader see quickly what has come in. {}\n\
-                 Answer with JSON: \"items\": one entry per message, in the same order, each with \"line\" (one short sentence in English, \
-                 at most 12 words: what the message is about or wants the reader to do, with any dates and times it names) and \"asks\" \
-                 (true if the sender asks the reader a question or asks the reader to answer or do something, else false).",
+                "You write one line about an email in the reader's overview of new mail. {}\n\
+                 Answer with JSON: {{\"line\": \"...\"}}: one short sentence in English, at most 12 words, on what the sender tells \
+                 the reader or asks them to do, with any dates and times the email names. Use your own words; don't copy the email's sentences.",
                 guard(lang)
             ),
             vec![
-                text("New messages, numbered:\n\n"),
-                material(listing),
+                text("The email:\n\n"),
+                material(message),
                 text("\n---\nThe reader is "),
                 material(me),
-                text(". Write a line for each message above."),
+                text(". Write the line about the email above, in English."),
             ],
         ),
     }
