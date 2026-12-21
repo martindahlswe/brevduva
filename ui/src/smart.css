@@ -35,6 +35,11 @@
 .smart-hint .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .smart-hint .what .hint { font-size: 12.5px; }
 .smart-hint .btn.sm { flex: none; }
+.signature-hint { flex-direction: column; align-items: stretch; gap: 6px; }
+.signature-hint .row-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.signature-hint .row-line > svg { flex: none; color: var(--c-muted); }
+.signature-review { display: grid; gap: 6px; padding: 4px 4px 6px 22px; }
+.signature-review .check-row span { overflow-wrap: anywhere; }
 @media (max-width: 560px) { .smart-hint { margin: 8px 12px 0; } .smart-hint .btn.ghost { display: none; } }
 
 /* Catch up (CatchUp.tsx): a one-line strip at the top of the Inbox, and plain sections in the reading pane */

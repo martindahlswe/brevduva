@@ -30,6 +30,8 @@ const DEFAULTS = {
   smartMeetingPrep: true,
   /** Smart features: a filter described in plain words, in Settings › Filters (FilterInWords.tsx). */
   smartFilters: true,
+  /** Smart features: a contact's new phone, title or company from their signature, under the sender (SignatureHint.tsx). */
+  smartSignatures: true,
   /** At the start, offer the crash report the last run left (kept on this computer; nothing is sent by itself). */
   offerCrashReports: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */

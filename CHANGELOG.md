@@ -32,9 +32,14 @@ All notable changes to Brevduva are documented here. The format follows
   shown as When and Then. Brevduva checks it with its own Sieve code, keeps only tests and actions your words ask for,
   says what a filter can't do (amounts, deleting, forwarding, replying, attachments) and tries the rule on the last
   year of your mail before you add it. Add puts it in your filter list unsaved; Save there saves it as any rule.
+- **New contact details from signatures.** When someone in your contacts signs a message with a phone number, title
+  or company their card doesn't have, a line under the sender says so ("New in Erik's signature: mobile number and
+  title"). Review… shows each with a box to tick, and Update contact saves the card the usual way. Phone numbers are
+  read by Brevduva's own code, and the model only picks out the title and company, which must be the signature's own
+  words. A signature seen before isn't read again. "Never for …" stops it for that person.
 - **Each smart feature can be turned on or off on its own** in Settings › Smart features: summaries and suggested
   replies, What do I need to do?, writing help, translating messages, search in plain words, Catch up, Before this
-  meeting, filters in plain words, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
+  meeting, filters in plain words, new contact details from signatures, and the offer to add meetings to the calendar (the one that runs by itself when you open a message). A feature that is off shows no
   button or line anywhere and never gives your mail to the model.
 
 ### Fixed

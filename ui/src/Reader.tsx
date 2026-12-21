@@ -13,6 +13,7 @@ import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuIte
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { EventHint } from "./EventHint.tsx";
+import { SignatureHint } from "./SignatureHint.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
 import { isKnownContact, ncBaseUrls, ncField, ncOfAccount, setKnownContact, useNc, type NcConn } from "./nc.ts";
@@ -459,6 +460,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {m.hasInvite && <InviteBanner messageId={m.id} />}
         {/* a meeting the message proposes (not an invitation, which has its own banner), in mail that came in */}
         {primary && smartReady && !m.hasInvite && !OWN_FOLDERS.has(folder.specialUse ?? "") && <EventHint key={m.id} messageId={m.id} />}
+        {/* someone in your contacts with new details in their signature */}
+        {primary && smartReady && !OWN_FOLDERS.has(folder.specialUse ?? "") && <SignatureHint key={`sig-${m.id}`} messageId={m.id} />}
         {translating && canTranslate && <TranslateView messageId={m.id} onHide={() => setTranslating(false)} />}
         {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel key={m.id} messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
         {m.remoteBlocked && <div className="note warning">{t("Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.")}</div>}

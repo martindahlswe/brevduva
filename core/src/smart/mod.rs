@@ -19,6 +19,7 @@ pub mod models;
 pub mod parse;
 pub mod prep;
 pub mod prompts;
+pub mod signature;
 pub mod when;
 
 use std::collections::HashMap;
@@ -92,6 +93,7 @@ fn limits(kind: Kind) -> Limits {
         Kind::CatchUp => Limits { tokens: 64, time: Duration::from_secs(30), temperature: 0.0 },
         Kind::Prep => Limits { tokens: 260, time: Duration::from_secs(90), temperature: 0.1 },
         Kind::Filter => Limits { tokens: 360, time: Duration::from_secs(60), temperature: 0.0 },
+        Kind::Signature => Limits { tokens: 80, time: Duration::from_secs(30), temperature: 0.0 },
     }
 }
 
@@ -112,6 +114,8 @@ pub enum Kind {
     Prep,
     /// A filter described in plain words, as a rule of the filter editor's (filter.rs), tried on the mail.
     Filter,
+    /// A contact's new details in their signature (signature.rs): what the reader offers to add to their card.
+    Signature,
 }
 
 /// The longest draft writing help reads (characters).
@@ -379,7 +383,7 @@ impl Signals {
 }
 
 /// Whether an address says it takes no answers (noreply@, no-reply@, donotreply@, mailer-daemon@, …).
-fn no_reply_address(addr: &str) -> bool {
+pub(crate) fn no_reply_address(addr: &str) -> bool {
     let local = addr.split('@').next().unwrap_or("").to_lowercase().replace(['-', '_', '.'], "");
     ["noreply", "donotreply", "mailerdaemon", "postmaster"].iter().any(|w| local.starts_with(w))
         || local.ends_with("noreply")
@@ -431,7 +435,7 @@ fn fit_actions(actions: &mut Vec<parse::Action>, today: &str, signals: &Signals)
 
 /// Whether answers of this kind are kept (by conversation, newest message and model).
 fn kept(kind: Kind) -> bool {
-    matches!(kind, Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp | Kind::Prep)
+    matches!(kind, Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp | Kind::Prep | Kind::Signature)
 }
 
 /// Catch up's lines, one question per message (a small model given several at once mixes them up), each in its
@@ -987,8 +991,12 @@ impl Core {
             Some("catchup") => Some(Kind::CatchUp),
             Some("prep") => Some(Kind::Prep),
             Some("filter") => Some(Kind::Filter),
+            Some("signature") => Some(Kind::Signature),
             _ => {
-                i.issue(&["kind"], "Expected summary, actions, query, write, event, catchup, prep or filter");
+                i.issue(
+                    &["kind"],
+                    "Expected summary, actions, query, write, event, catchup, prep, filter or signature",
+                );
                 None
             }
         };
@@ -1017,6 +1025,9 @@ impl Core {
                 return Err(refuse(Refusal::BadInput, "Ask a question of at most 300 characters."));
             }
             Kind::Summary | Kind::Actions | Kind::Event | Kind::CatchUp if ids.is_empty() => {
+                return Err(refuse(Refusal::BadInput, "Which messages?"));
+            }
+            Kind::Signature if ids.len() != 1 => {
                 return Err(refuse(Refusal::BadInput, "Which messages?"));
             }
             Kind::Filter
@@ -1059,7 +1070,11 @@ impl Core {
         } else {
             ids
         };
-        let key = if kind == Kind::Prep {
+        // a signature: the sender's card and the signature, found first (nothing to ask when either is missing)
+        let sig = if kind == Kind::Signature { self.signature_ask(&ids[0]).await? } else { None };
+        let key = if let Some(a) = &sig {
+            format!("{}:{}", cache_key(kind, &chosen.id, &[]), a.key_part())
+        } else if kind == Kind::Prep {
             // the meeting's name too (hashed: the keys are not sealed)
             use sha2::{Digest, Sha256};
             let h = Sha256::digest(question.to_lowercase().as_bytes());
@@ -1086,10 +1101,19 @@ impl Core {
             result: None,
             error: None,
         };
+        if kind == Kind::Signature && sig.is_none() {
+            let result = json!({ "contact": null, "found": null, "changes": [] });
+            return Ok(json!({ "job": JobView { status: "done", result: Some(result), ..view } }));
+        }
         if kept(kind)
             && !refresh
             && let Some(v) = self.cached(&key).await?
         {
+            // a signature's details kept: compared with the card as it is now
+            let v = match &sig {
+                Some(a) => a.result(&v["found"]),
+                None => v,
+            };
             return Ok(json!({ "job": JobView { status: "done", result: Some(v), ..view } }));
         }
         if cached_only {
@@ -1387,6 +1411,17 @@ impl Core {
                 None
             }
         };
+        // a signature: found again (the job may run a while after it was asked for)
+        let sig = if kind == Kind::Signature {
+            match self.signature_ask(&ids[0]).await? {
+                Some(a) => Some(a),
+                None => return Ok(Some(json!({ "contact": null, "found": null, "changes": [] }))),
+            }
+        } else {
+            None
+        };
+        let sig_text = sig.as_ref().map(|a| (a.contact.name.clone(), a.signature.clone()));
+        let sig_owner = sig.as_ref().map(|a| a.account.clone()).unwrap_or_default();
         // a filter: the account's folders, for its "move to"
         let folders = if kind == Kind::Filter { self.filter_folders(account).await? } else { Vec::new() };
         let folder_names = if kind == Kind::Filter { filter::prompt_folders(question, &folders) } else { Vec::new() };
@@ -1436,6 +1471,18 @@ impl Core {
                 Some((mails, lang, me, owner, signals)) => {
                     let (s, u, g) = mail_question(&model, kind, &mails, lang, &me, &today);
                     (s, u, g, lang, owner, signals)
+                }
+                None if kind == Kind::Signature => {
+                    let (name, signature) = sig_text.clone().unwrap_or_default();
+                    let (s, u) = prompts::signature_prompt(&name, &signature);
+                    (
+                        s,
+                        u,
+                        prompts::signature_grammar(),
+                        prompts::language(&signature),
+                        sig_owner.clone(),
+                        Signals::default(),
+                    )
                 }
                 None if kind == Kind::Filter => {
                     let (s, u) = prompts::filter_prompt(question, &folder_names);
@@ -1526,6 +1573,14 @@ impl Core {
                     .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
                 let lines = prep::fit_prep(lines, &prep_words);
                 json!({ "lines": lines, "sources": sources, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+            }
+            Kind::Signature => {
+                let answer = filter::parse(&out.text)
+                    .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                let Some(a) = &sig else { return Ok(None) };
+                let mut v = a.result(&a.found(&answer));
+                v["seconds"] = json!(out.elapsed.as_secs_f32());
+                v
             }
             Kind::Filter => {
                 let v = filter::parse(&out.text)
