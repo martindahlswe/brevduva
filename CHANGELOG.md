@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- Apple Intelligence is no longer a model to choose for the smart features (added in 1.7.0). The other models work as
+  before. If you had chosen it, choose or download another in Settings › Smart features.
+
 ## [1.7.0] - 2026-12-21
 
 ### Added

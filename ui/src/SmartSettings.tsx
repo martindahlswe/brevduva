@@ -120,22 +120,6 @@ export function SmartSettings() {
               </div>
             );
           })}
-          {s.apple && (() => {
-            const a = s.apple;
-            const ready = a.status === "available";
-            return (
-              <div className="list-row smart-model">
-                <label className="check-row">
-                  <input type="radio" name="smart-model" checked={s.model === "apple"} disabled={busy || unsupported || (!ready && s.model !== "apple")} onChange={() => patch({ model: "apple" })} />
-                  <span><b>{t("Apple Intelligence (on this Mac)")}</b> <span className="hint">{t("Built into macOS · nothing to download")}</span>
-                    <span className="field-hint">{t("Apple's own model on this Mac. Your mail is not sent to Apple or anyone else: only the model on this Mac is used.")}
-                      {ready && !a.swedish && <> {t("It doesn't write Swedish on this Mac, so Swedish mail needs one of the other models.")}</>}</span></span>
-                </label>
-                {ready && <div className="row list-row-actions"><span className="chip ok">{t("Ready")}</span></div>}
-                {!ready && a.reason && <div className="note warning">{serverText(a.reason)}</div>}
-              </div>
-            );
-          })()}
           <div className="list-row smart-model">
             <label className="check-row">
               <input type="radio" name="smart-model" checked={s.model === "file"} disabled={busy || !s.file?.found} onChange={() => s.file && applyFile(s.file.path)} />

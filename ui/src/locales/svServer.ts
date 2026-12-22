@@ -468,19 +468,6 @@ export const EXACT: Record<string, string> = {
   "Only the calendar's owner can share or publish it.": "Bara kalenderns ägare kan dela eller publicera den.",
   "Only your own calendars can be shared.": "Bara dina egna kalendrar kan delas.",
   "Search for at most 100 characters.": "Sök på högst 100 tecken.",
-  // Apple's on-device model (core/src/smart)
-  "Apple Intelligence could not answer. Try again in a moment.": "Apple Intelligence kunde inte svara. Försök igen om en stund.",
-  "Apple Intelligence is not available on this computer: it needs a Mac with Apple silicon. Choose another model in Settings › Smart features.": "Apple Intelligence finns inte på den här datorn: den kräver en Mac med Apple-chip. Välj en annan modell i Inställningar › Smarta funktioner.",
-  "Apple Intelligence needs macOS 26 or later. Update macOS, or choose another model in Settings › Smart features.": "Apple Intelligence kräver macOS 26 eller senare. Uppdatera macOS, eller välj en annan modell i Inställningar › Smarta funktioner.",
-  "This Mac can't use Apple Intelligence. Choose another model in Settings › Smart features.": "Den här Macen kan inte använda Apple Intelligence. Välj en annan modell i Inställningar › Smarta funktioner.",
-  "Apple Intelligence is turned off. Turn it on in System Settings › Apple Intelligence & Siri, or choose another model in Settings › Smart features.": "Apple Intelligence är avstängt. Slå på det i Systeminställningar › Apple Intelligence och Siri, eller välj en annan modell i Inställningar › Smarta funktioner.",
-  "Apple Intelligence is not ready yet: its model may still be downloading. Try again later, or choose another model in Settings › Smart features.": "Apple Intelligence är inte klart än: modellen kanske fortfarande laddas ner. Försök igen senare, eller välj en annan modell i Inställningar › Smarta funktioner.",
-  "Apple Intelligence is not available right now. Try again later, or choose another model in Settings › Smart features.": "Apple Intelligence är inte tillgängligt just nu. Försök igen senare, eller välj en annan modell i Inställningar › Smarta funktioner.",
-  "Apple Intelligence on this Mac doesn't write Swedish. For Swedish mail, choose one of the other models in Settings › Smart features.": "Apple Intelligence på den här Macen skriver inte svenska. Välj en av de andra modellerna i Inställningar › Smarta funktioner för svensk e-post.",
-  "Apple Intelligence on this Mac doesn't write English. Choose one of the other models in Settings › Smart features.": "Apple Intelligence på den här Macen skriver inte engelska. Välj en av de andra modellerna i Inställningar › Smarta funktioner.",
-  "Apple Intelligence on this Mac doesn't write the language asked for. To translate into it, choose one of the other models in Settings › Smart features.": "Apple Intelligence på den här Macen skriver inte språket du bad om. Välj en av de andra modellerna i Inställningar › Smarta funktioner för att översätta till det.",
-  "Apple Intelligence declined to answer about this conversation.": "Apple Intelligence avböjde att svara om den här konversationen.",
-  "Apple Intelligence is busy with other requests. Try again in a moment.": "Apple Intelligence är upptaget med andra förfrågningar. Försök igen om en stund.",
 };
 
 /** Both servers' names, for the texts that say "The {mail server} …". */

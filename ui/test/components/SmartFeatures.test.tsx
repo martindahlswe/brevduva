@@ -35,6 +35,20 @@ test("with the smart features off, the switches can't be changed", async () => {
   screen.getByText("Turn on smart features above to use these.");
 });
 
+test("a saved model that is no longer offered: Settings says none is ready, and another can be chosen", async () => {
+  const calls = mockApi({ "GET /smart": { ...STATUS, model: "apple" }, "PATCH /smart": STATUS });
+  await loadSmart();
+  const Ready = () => <span>{useSmartReady() ? "ready" : "off"}</span>;
+  show(<><Ready /><SmartSettings /></>);
+  screen.getByText("off");
+  screen.getByText(/no model is ready yet/);
+  const qwen = screen.getByRole("radio", { name: /^Qwen2\.5 1\.5B/ }) as HTMLInputElement;
+  assert.equal(qwen.checked, false);
+  fireEvent.click(qwen);
+  await screen.findByText("ready");
+  assert.deepEqual(calls.filter((c) => c.method === "PATCH").map((c) => c.body), [{ model: "qwen2.5-1.5b" }]);
+});
+
 test("a conversation shows only the smart buttons that are on, and none with both off", async () => {
   const calls = mockApi({ "POST /smart/jobs": { job: null } });
   setSmartStatus(STATUS);
