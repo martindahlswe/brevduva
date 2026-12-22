@@ -222,11 +222,5 @@ const sv: Catalogue = {
   "Update contact": "Uppdatera kontakt",
   "Never for {name}": "Aldrig för {name}",
   "Read from the signature on this computer. It can be wrong.": "Läst ur signaturen på den här datorn. Det kan vara fel.",
-  // Apple's on-device model
-  "Apple Intelligence (on this Mac)": "Apple Intelligence (på den här Macen)",
-  "Built into macOS · nothing to download": "Inbyggd i macOS · inget att ladda ner",
-  "Apple's own model on this Mac. Your mail is not sent to Apple or anyone else: only the model on this Mac is used.": "Apples egen modell på den här Macen. Din e-post skickas inte till Apple eller någon annan: bara modellen på den här Macen används.",
-  "It doesn't write Swedish on this Mac, so Swedish mail needs one of the other models.": "Den skriver inte svenska på den här Macen, så svensk e-post behöver en av de andra modellerna.",
-  "Ready": "Klar",
 };
 export default sv;

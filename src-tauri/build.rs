@@ -35,11 +35,6 @@ const COMMANDS: &[&str] = &[
 fn main() {
     // the release key's public half (updater.rs PUBKEY), given by stage.mjs
     println!("cargo:rerun-if-env-changed=BREVDUVA_UPDATER_PUBKEY");
-    // Apple's on-device model (brevduva-llm's Swift bridge, on Apple silicon): Swift's concurrency library is found
-    // through the run-time search path from macOS 12 on, as in every app Xcode builds; without it the model can't answer
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
-    }
     println!("cargo:rerun-if-changed=capabilities");
     tauri_build::try_build(
         tauri_build::Attributes::new()
