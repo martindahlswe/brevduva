@@ -460,9 +460,33 @@ html:root .time-picker select { padding: 0 26px 0 10px; font-variant-numeric: ta
 .reader .note { margin: 0 24px 8px; }
 
 /* conversation */
-.thread-banner { position: sticky; top: 0; z-index: 2; padding: 14px 24px 10px; background: var(--c-surface); border-bottom: 1px solid var(--c-border); display: grid; gap: 3px; }
-.thread-badge { justify-self: start; display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-primary); }
-.thread-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.thread-banner { position: sticky; top: 0; z-index: 2; padding: 12px 14px 12px 24px; background: var(--c-surface); border-bottom: 1px solid var(--c-border); container-type: inline-size; }
+.thread-head { display: flex; align-items: center; gap: 16px; }
+.thread-about { flex: 1; min-width: 0; display: grid; gap: 5px; }
+.thread-title { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.thread-title h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.thread-title .chip { flex: none; }
+.thread-meta { display: flex; align-items: center; min-width: 0; font-size: 13px; color: var(--c-muted); white-space: nowrap; }
+.thread-faces { display: flex; gap: 3px; flex: none; margin-right: 8px; }
+.avatar.tiny { width: 20px; height: 20px; font-size: 8.5px; letter-spacing: 0; }
+.thread-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.thread-count { flex: none; }
+.thread-names + .thread-count::before, .thread-people::before { content: "·"; margin: 0 5px; }
+.thread-people { display: none; }
+.thread-tools { flex: none; display: flex; align-items: center; gap: 4px; }
+.thread-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--c-border-strong); }
+.thread-tools .thread-delete:is(:hover, :focus-visible) { color: var(--c-danger); }
+/* a narrow pane: how many people instead of their names, and the order's button without its words (its tooltip names it) */
+@container (max-width: 520px) {
+  .thread-names, .thread-tools .menu > .btn > span { display: none; }
+  .thread-people { display: inline; }
+  .thread-names + .thread-count::before { content: none; }
+}
+/* a phone: the whole width beside the buttons for the subject, and External under it */
+@container (max-width: 420px) {
+  .thread-title { flex-wrap: wrap; gap: 4px 9px; }
+  .thread-title h2 { flex: 0 1 auto; max-width: 100%; }
+}
 .thread-list { position: relative; padding: 12px 0 20px; background: linear-gradient(var(--c-border-strong), var(--c-border-strong)) 36px 0 / 2px 100% no-repeat; }
 .thread-card.in-thread { display: grid; grid-template-columns: 74px minmax(0, 1fr); }
 .thread-card.in-thread .gutter { display: flex; justify-content: center; padding-top: 14px; }
@@ -794,7 +818,7 @@ pre.source.card { overflow: auto; }
   .reader-toolbar .back { display: inline-flex; }
   .reader-head { padding: 14px 16px 8px; } .reader-head h2 { font-size: 18px; }
   .attachments { padding: 10px 16px 16px; }
-  .thread-banner { padding: 12px 16px 8px; }
+  .thread-banner { padding: 10px 8px 10px 16px; }
   .thread-list { background-position: 24px 0; }
   .thread-card.in-thread { grid-template-columns: 50px minmax(0, 1fr); }
   .thread-card.in-thread .card-main { margin-right: 10px; }

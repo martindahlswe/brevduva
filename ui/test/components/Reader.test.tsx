@@ -237,7 +237,10 @@ test("a conversation opens its newest message; deleting it removes every message
   }
   show(<Pane />);
   await screen.findByRole("heading", { name: "Plan" });
-  assert.match(document.querySelector(".thread-meta")!.textContent!, /2 messages · 2 people/);
+  assert.equal(document.querySelector(".thread-names")!.textContent, "Anna Berg and Bo");
+  assert.equal(document.querySelector(".thread-count")!.textContent, "2 messages");
+  assert.equal(document.querySelector(".thread-people")!.textContent, "2 people");
+  absent(screen.queryByText("External"));
   // the older one is a row to open; the newer one is open
   assert.ok(screen.getByRole("button", { name: /^Anna Berg/ }).classList.contains("collapsed"));
   await loaded();
@@ -260,8 +263,27 @@ test("a conversation can be shown newest first; the button above it switches the
   // newest at the top: Bo's reply first, and it is the open one
   assert.deepEqual(order(), ["b", "a"]);
   assert.ok(screen.getByRole("button", { name: /^Anna Berg/ }).classList.contains("collapsed"));
-  fireEvent.click(screen.getByRole("button", { name: "Newest at the top" }));
+  fireEvent.click(screen.getByRole("button", { name: "Newest first" }));
+  assert.equal(screen.getByRole("menuitemcheckbox", { name: "Newest first" }).getAttribute("aria-checked"), "true");
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Oldest first" }));
   await waitFor(() => assert.deepEqual(order(), ["a", "b"]));
-  assert.ok(screen.getByRole("button", { name: "Newest at the bottom" }));
+  assert.ok(screen.getByRole("button", { name: "Oldest first" }));
   assert.equal(localStorage.getItem("ncmail.pref.threadOrder"), "oldest");
+});
+
+test("a conversation's header: the subject without its marks, External beside it, and one button that opens or closes every message", async () => {
+  const a = message({ subject: "Contract", date: "2026-03-01T09:00:00Z" }), b = message({ subject: "[External] Re: Contract", fromName: "Bo", fromAddr: "bo@example.com", date: "2026-03-02T09:00:00Z" });
+  mockApi({ "/threads/t3": [{ ...a, folderName: "Inbox" }, { ...b, folderName: "Inbox" }], [`/messages/${a.id}`]: a, [`/messages/${b.id}`]: b, "/prefs": {} });
+  show(<Reader selection={{ messageId: b.id, threadId: "t3", item: b }} folder={INBOX} folders={FOLDERS} accounts={ACCOUNTS} onEmpty={() => {}} onBack={() => {}}
+    onChanged={() => {}} onRemoved={() => {}} onCompose={() => {}} act={async () => {}} />);
+  const title = await screen.findByRole("heading", { name: "Contract" });
+  assert.equal(title.title, "[External] Re: Contract", "the whole subject on hover");
+  screen.getByText("External");
+  await loaded();
+  assert.equal(document.querySelectorAll(".thread-list .collapsed").length, 1);
+  fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
+  assert.equal(document.querySelectorAll(".thread-list .collapsed").length, 0);
+  fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+  assert.equal(document.querySelectorAll(".thread-list .collapsed").length, 2);
+  screen.getByRole("button", { name: "Expand all" });
 });

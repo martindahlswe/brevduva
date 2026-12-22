@@ -4,8 +4,9 @@ import { load as cload, peek, patchCached } from "./cache.ts";
 import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit, senderFor } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { useIntegrations, type ToKind } from "./integrations.ts";
-import { api, can, folderPath, sortFolders, fmtAddr, fmtSize, stripSubject, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
+import { api, can, folderPath, sortFolders, fmtAddr, fmtSize, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
+import { peopleInWords, threadPeople, threadTitle } from "./threadHeader.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { useHints } from "./commands.ts";
 import { withHint } from "./shortcuts.ts";
@@ -582,7 +583,9 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   if (err) return <div className="reader-empty"><div className="note error">{err}</div></div>;
   if (!items) return <div className="reader-loading"><Skeleton label={t("Loading the conversation")} lines={4} /></div>;
   const last = items[items.length - 1]!;
-  const people = new Set(items.map((m) => (m.fromAddr || m.fromName).toLowerCase())).size;
+  const { title, external } = threadTitle(last.subject);
+  const people = threadPeople(items, c.accounts.flatMap((a) => [a.email, ...a.identities.map((i) => i.email)]));
+  const allOpen = items.every((m) => open.has(m.id));
   const primaryId = [...items].reverse().find((m) => open.has(m.id))?.id;
   // Deleting the conversation: every message in it you may remove goes to Trash (your replies in Sent too). Opened from
   // Trash, it deletes forever, and only what is in Trash: a conversation never takes mail from Trash along otherwise.
@@ -602,20 +605,29 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   return (
     <div className="reader">
       <div className="thread-banner">
-        <span className="thread-badge"><Icon name="thread" size={13} /> {t("Conversation")}</span>
-        <h2>{stripSubject(last.subject) || t("(no subject)")}</h2>
-        <div className="thread-meta">
-          <span className="hint">{tn("{count} message", "{count} messages", items.length)} · {tn("{count} person", "{count} people", people)}</span>
-          <button className="btn link" onClick={() => setOpen(open.size === items.length ? new Set() : new Set(items.map((m) => m.id)))}>
-            {open.size === items.length ? t("Collapse all") : t("Expand all")}
-          </button>
-          <button className="btn link" onClick={() => setOrder(order === "newest" ? "oldest" : "newest")}
-            title={t("Change the order of the messages in conversations (also in Settings › Reading)")}>
-            {order === "newest" ? t("Newest at the top") : t("Newest at the bottom")}
-          </button>
-          {removable.length > 0 && (
-            <button className="btn ghost danger" onClick={deleteAll}><Icon name="trash" size={14} /> {fromTrash ? t("Delete conversation forever…") : t("Delete conversation")}</button>
-          )}
+        <div className="thread-head">
+          <div className="thread-about">
+            <div className="thread-title">
+              <h2 title={last.subject || undefined}>{title || t("(no subject)")}</h2>
+              {external && <span className="chip warn" title={t("The subject is marked as mail from outside the organisation")}>{t("External")}</span>}
+            </div>
+            <div className="thread-meta">
+              <span className="thread-faces">{people.slice(0, 4).map((p) => <Avatar key={p.address || p.name} name={p.name} address={p.address} small className="tiny" />)}</span>
+              <span className="thread-names" title={people.map((p) => p.name).join(", ")}>{peopleInWords(people)}</span>
+              <span className="thread-count">{tn("{count} message", "{count} messages", items.length)}</span>
+              <span className="thread-people">{tn("{count} person", "{count} people", people.length)}</span>
+            </div>
+          </div>
+          <div className="thread-tools">
+            <Menu align="right" icon="sort" label={order === "newest" ? t("Newest first") : t("Oldest first")}
+              title={t("Change the order of the messages in conversations (also in Settings › Reading)")}
+              items={[{ label: t("Newest first"), checked: order === "newest", onClick: () => setOrder("newest") }, { label: t("Oldest first"), checked: order !== "newest", onClick: () => setOrder("oldest") }]} />
+            <IconButton icon={allOpen ? "collapseAll" : "expandAll"} label={allOpen ? t("Collapse all") : t("Expand all")} onClick={() => setOpen(allOpen ? new Set() : new Set(items.map((m) => m.id)))} />
+            {removable.length > 0 && <>
+              <span className="thread-sep" aria-hidden="true" />
+              <IconButton icon="trash" className="thread-delete" label={fromTrash ? t("Delete conversation forever…") : t("Delete conversation")} onClick={deleteAll} />
+            </>}
+          </div>
         </div>
       </div>
       {items.length >= SMART_THREAD && <SmartPanel key={threadId} messageIds={items.map((m) => m.id)} newFrom={Math.max(0, items.findIndex((m) => m.id === firstNew))} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
