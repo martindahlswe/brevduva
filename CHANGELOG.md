@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-22
+
 ### Changed
 
 - **A tidier header above a conversation.** It is two lines instead of three: the subject without "Re:" and without a
@@ -1441,7 +1443,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.2
 [1.7.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.1
 [1.7.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.0
 [1.6.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.4
