@@ -116,6 +116,14 @@ test("plain links are checked as before", () => {
   assert.equal(checkLink("mailto:a@iver.se", "a@iver.se"), null);
   assert.equal(checkLink("/relative", "x"), null);
   assert.equal(checkLink("https://evil.test/", "www.iver.se")?.reason, "The link says iver.se but goes to evil.test.");
+  // however many slashes the address is written with, it is checked as the site it opens
+  for (const scheme of ["https:", "https:/", "https:\\", "https:///", "HTTPS:/", " https:/", "http:/"]) {
+    assert.equal(checkLink(`${scheme}evil.test/`, "www.iver.se")?.reason, "The link says iver.se but goes to evil.test.", scheme);
+    assert.equal(checkLink(`${scheme}www.iver.se/`, "www.iver.se"), null, scheme);
+  }
+  assert.match(checkLink("https:/www.iver.se@evil.test/", "Open")?.reason ?? "", /behind a user name/);
+  assert.match(checkLink("https:10.0.0.5/", "Open")?.reason ?? "", /numeric address/);
+  assert.match(checkLink("//evil.test/", "www.iver.se")?.reason ?? "", /goes to evil\.test/);
 });
 
 /** A small stand-in for the browser's DOMParser: enough for <a href="…">text</a>. */

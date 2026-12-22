@@ -30,7 +30,11 @@ function shownHost(text: string): string | undefined {
 /** One link, its href as written and its text as shown. null: not a web link, nothing to say. */
 export function checkLink(href: string, text: string): LinkVerdict | null {
   let u: URL;
-  try { u = new URL(href, "https://placeholder.invalid"); } catch { return null; }
+  // as it is written first: against an https base, an https address without its two slashes ("https:/site") would be read
+  // as a path on that base, while the page the mail is shown in opens the site
+  try { u = new URL(href); } catch {
+    try { u = new URL(href, "https://placeholder.invalid"); } catch { return null; }
+  }
   if (!/^https?:$/.test(u.protocol) || u.hostname === "placeholder.invalid") return null;
   const w = unwrapLink(href.trim());
   const via = w.via[w.via.length - 1] ?? "";

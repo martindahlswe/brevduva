@@ -2,7 +2,7 @@
 // and chips can be removed. The field's value is the plain "a@b.c, Name <d@e.f>" string the composer sends.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { RecipientInput } from "../../src/RecipientInput.tsx";
 import { absent, mockApi, show, type Call } from "./helpers.tsx";
@@ -148,4 +148,41 @@ test("an answer to an older search does not replace the newer one", async () => 
   await screen.findByRole("option", { name: /new@example.com/ });
   await act(async () => { answers["/contacts?q=a"]!(); });
   assert.deepEqual(screen.getAllByRole("option").map(said), ["new@example.com"]);
+});
+
+test("a complete address typed out is added as typed, whatever is suggested for it", async () => {
+  // someone else whose name is that address
+  const other = { email: "someone@other.test", name: "erik@example.com", sentTo: 9 };
+  for (const key of ["Enter", "Tab"]) {
+    mockApi({ "/contacts": [other], "/addressbook/groups": [] });
+    const f = field();
+    fireEvent.change(f.input, { target: { value: "erik@example.com" } });
+    const option = await screen.findByRole("option");
+    assert.equal(option.getAttribute("aria-selected"), "false", "not marked");
+    fireEvent.mouseEnter(option); // the list may open under the pointer
+    fireEvent.keyDown(f.input, { key });
+    assert.equal(f.last(), "erik@example.com", key);
+    cleanup();
+  }
+});
+
+test("a complete address takes its own suggestion, with the name; the arrow keys still choose another", async () => {
+  const list = [{ email: "someone@other.test", name: "erik@example.com", sentTo: 9 }, { email: "erik@example.com", name: "Erik Ek", sentTo: 1 }];
+  mockApi({ "/contacts": list, "/addressbook/groups": [] });
+  const f = field();
+  fireEvent.change(f.input, { target: { value: "Erik@example.com" } });
+  const marked = async () => (await screen.findAllByRole("option")).map((o) => o.getAttribute("aria-selected"));
+  assert.deepEqual(await marked(), ["false", "true"]);
+  fireEvent.keyDown(f.input, { key: "Enter" });
+  assert.equal(f.last(), "Erik Ek <erik@example.com>");
+  cleanup();
+
+  mockApi({ "/contacts": [list[0]!, { email: "eva@example.com", name: "Eva", sentTo: 0 }], "/addressbook/groups": [] });
+  const g = field();
+  fireEvent.change(g.input, { target: { value: "erik@example.com" } });
+  assert.deepEqual(await marked(), ["false", "false"]);
+  fireEvent.keyDown(g.input, { key: "ArrowUp" });
+  assert.deepEqual(await marked(), ["false", "true"]);
+  fireEvent.keyDown(g.input, { key: "Enter" });
+  assert.equal(g.last(), "Eva <eva@example.com>");
 });

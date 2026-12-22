@@ -6,6 +6,14 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Adding an account: when you change the email address, the mail servers found for the address before are dropped and
+  the new address is looked up. Servers you entered yourself stay.
+- The check of links in a mail reads every web address the way it is opened, however it is written.
+- Address fields: a complete address you type is added as you typed it when you press Enter or Tab. Use the arrow keys
+  or click to choose a suggestion instead.
+
 ## [1.7.2] - 2026-12-22
 
 ### Changed
