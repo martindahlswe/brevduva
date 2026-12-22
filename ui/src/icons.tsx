@@ -25,6 +25,8 @@ const P: Record<string, React.ReactNode> = {
   mailOpen: <><path d="M21.2 8.4c.5.38.8.97.8 1.6v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V10a2 2 0 0 1 .8-1.6l8-6a2 2 0 0 1 2.4 0l8 6z" /><polyline points="22 10 12 17 2 10" /></>,
   check: <polyline points="20 6 9 17 4 12" />,
   x: <><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></>,
+  expandAll: <><polyline points="7 9 12 4 17 9" /><polyline points="7 15 12 20 17 15" /></>,
+  collapseAll: <><polyline points="7 4 12 9 17 4" /><polyline points="7 20 12 15 17 20" /></>,
   chevronDown: <polyline points="6 9 12 15 18 9" />,
   chevronRight: <polyline points="9 18 15 12 9 6" />,
   chevronLeft: <polyline points="15 18 9 12 15 6" />,

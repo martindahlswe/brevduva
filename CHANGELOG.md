@@ -6,6 +6,13 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A tidier header above a conversation.** It is two lines instead of three: the subject without "Re:" and without a
+  mail server's [External] mark, which is a small label beside it, and under it who takes part, by name, and how many
+  messages there are. The order (newest or oldest first), Expand all and Delete conversation are together on the right;
+  point at an icon to see its name. In a narrow pane it shows how many people instead of their names.
+
 ## [1.7.1] - 2026-12-22
 
 ### Removed
