@@ -20,7 +20,7 @@ default-members = ["src-tauri"]
 
 [workspace.package]
 # the app's version, for every crate: set with scripts/version.mjs, which keeps it equal to package.json's
-version = "1.7.2"
+version = "1.8.0"
 authors = ["Martin Dahl"]
 license = "Apache-2.0"
 edition = "2024"

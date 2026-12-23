@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-23
+
 ### Changed
 
 - The folder list shows clearly where unread mail is: the folder's name is bold and its number filled. A closed folder
@@ -1481,7 +1483,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.7.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.0
 [1.7.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.2
 [1.7.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.1
 [1.7.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.0
