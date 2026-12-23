@@ -33,7 +33,6 @@ cbc = { workspace = true }
 aes-gcm = { workspace = true }
 sha1 = { workspace = true }
 pbkdf2 = { workspace = true }
-tauri-plugin-single-instance = "2"
 # rustls with ring, as the rest of the app (main.rs sets ring as the provider), so no OpenSSL to link to on Linux. No
 # "zip" feature: Windows updates are a signed setup .exe, not a zipped one, macOS unpacks its .app.tar.gz without it, and
 # Linux installs a .deb or .rpm, so the zip crate isn't built in at all
@@ -50,11 +49,15 @@ tempfile = { workspace = true }
 security-framework = "3"
 window-vibrancy = "0.8"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSSet", "NSError", "NSGeometry", "NSURL", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSSet", "NSError", "NSGeometry", "NSURL", "NSDictionary", "block2"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSImage", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSWorkspace"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKPreferences"] }
 block2 = "0.6"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# one copy at a time (on macOS: single.rs)
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the webview's settings (let_page_open_windows); the version wry uses
