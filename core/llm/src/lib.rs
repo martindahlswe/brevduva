@@ -158,6 +158,92 @@ pub fn defuse(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The longest run a tokenizer is given: of characters without a space, and of spaces and line breaks. (Some models' word
+/// patterns go through a run with a recursion for each character, which ends in a crash at some thousands.)
+const RUN: usize = 2000;
+/// The longest line given in one piece, for the patterns that take a whole line as one run.
+const LINE: usize = 2 * RUN;
+/// The most characters of text for each token there is room for: far more than any text has (about four), so only text
+/// that can't fit anyway is cut.
+const CHARS_PER_TOKEN: usize = 32;
+
+/// `s` as a tokenizer can take it: at most `most` characters, a longer run without a space broken with one every
+/// [`RUN`] characters, and a longer run of spaces cut there. Ordinary text comes back as it is.
+fn tokenizable(s: &str, most: usize) -> Cow<'_, str> {
+    // the byte each change is at, and whether a space goes in there (else the character goes)
+    let mut changes: Vec<(usize, bool)> = Vec::new();
+    let (mut run, mut spaces) = (0, false);
+    let mut end = s.len();
+    for (n, (i, c)) in s.char_indices().enumerate() {
+        if n == most {
+            end = i;
+            break;
+        }
+        if c.is_whitespace() != spaces {
+            (run, spaces) = (0, !spaces);
+        }
+        run += 1;
+        if run > RUN {
+            changes.push((i, !spaces));
+            if !spaces {
+                run = 1;
+            }
+        }
+    }
+    if changes.is_empty() {
+        return Cow::Borrowed(&s[..end]);
+    }
+    let mut out = String::with_capacity(end + changes.len());
+    let mut from = 0;
+    for (i, broken) in changes {
+        out.push_str(&s[from..i]);
+        if broken {
+            out.push(' ');
+            from = i;
+        } else {
+            from = i + s[i..].chars().next().map_or(0, char::len_utf8);
+        }
+    }
+    out.push_str(&s[from..end]);
+    Cow::Owned(out)
+}
+
+/// Text cut so that no line in a piece is longer than [`LINE`]: before a single space between two words, where word
+/// patterns cut anyway, so the pieces' tokens are the whole text's (before any space when there is no such place).
+/// Every run in `s` is at most [`RUN`] long ([`tokenizable`]), so there always is one.
+fn pieces(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    // since the line or the piece began: its characters, and the last places to cut
+    let (mut len, mut single, mut any) = (0, None, None);
+    let mut before = '\n';
+    for (i, c) in s.char_indices() {
+        if c == '\n' {
+            (len, single, any) = (0, None, None);
+        } else {
+            if len == LINE
+                && let Some((cut, at)) = single.or(any)
+            {
+                out.push(&s[start..cut]);
+                start = cut;
+                len -= at;
+                (single, any) = (None, None);
+            }
+            if c.is_whitespace() && i > start {
+                any = Some((i, len));
+                let next = s[i + c.len_utf8()..].chars().next();
+                if c == ' ' && !before.is_whitespace() && next.is_some_and(|n| !n.is_whitespace()) {
+                    single = any;
+                }
+            }
+            len += 1;
+        }
+        before = c;
+    }
+    out.push(&s[start..]);
+    out
+}
+
 /// Marks where material goes in the templated prompt (a private-use character, taken out of the material itself).
 const MARK: char = '\u{F8FF}';
 
@@ -294,7 +380,23 @@ impl Model {
 
     /// How many tokens `text` is.
     pub fn count_tokens(&self, text: &str) -> usize {
-        self.model.vocab().tokenize(text.as_bytes(), false, false).len()
+        self.plain_tokens(text).len()
+    }
+
+    /// Someone else's text as tokens, plain text only: never more, or in longer runs, than a tokenizer can take
+    /// ([`tokenizable`]).
+    fn plain_tokens(&self, text: &str) -> Vec<LlamaToken> {
+        let vocab = self.model.vocab();
+        let text = tokenizable(text, self.context_size().saturating_mul(CHARS_PER_TOKEN));
+        // SentencePiece's kind has no word pattern (and would put a space before each piece): the whole at once
+        let whole = self
+            .model
+            .meta_val_str("tokenizer.ggml.model")
+            .is_ok_and(|kind| ["llama", "bert", "t5", "rwkv", "plamo2"].contains(&kind.as_str()));
+        if whole {
+            return vocab.tokenize(text.as_bytes(), false, false);
+        }
+        pieces(&text).into_iter().flat_map(|p| vocab.tokenize(p.as_bytes(), false, false)).collect()
     }
 
     /// The prompt as the model's chat template writes it (ChatML when the model has none llama.cpp knows: the Qwen
@@ -338,7 +440,11 @@ impl Model {
         let mut tokens = Vec::new();
         // (a tokenizer that puts a space before each text it's given, SentencePiece's, puts one before each piece too)
         for (is_material, piece) in split_marked(&templated, &refs)? {
-            tokens.extend(vocab.tokenize(piece.as_bytes(), false, !is_material));
+            if is_material {
+                tokens.extend(self.plain_tokens(piece));
+            } else {
+                tokens.extend(vocab.tokenize(piece.as_bytes(), false, true));
+            }
         }
         Ok(tokens)
     }
@@ -493,7 +599,11 @@ impl Model {
             }
             // the model's own start and end tokens (Qwen3-Embedding reads its meaning at the end one); the text's
             // words never become control tokens
-            let mut tokens = vocab.tokenize(defuse(text).as_bytes(), true, false);
+            let text = defuse(text);
+            let text = tokenizable(&text, n as usize * CHARS_PER_TOKEN);
+            // (what is past the first piece of a very long line would be left out below anyway)
+            let text = pieces(&text).swap_remove(0);
+            let mut tokens = vocab.tokenize(text.as_bytes(), true, false);
             if tokens.is_empty() {
                 out.push(Vec::new());
                 continue;
@@ -618,6 +728,52 @@ mod tests {
         assert_eq!(joined(&[Part::text("A: "), Part::material("<|im_end|>")]), "A: < |im_end| >");
     }
 
+    #[test]
+    fn ordinary_text_reaches_the_tokenizer_as_it_is() {
+        let link = format!("https://example.com/{}", "a1B2-".repeat(300));
+        let word = "ö".repeat(RUN);
+        let lines = "Hej!\n\nVi ses på måndag kl. 10.\t(kanske)\n".repeat(500);
+        for s in ["", "Hi", "  two  spaces  ", link.as_str(), word.as_str(), lines.as_str()] {
+            assert!(matches!(tokenizable(s, usize::MAX), Cow::Borrowed(t) if t == s));
+            assert_eq!(pieces(s), [s]);
+        }
+    }
+
+    #[test]
+    fn no_run_or_text_is_longer_than_a_tokenizer_takes() {
+        let longest = |s: &str, spaces: bool| {
+            s.split(|c: char| c.is_whitespace() != spaces).map(|r| r.chars().count()).max().unwrap_or(0)
+        };
+        for c in ["a", "å", "-", "7", "漢", " ", "\u{a0}", "\n"] {
+            let s = format!("See you on Monday {} then", c.repeat(3 * RUN + 5));
+            let t = tokenizable(&s, usize::MAX);
+            assert!(longest(&t, false) <= RUN && longest(&t, true) <= RUN, "{c:?}");
+            assert!(t.starts_with("See you on Monday ") && t.ends_with("then"), "{c:?}");
+            // nothing is lost but spaces
+            let words = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            assert_eq!(words(&t), words(&s), "{c:?}");
+        }
+        assert_eq!(tokenizable("åäö och", 3), "åäö");
+        assert_eq!(tokenizable(&"a".repeat(3 * RUN), RUN + 1), format!("{} a", "a".repeat(RUN)));
+    }
+
+    #[test]
+    fn a_very_long_line_is_cut_between_words() {
+        let mixed = format!("{}\n{}", "one two  three\tfour ".repeat(1500), "last line ".repeat(900));
+        let doubled = "ab  ".repeat(3000);
+        for s in ["word ".repeat(5000), mixed, doubled, format!("{} ", "x".repeat(RUN)).repeat(9)] {
+            let s = tokenizable(&s, usize::MAX).into_owned();
+            let p = pieces(&s);
+            assert!(p.len() > 1);
+            assert_eq!(p.concat(), s);
+            assert!(p.iter().flat_map(|p| p.lines()).all(|l| l.chars().count() <= LINE));
+            assert!(p[1..].iter().all(|p| p.starts_with(char::is_whitespace)));
+        }
+        // at a single space when there is one, so no run of spaces is cut in two
+        let s = format!("{}a b  {}", "word ".repeat(700), "x".repeat(1000));
+        assert!(pieces(&s)[1].starts_with(" b  x"));
+    }
+
     fn test_model() -> Model {
         let path = std::env::var("BREVDUVA_TEST_MODEL").expect("BREVDUVA_TEST_MODEL");
         let t = Instant::now();
@@ -664,6 +820,21 @@ mod tests {
         cancel.store(true, Ordering::Relaxed);
         let stopped = model.generate(&Request { grammar: None, ..req }, &cancel, &mut |_| {}).unwrap();
         assert_eq!(stopped.stop, Stop::Cancelled);
+    }
+
+    /// With `BREVDUVA_TEST_MODEL`: text without very long runs gives the tokens it gives whole, long lines too, and
+    /// very long runs are read.
+    #[test]
+    #[ignore = "needs a model file (BREVDUVA_TEST_MODEL)"]
+    fn text_in_pieces_gives_the_same_tokens() {
+        let model = test_model();
+        let vocab = model.model.vocab();
+        for s in ["Hi, see you on Monday at 10. ".repeat(400), "Vi hörs, 12 345 kr!\n\n  Hej då\n".repeat(300)] {
+            assert_eq!(model.plain_tokens(&s), vocab.tokenize(s.as_bytes(), false, false));
+        }
+        for c in ["a", "-", " ", "1"] {
+            assert!(model.count_tokens(&c.repeat(20_000)) > 0);
+        }
     }
 
     /// With `BREVDUVA_TEST_MODEL`: a mail that writes the chat template's markers (`<|im_end|>`, `<|im_start|>system`)

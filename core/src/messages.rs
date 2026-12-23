@@ -66,10 +66,22 @@ pub const SENT_TO_MAX: usize = 5;
 
 /// A row's [`Item::to_list`] and [`Item::to_more`] from its To and Cc as the mirror keeps them (JSON lists of
 /// `{name, address}`; anything else counts as none).
+/// A name or address from the mirror, as it may be shown.
+pub(crate) fn shown(s: String) -> String {
+    crate::mail::shown::name(&s).into_owned()
+}
+
+/// A subject from the mirror, as it may be shown.
+pub(crate) fn shown_subject(s: String) -> String {
+    crate::mail::shown::subject(&s).into_owned()
+}
+
 pub(crate) fn sent_to(to: &str, cc: &str) -> (Vec<Recipient>, usize) {
     let all: Vec<Recipient> = [to, cc]
         .into_iter()
         .flat_map(|j| serde_json::from_str::<Vec<Recipient>>(j).unwrap_or_default())
+        // (mail mirrored before names were cleaned as they come in)
+        .map(|r| Recipient { name: shown(r.name), address: shown(r.address) })
         .filter(|r| !r.address.is_empty() || !r.name.is_empty())
         .collect();
     let more = all.len().saturating_sub(SENT_TO_MAX);
@@ -160,9 +172,9 @@ pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         labels: flags.iter().filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(str::to_string)).collect(),
         id: r.get::<_, i64>("id")?.to_string(),
         uid: r.get::<_, i64>("uid")?.to_string(),
-        subject: r.get("subject")?,
-        from_name: r.get("from_name")?,
-        from_addr: r.get("from_addr")?,
+        subject: shown_subject(r.get("subject")?),
+        from_name: shown(r.get("from_name")?),
+        from_addr: shown(r.get("from_addr")?),
         date: store::iso(r.get("date")?),
         seen: flags.iter().any(|f| f == "\\Seen"),
         flagged: flags.iter().any(|f| f == "\\Flagged"),
@@ -456,6 +468,7 @@ impl Core {
                 })?;
                 for row in rows {
                     let (t, name, n, unseen, flagged, att) = row?;
+                    let name = shown(name);
                     let st = out.entry(t).or_insert_with(|| (0, 0, false, false, Vec::new()));
                     st.0 += n;
                     st.1 += unseen;

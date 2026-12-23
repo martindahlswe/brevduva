@@ -2,10 +2,10 @@
 // requests it sends: the server lookup, the connection test, then the account itself.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { AccountSummary } from "../../shared/src/index.ts";
 import { AccountForm } from "../../src/AccountForm.tsx";
-import { absent, mockApi, show, writes, type Routes } from "./helpers.tsx";
+import { absent, mockApi, show, writes, type Call, type Routes } from "./helpers.tsx";
 
 const NO_PRESETS = { allowCustom: true, suggested: null, user: { uid: "", email: "", name: "" }, servers: [] };
 const OK = { imap: { ok: true }, smtp: { ok: true } };
@@ -59,6 +59,70 @@ test("adding: the address is looked up, and the account is tested, added and syn
     { method: "POST", path: "/accounts/new1/sync", body: undefined },
   ]);
   assert.ok(f.calls.some((c) => c.path === "/mail-presets/lookup?email=anna%40example.com"));
+});
+
+/** A lookup that answers each address with servers in its own domain; `held` keeps an answer back until it is let go. */
+const own = (domain: string, user = "email") => ({ domain, found: { source: "autoconfig", from: "x", username: user,
+  imap: { host: `imap.${domain}`, port: 993, security: "tls" }, smtp: { host: `smtp.${domain}`, port: 465, security: "tls" } } });
+const domainOf = (c: Call) => decodeURIComponent(c.path.split("@").pop()!.split("%40").pop()!);
+const addingRoutes = (lookup: (c: Call) => unknown): Routes => ({
+  "/mail-presets": NO_PRESETS, "/mail-presets/lookup": lookup, "POST /accounts/test": OK,
+  "POST /accounts": { ...ACCOUNT, id: "new3" }, "POST /accounts/new3/sync": undefined,
+});
+const leave = (address: string) => { type(input("Email address"), address); fireEvent.blur(input("Email address")); };
+/** Every server and user name sent, once each. */
+const sentTo = (calls: Call[]) => [...new Set(writes(calls).filter((c) => c.body).flatMap((c) => [c.body.imap.host, c.body.smtp.host, c.body.imap.username, c.body.smtp.username]))];
+
+test("adding: a corrected address is looked up again, and only its own servers are used", async () => {
+  for (const user of ["email", "local"]) for (const passwordFirst of [false, true]) {
+    const f = add(addingRoutes((c) => own(domainOf(c), user)));
+    leave("anna@first.example");
+    await screen.findByText(/imap\.first\.example/);
+    if (passwordFirst) { type(password("Mail password"), "secret"); type(input("Your name"), "Anna"); assert.ok(!f.addButton().disabled); }
+    type(input("Email address"), "ann@second.example");
+    assert.ok(f.addButton().disabled, "nothing to sign in to until the new address is looked up");
+    absent(screen.queryByText(/first\.example/));
+    fireEvent.blur(input("Email address"));
+    await screen.findByText(/imap\.second\.example/);
+    type(password("Mail password"), "secret"); type(input("Your name"), "Anna");
+    fireEvent.click(f.addButton());
+    await waitFor(() => assert.equal(f.done.length, 1));
+    assert.deepEqual(sentTo(f.calls), ["imap.second.example", "smtp.second.example", user === "email" ? "ann@second.example" : "ann"]);
+    cleanup();
+  }
+});
+
+test("adding: a late answer, or a late failure, for the address before is not used", async () => {
+  for (const late of [own("first.example"), { status: 500, error: "Too late" }]) {
+    let answer = (_: unknown) => {};
+    const f = add(addingRoutes((c) => (domainOf(c) === "first.example" ? new Promise((done) => { answer = done; }) : own(domainOf(c)))));
+    leave("anna@first.example");
+    await waitFor(() => assert.ok(f.calls.some((c) => c.path.includes("first.example"))));
+    leave("anna@second.example");
+    await screen.findByText(/imap\.second\.example/);
+    await act(async () => { answer(late); });
+    screen.getByText(/imap\.second\.example/);
+    absent(screen.queryByText(/first\.example|Too late/));
+    type(password("Mail password"), "secret"); type(input("Your name"), "Anna");
+    fireEvent.click(f.addButton());
+    await waitFor(() => assert.equal(f.done.length, 1));
+    assert.deepEqual(sentTo(f.calls), ["imap.second.example", "smtp.second.example", "anna@second.example"]);
+    cleanup();
+  }
+});
+
+test("adding: servers entered by hand stay when the address changes, and the user name filled in follows it", async () => {
+  const f = add(addingRoutes((c) => ({ domain: domainOf(c), found: null })));
+  leave("anna@first.example");
+  await screen.findByText(/No published settings for first\.example/);
+  type(input("Incoming mail (IMAP) server"), "mail.example.net");
+  type(input("Outgoing mail (SMTP) server"), "mail.example.net");
+  type(input("Outgoing mail (SMTP) user name"), "relay7");
+  leave("anna@second.example");
+  assert.equal(input("Incoming mail (IMAP) server").value, "mail.example.net");
+  assert.equal(input("Incoming mail (IMAP) user name").value, "anna@second.example");
+  assert.equal(input("Outgoing mail (SMTP) server").value, "mail.example.net");
+  assert.equal(input("Outgoing mail (SMTP) user name").value, "relay7");
 });
 
 test("adding: when the servers don't answer, nothing is added and the reason shows", async () => {

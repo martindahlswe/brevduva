@@ -18,7 +18,7 @@ import { N_, serverText, t, tNode, tn } from "./i18n.ts";
  */
 interface DavCalendar { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; invitationsFor: string[]; tasks?: boolean; events?: boolean }
 interface DavBook { id: string; name: string; enabled: boolean; contacts: number; error: string | null }
-interface DavAccount { id: string; name: string; url: string; username: string; useNextcloud: boolean; calendars: DavCalendar[]; addressBooks: DavBook[] }
+interface DavAccount { id: string; name: string; url: string; username: string; useNextcloud: boolean; /** why it isn't used at all, when it isn't */ error?: string | null; calendars: DavCalendar[]; addressBooks: DavBook[] }
 
 const PROVIDERS: { label: string; url: string; hint: string }[] = [
   { label: "Fastmail", url: "https://caldav.fastmail.com", hint: N_("Use an app password (Settings > Privacy & Security > App passwords).") },
@@ -152,6 +152,7 @@ function AccountCard({ account: a, host, onChanged }: { account: DavAccount; hos
           <button className="btn sm danger" disabled={busy} onClick={remove}>{t("Disconnect…")}</button>
         </div>
       </div>
+      {a.error && <div className="note error" role="alert">{serverText(a.error)}</div>}
       {a.calendars.length > 0 && <h4 className="settings-subhead">{t("Calendars")}</h4>}
       {a.calendars.map((c) => (
         <div key={c.id} className="dav-row">

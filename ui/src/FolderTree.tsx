@@ -18,7 +18,12 @@ const GO_HINT: Record<string, string> = { "\\Inbox": "g i", "\\Sent": "g s", "\\
 const rootLabel = (f: Folder | undefined, selectable: boolean) =>
   !f || selectable || !isShared(f) ? null : f.namespace === "other" && !f.sharedOwner ? t("Shared with you") : f.namespace === "shared" && !f.path.includes(f.delimiter || "/") ? t("Public folders") : null;
 
-const unseenTotal = (n: Node): number => (n.folder?.unseen ?? 0) + n.children.reduce((s, c) => s + unseenTotal(c), 0);
+/** Unread mail in these is not news: their number stays small and grey, and the folders above them don't point at it. */
+const quiet = (f: Folder | undefined) => f?.specialUse === "\\Junk" || f?.specialUse === "\\Trash";
+/** Every folder with unread mail below this one. */
+const unreadBelow = (n: Node): Folder[] => n.children.flatMap((c) => [...(c.folder?.unseen && !quiet(c.folder) ? [c.folder] : []), ...unreadBelow(c)]);
+/** This branch and those below it that lead to a folder with unread mail. */
+const branchesToUnread = (n: Node): string[] => (unreadBelow(n).length ? [n.key, ...n.children.flatMap(branchesToUnread)] : []);
 /** The branches above a folder, outermost first. */
 const branchesAbove = (nodes: Node[], id: string, above: string[] = []): string[] | null => {
   for (const n of nodes) {
@@ -288,7 +293,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     // The branch holding the selected folder is always shown open.
     const expanded = open.has(n.key);
     const own = f?.unseen ?? 0;
-    const hidden = hasKids && !expanded ? unseenTotal(n) - own : 0; // unread inside collapsed children
+    const hidden = hasKids && !expanded ? unreadBelow(n).reduce((s, x) => s + x.unseen, 0) : 0; // unread inside collapsed children
     const selectable = !!f?.selectable;
     const movable = !!f && !whyNotMovable(f, folders);
     /** The folder being dragged may be dropped here. */
@@ -299,7 +304,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
         <div className={`nav-row${dropTarget === f?.id ? " drop" : ""}`} style={{ paddingLeft: depth * 14 }} onContextMenu={(e) => { const m = menuFor(n, f); if (m.length) ctx(e, m); }}>
           <button className="twisty" aria-label={expanded ? t("Collapse {folder}", { folder: f ? folderName(f) : n.name }) : t("Expand {folder}", { folder: f ? folderName(f) : n.name })} aria-expanded={hasKids ? expanded : undefined}
             style={{ visibility: hasKids ? "visible" : "hidden" }} onClick={() => toggle(n.key)}><Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} /></button>
-          <button className={`nav-item${f && f.id === activeId ? " active" : ""}`} style={{ flex: 1, minWidth: 0 }} aria-current={f && f.id === activeId ? "true" : undefined} data-folder-id={f?.id}
+          <button className={`nav-item${f && f.id === activeId ? " active" : ""}${own > 0 && !quiet(f) ? " unread" : hidden > 0 ? " unread-inside" : ""}`} style={{ flex: 1, minWidth: 0 }} aria-current={f && f.id === activeId ? "true" : undefined} data-folder-id={f?.id}
             onClick={() => (selectable ? onSelect(f!.id) : toggle(n.key))}
             onMouseEnter={() => { if (selectable) { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => prefetch(openingListPath(f!.id)), 150); } }}
             onMouseLeave={() => clearTimeout(hoverTimer.current)}
@@ -339,7 +344,8 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
             <Icon name={isShared(f) && !selectable ? "user" : !f?.specialUse && n.name === "Snoozed" ? "clock" : folderIcon(f?.specialUse ?? null)} size={16} />
             <span className={`nav-name${selectable ? "" : " dim"}`}>{f?.specialUse ? folderName(f) : rootLabel(f, selectable) ?? n.name}</span>
             {own > 0 && <span className={`nav-count`}>{fmtNumber(own)}</span>}
-            {hidden > 0 && <span className="nav-count" title={t("Unread in subfolders")}>({fmtNumber(hidden)})</span>}
+            {hidden > 0 && <span className="nav-count inside" title={`${t("Unread in subfolders")}\n${unreadBelow(n).map((x) => `${folderPath(x)}: ${fmtNumber(x.unseen)}`).join("\n")}`}
+              onClick={(e) => { e.stopPropagation(); expandKeys(branchesToUnread(n)); }}><Icon name="folder" size={11} />{fmtNumber(hidden)}</span>}
           </button>
         </div>
         {hasKids && expanded && n.children.map((c) => render(c, depth + 1))}

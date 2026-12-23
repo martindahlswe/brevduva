@@ -1,4 +1,5 @@
 // What the header above an opened conversation says: its title, and who takes part (Reader.tsx shows it).
+import { isolated } from "./bidi.ts";
 import { intlLocale, t, tn } from "./i18n.ts";
 
 const REPLY = /^\s*(re|fwd?|aw|sv|vs|wg)(\[\d+\])?\s*:\s*/i;
@@ -43,9 +44,9 @@ export function peopleInWords(people: ThreadPerson[]): string {
   const others = people.filter((p) => !p.me), me = people.some((p) => p.me);
   if (!others.length) return t("Only you");
   const shown = others.slice(0, 3), more = others.length - shown.length;
-  const first = shown.map((p) => firstName(p.name));
-  const words = others.length <= 2 ? shown.map((p) => p.name)
-    : first.map((n, i) => (first.filter((x) => x === n).length > 1 ? shown[i]!.name : n));
+  const first = shown.map((p) => isolated(firstName(p.name)));
+  const words = others.length <= 2 ? shown.map((p) => isolated(p.name))
+    : first.map((n, i) => (first.filter((x) => x === n).length > 1 ? isolated(shown[i]!.name) : n));
   if (more) words.push(tn("{count} other", "{count} others", more));
   if (me) words.push(t("you"));
   return new Intl.ListFormat(intlLocale(), { type: "conjunction" }).format(words);

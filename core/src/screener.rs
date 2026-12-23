@@ -391,8 +391,8 @@ fn waiting(c: &rusqlite::Connection, account: Option<&str>) -> rusqlite::Result<
     .query_map([a], |r| {
         Ok(Waiting {
             address: r.get(0)?,
-            name: r.get(1)?,
-            subject: r.get(2)?,
+            name: crate::messages::shown(r.get(1)?),
+            subject: crate::messages::shown_subject(r.get(2)?),
             date: store::iso(r.get(3)?),
             message_id: r.get::<_, i64>(4)?.to_string(),
             account_id: r.get(5)?,

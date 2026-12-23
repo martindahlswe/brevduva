@@ -236,9 +236,13 @@ pub fn parse_authserv_ids(s: &str) -> Result<Vec<String>, &'static str> {
 /// any (with the mail server's host name, as before such a setting existed); else the names set for the account, and
 /// only those: the person said which name their server writes, and any other (the host name too) is one a sender
 /// could write into a message with nothing removing it; else the mail server's host name, the name such servers
-/// usually write.
-pub fn trusted_authserv_ids(environment: &[String], saved: &[String], host: &str) -> Vec<String> {
+/// usually write. The host name is a guess, so it is believed with care (it then has a mark in front, [`TOP_ONLY`] or
+/// [`FAILURES_ONLY`]): when recent mail shows that the server writes it (`writes_host`, [`writes_results`]), its
+/// topmost result counts; until then only a failed check does, as nobody forges that about their own mail.
+pub fn trusted_authserv_ids(environment: &[String], saved: &[String], host: &str, writes_host: bool) -> Vec<String> {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let mark = if writes_host { TOP_ONLY } else { FAILURES_ONLY };
+    let host = if host.is_empty() { host } else { format!("{mark}{host}") };
     let mut ids: Vec<String> = if !environment.is_empty() {
         let mut ids = environment.to_vec();
         ids.push(host);
@@ -250,6 +254,34 @@ pub fn trusted_authserv_ids(environment: &[String], saved: &[String], host: &str
     };
     ids.retain(|i| !i.is_empty());
     ids
+}
+
+/// In front of a believed name (no name can start with it): believed only in a message's topmost
+/// Authentication-Results. A server adds its own above whatever the message came with.
+pub const TOP_ONLY: char = '^';
+/// In front of a name that isn't shown to be the server's yet: only what failed counts.
+pub const FAILURES_ONLY: char = '!';
+
+/// How many recent messages, and from how many sending domains, show that a server writes its results.
+const SHOWN_BY_MESSAGES: usize = 10;
+const SHOWN_BY_SENDERS: usize = 5;
+
+/// Whether recent Inbox mail (each message's topmost authserv-id, "" for none, and its sender's domain) shows that the
+/// receiving server writes its results under `host`: nearly every message has it topmost, whoever sent it. Results a
+/// sender wrote are on that sender's messages only.
+pub fn writes_results(recent: &[(String, String)], host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let by: Vec<&str> = recent.iter().filter(|(id, _)| *id == host).map(|(_, domain)| domain.as_str()).collect();
+    let senders: std::collections::HashSet<&str> = by.iter().copied().filter(|d| !d.is_empty()).collect();
+    !host.is_empty()
+        && by.len() >= SHOWN_BY_MESSAGES
+        && senders.len() >= SHOWN_BY_SENDERS
+        && by.len() * 10 >= recent.len() * 9
+}
+
+/// The authserv-id of a message's topmost Authentication-Results, "" without any.
+pub fn topmost_authserv_id(values: &[String]) -> String {
+    values.first().map(|v| authserv_id(v).trim_end_matches('.').to_string()).unwrap_or_default()
 }
 
 /// A recent Inbox message as the suggestion of a mail server name looks at it.
@@ -298,14 +330,30 @@ pub fn suggest_authserv_id(recent: &[Received]) -> Option<String> {
 
 /// The receiving server's Authentication-Results: the first whose authserv-id is one of `trusted` (the user's own
 /// receiving server). Anyone can write the header into a message, so one from any other authserv-id counts for
-/// nothing (RFC 8601 §5, §7.1), and with nothing trusted there are no results. Received-SPF is a fallback for the SPF
+/// nothing (RFC 8601 §5, §7.1), and with nothing trusted there are no results. A name with [`TOP_ONLY`] in front counts
+/// in the topmost header only, and one with [`FAILURES_ONLY`] never confirms anything. Received-SPF is a fallback for the SPF
 /// result only (it never makes a sender authenticated: that needs the SPF domain from a trusted header).
 pub fn parse_auth(values: &[String], received_spf: Option<&str>, trusted: &[String]) -> AuthResult {
     let trusted: Vec<String> =
         trusted.iter().map(|t| t.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
-    let chosen =
-        values.iter().map(|v| read_results(v)).find(|(id, _)| trusted.contains(&id.trim_end_matches('.').to_string()));
+    let results: Vec<(String, Vec<ResInfo>)> = values
+        .iter()
+        .map(|v| read_results(v))
+        .map(|(id, results)| (id.trim_end_matches('.').to_string(), results))
+        .collect();
+    let marked = |mark: char, id: &str| trusted.iter().any(|t| t.strip_prefix(mark) == Some(id));
+    let chosen = results
+        .iter()
+        .enumerate()
+        .find(|(i, (id, _))| trusted.contains(id) || (*i == 0 && marked(TOP_ONLY, id)))
+        .map(|(_, r)| r.clone());
     let rs = received_spf.unwrap_or("");
+    if chosen.is_none() {
+        let failed = results.iter().filter(|(id, _)| marked(FAILURES_ONLY, id)).find_map(|(_, r)| failures(r));
+        if let Some(failed) = failed {
+            return failed;
+        }
+    }
     let Some((_, results)) = chosen else {
         let spf =
             rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase();
@@ -342,6 +390,20 @@ pub fn parse_auth(values: &[String], received_spf: Option<&str>, trusted: &[Stri
         spf_domain: first("spf").map(|r| domain_part(r.prop("smtp.mailfrom"))).unwrap_or_default(),
         several_from: false,
     }
+}
+
+/// What failed in results that may not be the receiving server's: enough for a warning, never to confirm a sender.
+fn failures(results: &[ResInfo]) -> Option<AuthResult> {
+    let of = |m: &str| results.iter().find(|r| r.method == m).map(|r| r.result.clone()).unwrap_or_default();
+    let not_passed = |r: String| if r == "pass" { String::new() } else { r };
+    let a = AuthResult { spf: of("spf"), dkim: of("dkim"), dmarc: of("dmarc"), present: true, ..Default::default() };
+    (!auth_warnings(&a, "").is_empty()).then(|| AuthResult {
+        spf: not_passed(a.spf),
+        dkim: not_passed(a.dkim),
+        dmarc: not_passed(a.dmarc),
+        present: true,
+        ..Default::default()
+    })
 }
 
 /// Same domain, or one under the other within the same organisation's domain (relaxed alignment). x.github.io is not
@@ -654,6 +716,45 @@ mod tests {
         }
     }
 
+    /// The host name is only a guess at the name the server writes: it counts where the server puts its own results
+    /// (topmost), and not at all as a confirmation until mail has shown that the server writes it.
+    #[test]
+    fn the_host_name_is_believed_only_where_the_server_writes() {
+        let pass = "mail.example.test; dmarc=pass header.from=bank.test; dkim=pass header.d=bank.test".to_string();
+        let fail = "mail.example.test; dmarc=fail header.from=bank.test; dkim=pass header.d=other.test".to_string();
+        let other = "elsewhere.test; spf=pass".to_string();
+        let shown = trusted_authserv_ids(&[], &[], "mail.example.test", true);
+        let guess = trusted_authserv_ids(&[], &[], "mail.example.test", false);
+        let confirmed = |values: &[&String], trusted: &[String]| {
+            let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+            let a = parse_auth(&values, None, trusted);
+            (sender_authenticated(&a, "bank.test"), !auth_warnings(&a, "bank.test").is_empty())
+        };
+        assert_eq!(confirmed(&[&pass], &shown), (true, false));
+        assert_eq!(confirmed(&[&pass, &other], &shown), (true, false));
+        assert_eq!(confirmed(&[&other, &pass], &shown), (false, false), "below another server's: anyone's");
+        assert_eq!(confirmed(&[&fail, &pass], &shown), (false, true));
+        assert_eq!(confirmed(&[&pass], &guess), (false, false), "not known");
+        assert_eq!(confirmed(&[&fail, &pass], &guess), (false, true), "a failed check still warns");
+        assert_eq!(confirmed(&[&pass, &fail], &guess), (false, true));
+        assert!(!parse_auth(&[pass], None, &guess).present);
+    }
+
+    #[test]
+    fn recent_mail_shows_whether_the_server_writes_its_name() {
+        let mail = |id: &str, n: usize, domains: usize| -> Vec<(String, String)> {
+            (0..n).map(|i| (id.to_string(), format!("d{}.test", i % domains))).collect()
+        };
+        let host = "mail.example.test";
+        assert!(writes_results(&mail(host, 10, 5), "Mail.Example.test."));
+        assert!(!writes_results(&mail(host, 9, 5), host), "too little mail");
+        assert!(!writes_results(&mail(host, 40, 4), host), "from too few senders");
+        assert!(!writes_results(&mail("mx.example.test", 40, 9), host));
+        assert!(!writes_results(&[mail(host, 40, 9), mail("", 10, 9)].concat(), host), "not on all of it");
+        assert!(writes_results(&[mail(host, 46, 9), mail("", 4, 4)].concat(), host));
+        assert!(!writes_results(&mail("", 40, 9), ""));
+    }
+
     /// Results and properties are read as RFC 8601 lays them out: nothing inside a comment or a quoted string (which
     /// can hold a sender's address) counts, and a property belongs to its own result.
     #[test]
@@ -694,19 +795,20 @@ mod tests {
     #[test]
     fn the_saved_name_is_believed_and_the_environment_wins() {
         let saved = vec!["mx.google.com".to_string()];
-        assert_eq!(trusted_authserv_ids(&[], &saved, "imap.gmail.com"), ["mx.google.com"]);
-        assert_eq!(trusted_authserv_ids(&[], &[], "IMAP.Gmail.com."), ["imap.gmail.com"]);
+        assert_eq!(trusted_authserv_ids(&[], &saved, "imap.gmail.com", true), ["mx.google.com"]);
+        assert_eq!(trusted_authserv_ids(&[], &[], "IMAP.Gmail.com.", true), ["^imap.gmail.com"]);
+        assert_eq!(trusted_authserv_ids(&[], &[], "IMAP.Gmail.com.", false), ["!imap.gmail.com"]);
         let env = vec!["mx.corp.test".to_string()];
-        assert_eq!(trusted_authserv_ids(&env, &saved, "imap.gmail.com"), ["mx.corp.test", "imap.gmail.com"]);
+        assert_eq!(trusted_authserv_ids(&env, &saved, "imap.gmail.com", true), ["mx.corp.test", "^imap.gmail.com"]);
         let ar = "mx.google.com; dmarc=pass header.from=bank.test".to_string();
         let believed = |trusted: &[String]| {
             sender_authenticated(&parse_auth(std::slice::from_ref(&ar), None, trusted), "bank.test")
         };
-        assert!(believed(&trusted_authserv_ids(&[], &saved, "imap.gmail.com")));
-        assert!(!believed(&trusted_authserv_ids(&env, &saved, "imap.gmail.com")), "the environment decides");
+        assert!(believed(&trusted_authserv_ids(&[], &saved, "imap.gmail.com", true)));
+        assert!(!believed(&trusted_authserv_ids(&env, &saved, "imap.gmail.com", true)), "the environment decides");
         let by_host = "imap.gmail.com; dmarc=pass header.from=bank.test".to_string();
         assert!(!sender_authenticated(
-            &parse_auth(&[by_host], None, &trusted_authserv_ids(&[], &saved, "imap.gmail.com")),
+            &parse_auth(&[by_host], None, &trusted_authserv_ids(&[], &saved, "imap.gmail.com", true)),
             "bank.test"
         ));
     }

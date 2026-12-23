@@ -54,7 +54,7 @@ export function SmartFolders({ activeId, counts, onOpen }: { activeId: string | 
   const hasVips = !!vips?.vips.length;
   if (!shown.length && !hasVips) return null;
   const vipItem = hasVips && (
-    <button key="vips" className={`nav-item${activeId === VIP_FOLDER ? " active" : ""}`} aria-current={activeId === VIP_FOLDER ? "page" : undefined} title={t("Mail from your VIPs, in every account")} onClick={() => onOpen(VIP_FOLDER)}>
+    <button key="vips" className={`nav-item${activeId === VIP_FOLDER ? " active" : ""}${vips!.unseen > 0 ? " unread" : ""}`} aria-current={activeId === VIP_FOLDER ? "page" : undefined} title={t("Mail from your VIPs, in every account")} onClick={() => onOpen(VIP_FOLDER)}>
       <Icon name="user" size={16} /><span className="nav-name">{t("VIPs")}</span>{vips!.unseen > 0 && <span className="nav-count">{fmtNumber(vips!.unseen)}</span>}
     </button>
   );

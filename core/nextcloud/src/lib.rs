@@ -22,23 +22,6 @@ fn bad(s: impl Into<String>) -> BadAddress {
     BadAddress(s.into())
 }
 
-/// A host on this machine or the local network, where plain http is accepted (a Nextcloud at home, a test instance).
-fn local_host(h: &str) -> bool {
-    let h = h.to_ascii_lowercase();
-    let octets: Vec<u8> = h.split('.').filter_map(|p| p.parse().ok()).collect();
-    let ip4 = octets.len() == 4 && h.split('.').count() == 4;
-    h == "localhost"
-        || h == "[::1]"
-        || (ip4
-            && (octets[0] == 127
-                || octets[0] == 10
-                || (octets[0] == 192 && octets[1] == 168)
-                || (octets[0] == 172 && (16..=31).contains(&octets[1]))))
-        || h.ends_with(".local")
-        || h.ends_with(".lan")
-        || h.ends_with(".home.arpa")
-}
-
 /// The address the user typed, as the base address of their Nextcloud: https:// added when left out, and anything after
 /// the Nextcloud itself (a page they copied, such as /index.php/apps/files) taken off. Plain http only on the local
 /// network. (NCMail's `nextcloudAddress`.)
@@ -65,7 +48,7 @@ pub fn address(input: &str) -> Result<String, BadAddress> {
         ));
     }
     let host = u.host_str().unwrap_or_default();
-    if u.scheme() == "http" && !local_host(host) {
+    if u.scheme() == "http" && !brevduva_dav::client::local_host(host) {
         return Err(bad(
             "Use https:// for a Nextcloud on the internet: over plain http your password would travel unencrypted.",
         ));

@@ -217,7 +217,7 @@ function VipSettings() {
           {vips.vips.map((v) => (
             <div key={v.address} className="list-row">
               <div className="list-row-main compact">
-                <div className="list-row-title"><Icon name="star" size={13} filled className="star-on" /> <b>{v.name || v.address}</b>{v.name && <span className="hint"> {v.address}</span>}</div>
+                <div className="list-row-title"><Icon name="star" size={13} filled className="star-on" /> <b><bdi>{v.name || v.address}</bdi></b>{v.name && <span className="hint"> <bdi dir="ltr">{v.address}</bdi></span>}</div>
                 <div className="row list-row-actions">
                   <button className="btn sm" disabled={busy} aria-label={t("Remove {name}", { name: v.name || v.address })} onClick={() => run(() => removeVips([v.address]), t("{name} is no longer a VIP", { name: v.name || v.address }))}>{t("Remove")}</button>
                 </div>

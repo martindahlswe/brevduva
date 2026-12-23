@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AccountSummary, ServerConfig, TestResult } from "@brevduva/shared";
 import { presets } from "@brevduva/shared/src/presets.ts";
 import { api } from "./api.ts";
@@ -94,6 +94,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   const loginFor = (c: MailPresets["servers"][number], mail: string) => (c.username === "uid" ? pre!.user.uid : c.username === "local" ? mail.split("@")[0]! : mail);
   useEffect(() => {
     if (!chosen) return;
+    lookups.current++; setLookup(null); // an answer still on its way is not for these servers
     setImap((v) => ({ ...v, host: chosen.imap.host, port: chosen.imap.port, security: chosen.imap.security, username: loginFor(chosen, email) }));
     setSmtp((v) => ({ ...v, host: chosen.smtp.host, port: chosen.smtp.port, security: chosen.smtp.security, username: loginFor(chosen, email) }));
   }, [pid, email, pre]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -114,6 +115,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
 
   const preset = (k: string) => {
     const p = presets[k]; if (!p) return;
+    filled.current = { ...filled.current, imap: "", smtp: "" }; // picked by hand
     setImap({ ...imap, host: p.imap[0], port: p.imap[1], security: "tls" });
     setSmtp({ ...smtp, host: p.smtp[0], port: p.smtp[1], security: p.smtp[1] === 465 ? "tls" : "starttls" });
   };
@@ -121,14 +123,36 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   // its autodiscover file, then mail servers answering at the usual names), when no server set up by the administrator
   // applies and the servers are still empty. The password is not sent anywhere for this.
   const [lookup, setLookup] = useState<{ state: "busy" | "found" | "none" | "error"; text: string } | null>(null);
+  // What a lookup or the address filled in, which goes when the address changes: it was for the address before. The count
+  // tells a late answer from the latest one.
+  const filled = useRef({ user: "", imap: "", smtp: "" });
+  const lookups = useRef(0);
+  const changeEmail = (mail: string) => {
+    setEmail(mail);
+    if (mode !== "add" || chosen || mail === email) return;
+    lookups.current++; setLookup(null);
+    const was = filled.current;
+    filled.current = { user: "", imap: "", smtp: "" };
+    // servers and user names entered by hand stay
+    const without = (v: ServerConfig, host: string, empty: ServerConfig): ServerConfig => ({
+      ...v,
+      ...(host && v.host === host ? { host: "", port: empty.port, security: empty.security } : {}),
+      ...(was.user && v.username === was.user ? { username: "" } : {}),
+    });
+    setImap((v) => without(v, was.imap, blank(993, "tls")));
+    setSmtp((v) => without(v, was.smtp, blank(465, "tls")));
+  };
   const lookUp = async (mail = email, force = false) => {
     if (mode !== "add" || chosen || !mail.includes("@") || (pre && !pre.allowCustom)) return;
     if (!force && imap.host) return;
+    const mine = ++lookups.current;
     setLookup({ state: "busy", text: t("Looking up the mail servers for {domain}…", { domain: mail.split("@").pop() }) });
     try {
       const r = await api<{ domain: string; found: null | { source: string; from: string; name?: string; username: "email" | "local"; imap: { host: string; port: number; security: ServerConfig["security"] }; smtp: { host: string; port: number; security: ServerConfig["security"] } } }>(`/mail-presets/lookup?email=${encodeURIComponent(mail)}`);
+      if (mine !== lookups.current) return;
       if (!r.found) { setManual(true); setLookup({ state: "none", text: t("No published settings for {domain}. Choose a provider or enter the servers below; your mail provider's help pages list them.", { domain: r.domain }) }); return; }
       const f = r.found, login = f.username === "local" ? mail.split("@")[0]! : mail;
+      filled.current = { user: login, imap: f.imap.host, smtp: f.smtp.host };
       setImap((v) => ({ ...v, host: f.imap.host, port: f.imap.port, security: f.imap.security, username: login }));
       setSmtp((v) => ({ ...v, host: f.smtp.host, port: f.smtp.port, security: f.smtp.security, username: login }));
       const where = t("{imap} and {smtp}", { imap: `${f.imap.host}:${f.imap.port}`, smtp: `${f.smtp.host}:${f.smtp.port}` });
@@ -161,10 +185,11 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         : f.source === "autodiscover" ? t("its Microsoft autodiscover file ({file})", { file: f.from })
         : f.from ? serverText(f.from) : t("Thunderbird's list of mail providers");
       setLookup({ state: "found", text: f.name ? t("Found the servers for {name} ({where}) in {from}.", { name: f.name, where, from }) : t("Found the servers ({where}) in {from}.", { where, from }) });
-    } catch (e: any) { setManual(true); setLookup({ state: "error", text: e.message }); }
+    } catch (e: any) { if (mine !== lookups.current) return; setManual(true); setLookup({ state: "error", text: e.message }); }
   };
   const autofill = () => {
     if (mode !== "add" || chosen) return;
+    if (!filled.current.user) filled.current.user = email;
     setImap((s) => ({ ...s, username: s.username || email }));
     setSmtp((s) => ({ ...s, username: s.username || email, password: s.password || imap.password }));
     void lookUp();
@@ -242,7 +267,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         <h3>{chosen ? chosen.name : t("Your account")}</h3>
         {chosen && <p className="hint">{tNode("The mail servers are set up for you. Sign in as {user}.", { user: <b>{imap.username || "…"}</b> })}</p>}
         <Field label={t("Email address")} hint={t("Becomes your first sender address.")}>
-          <input aria-label={t("Email address")} type="email" placeholder={t("name@example.com")} value={email} onChange={(e) => setEmail(e.target.value)} onBlur={autofill} />
+          <input aria-label={t("Email address")} type="email" placeholder={t("name@example.com")} value={email} onChange={(e) => changeEmail(e.target.value)} onBlur={autofill} />
         </Field>
         <Field label={t("Password")}>{password}</Field>
         <div className="form-grid g2">

@@ -247,8 +247,25 @@ fn is_empty(f: &ContactFields) -> bool {
         && !f.phones.iter().any(|p| !p.value.is_empty())
 }
 
+/// Whether a saved server would be signed in to over plain http on the internet: kept, but never sent the password.
+fn unencrypted(a: &DavAccount) -> bool {
+    !a.subscription
+        && [&a.base_url, &a.calendar_home, &a.addressbook_home]
+            .iter()
+            .any(|u| url::Url::parse(u).is_ok_and(|u| client::unencrypted(&u)))
+}
+
 impl Core {
+    /// The user name and password for a saved server. Refused, before anything is sent (or a change waiting to be sent
+    /// is given up on), for one that would get them unencrypted.
     pub(crate) async fn dav_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
+        if unencrypted(a) {
+            return Err(refuse(Refusal::BadInput, client::SAVED_UNENCRYPTED));
+        }
+        self.saved_creds(a).await
+    }
+
+    pub(crate) async fn saved_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
         if a.use_nextcloud {
             // only through the connection to the Nextcloud the account is on: one left from another never gets its password
             return match self.conn_at(&a.base_url).await? {
@@ -414,8 +431,21 @@ impl Core {
         }
         let changed: Vec<String> =
             remote.iter().filter(|(u, e)| e.is_empty() || have.get(u) != Some(e)).map(|(u, _)| u.clone()).collect();
-        for part in changed.chunks(BATCH) {
-            match client::addressbook_multiget(c, book_url, part).await.map_err(dav_refused)? {
+        // batches still to fetch, the first one last. One with more in it than an answer may hold is halved, down to the
+        // card that is too large on its own: that one is left out, and the rest of the book is copied.
+        let mut parts: Vec<&[String]> = changed.chunks(BATCH).rev().collect();
+        while let Some(part) = parts.pop() {
+            let got = match client::addressbook_multiget(c, book_url, part).await {
+                Err(e) if e.too_large() => {
+                    if part.len() > 1 {
+                        let (first, rest) = part.split_at(part.len() / 2);
+                        parts.extend([rest, first]);
+                    }
+                    continue;
+                }
+                r => r.map_err(dav_refused)?,
+            };
+            match got {
                 // no multiget: the whole book in one answer
                 None => {
                     let all = client::addressbook_query(c, book_url).await.map_err(dav_refused)?;
@@ -442,12 +472,18 @@ impl Core {
 
     /// Keeps cards in the copy (not into a book switched off meanwhile); `replace`: they're the whole book.
     async fn store_cards(&self, book_id: &str, cards: Vec<client::DavObject>, replace: bool) -> Result<(), Error> {
-        let mut rows = Vec::new();
-        for x in cards {
-            let s = vcard::summary_of(&x.data);
-            let sealed = self.secrets.seal_for("card", x.data.as_bytes(), &x.url)?;
-            rows.push((x.url, x.etag, sealed, s));
-        }
+        let core = self.clone();
+        let rows = crate::blocking(move || {
+            cards
+                .into_iter()
+                .map(|x| {
+                    let s = vcard::summary_of(&x.data);
+                    let sealed = core.secrets.seal_for("card", x.data.as_bytes(), &x.url)?;
+                    Ok((x.url, x.etag, sealed, s))
+                })
+                .collect::<Result<Vec<_>, Error>>()
+        })
+        .await??;
         let b = book_id.to_string();
         self.read(move |c| {
             let tx = c.transaction()?;
@@ -590,8 +626,13 @@ impl Core {
                         .filter(|x| x.1 == a.id && x.2 == "addressbook")
                         .map(|x| json!({ "id": x.0, "name": x.3, "enabled": x.5, "contacts": x.7, "error": if x.5 { x.8.clone() } else { None } }))
                         .collect();
-                    json!({ "id": a.id, "name": a.name, "url": a.base_url, "username": a.username, "useNextcloud": a.use_nextcloud,
-                        "calendars": calendars, "addressBooks": books })
+                    let mut out = json!({ "id": a.id, "name": a.name, "url": a.base_url, "username": a.username,
+                        "useNextcloud": a.use_nextcloud, "calendars": calendars, "addressBooks": books });
+                    // (only when there is something to say)
+                    if unencrypted(&a) {
+                        out["error"] = json!(client::SAVED_UNENCRYPTED);
+                    }
+                    out
                 })
                 .collect())
         })
@@ -712,6 +753,9 @@ impl Core {
         if let Some(p) = password
             && !a.use_nextcloud
         {
+            if unencrypted(&a) {
+                return Err(refuse(Refusal::BadInput, client::SAVED_UNENCRYPTED));
+            }
             client::discover(&Creds { username: a.username.clone(), password: p.clone() }, &a.base_url)
                 .await
                 .map_err(dav_refused)?;
@@ -915,7 +959,8 @@ impl Core {
 
     /// Keeps the copy as the server has the card now (the server may have tidied it up, and it gives the new ETag).
     pub(crate) async fn store_card(&self, book_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
-        let s = vcard::summary_of(data);
+        let text = data.to_string();
+        let s = crate::blocking(move || vcard::summary_of(&text)).await?;
         let sealed = self.secrets.seal_for("card", data.as_bytes(), url)?;
         let (b, u, e) = (book_id.to_string(), url.to_string(), etag.to_string());
         self.read(move |c| upsert_card(c, &b, &u, &e, &sealed, &s)).await?;
@@ -1065,12 +1110,8 @@ impl Core {
                     .iter()
                     .map(|m| in_book.get(&format!("{}\n{m}", r.0)).cloned().or_else(|| on_server.get(&format!("{}\n{m}", r.1)).and_then(|f| only_member(f))))
                     .collect();
-                let mut members: Vec<String> = Vec::new();
-                for i in ids.iter().flatten() {
-                    if !members.contains(i) {
-                        members.push(i.clone());
-                    }
-                }
+                let mut seen = HashSet::new();
+                let members: Vec<&String> = ids.iter().flatten().filter(|i| seen.insert(*i)).collect();
                 json!({ "id": card_id(&r.0, &r.2, &r.3), "bookId": r.0, "name": if r.4.is_empty() { "Group" } else { &r.4 },
                     "members": members, "missing": ids.iter().filter(|x| x.is_none()).count() })
             })
@@ -1354,13 +1395,12 @@ impl Core {
             .await?;
         // (book, account, book name, group name, member uids of a group card)
         let mut hits: Vec<(String, String, String, String, Option<Vec<String>>)> = Vec::new();
+        let mut seen: HashSet<(&str, String, bool)> = HashSet::new();
         for r in &all {
             let is_group = r.8 == "group";
             let names = if is_group { vec![r.5.clone()] } else { list(&r.7) };
             for g in names {
-                if !g.to_lowercase().contains(&q)
-                    || hits.iter().any(|h| h.0 == r.0 && h.3 == g && h.4.is_some() == is_group)
-                {
+                if !g.to_lowercase().contains(&q) || !seen.insert((&r.0, g.clone(), is_group)) {
                     continue;
                 }
                 hits.push((r.0.clone(), r.1.clone(), r.2.clone(), g, is_group.then(|| list(&r.9))));
@@ -1370,52 +1410,40 @@ impl Core {
         hits.truncate(8);
         let people: Vec<&(String, String, String, String, String, String, String, String, String, String, bool)> =
             all.iter().filter(|r| r.8 != "group").collect();
+        // by UID: in its book (the first one), and in every book of its server
+        let mut in_book: HashMap<(&str, &str), usize> = HashMap::new();
+        let mut on_server: HashMap<(&str, &str), Vec<(bool, usize)>> = HashMap::new();
+        for (i, p) in people.iter().enumerate() {
+            in_book.entry((&p.0, &p.4)).or_insert(i);
+            on_server.entry((&p.1, &p.4)).or_default().push((p.10, i));
+        }
         let mut groups: Vec<(String, String, Vec<(String, String)>, usize)> = Vec::new();
         for h in &hits {
-            let found: Vec<&&(String, String, String, String, String, String, String, String, String, String, bool)> =
-                match &h.4 {
-                    Some(uids) => uids
-                        .iter()
-                        .filter_map(|u| {
-                            people.iter().find(|p| p.0 == h.0 && p.4 == *u).or_else(|| {
-                                let found: Vec<(bool, &&_)> =
-                                    people.iter().filter(|p| p.1 == h.1 && p.4 == *u).map(|p| (p.10, p)).collect();
-                                only_member(&found)
-                            })
-                        })
-                        .collect(),
-                    None => people.iter().filter(|p| p.0 == h.0 && list(&p.7).contains(&h.3)).collect(),
-                };
-            let mut unique: Vec<&&(
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                bool,
-            )> = Vec::new();
-            for p in found {
-                if !unique.iter().any(|u| u.0 == p.0 && u.3 == p.3) {
-                    unique.push(p);
+            let found: Vec<usize> = match &h.4 {
+                Some(uids) => uids
+                    .iter()
+                    .filter_map(|u| {
+                        in_book
+                            .get(&(h.0.as_str(), u.as_str()))
+                            .copied()
+                            .or_else(|| on_server.get(&(h.1.as_str(), u.as_str())).and_then(|f| only_member(f)))
+                    })
+                    .collect(),
+                None => {
+                    (0..people.len()).filter(|&i| people[i].0 == h.0 && list(&people[i].7).contains(&h.3)).collect()
                 }
-            }
+            };
+            // each card once
+            let mut seen = HashSet::new();
+            let unique: Vec<_> = found.into_iter().filter(|i| seen.insert(*i)).map(|i| people[i]).collect();
             if unique.is_empty() {
                 continue;
             }
             let mut with_mail: Vec<(String, String)> =
                 unique.iter().filter_map(|p| list(&p.6).first().map(|e| (p.5.clone(), e.clone()))).collect();
             with_mail.sort_by(|a, b| store::text_order(&a.0, &b.0));
-            let mut members: Vec<(String, String)> = Vec::new();
-            for m in &with_mail {
-                if !members.iter().any(|x| x.1 == m.1) {
-                    members.push(m.clone());
-                }
-            }
+            let mut seen = HashSet::new();
+            let members: Vec<(String, String)> = with_mail.iter().filter(|m| seen.insert(&m.1)).cloned().collect();
             let skipped = unique.len() - with_mail.len();
             groups.push((h.3.clone(), h.2.clone(), members, skipped));
         }
@@ -1795,6 +1823,61 @@ mod tests {
 
     /// A card is created only where nothing is (If-None-Match), changed only as the version opened (If-Match) and
     /// deleted only as the version known: what another app changed meanwhile is never overwritten or deleted unseen.
+    /// Cards the server has that are very large: one that can still be read is copied with its plain facts, one larger
+    /// than any answer may be is left out, and every other card of the book is copied.
+    #[tokio::test]
+    async fn a_very_large_card_does_not_keep_the_others_from_being_copied() {
+        let dav = fake_dav(&[("/books/a/", "A", false)]).await;
+        dav.put("/books/a/1.vcf", &vcard("1", "FN:Ada\r\n"));
+        dav.put("/books/a/2.vcf", &vcard("2", &format!("FN:Bo\r\nNOTE:{}\r\n", "n".repeat(2 << 20))));
+        dav.put("/books/a/3.vcf", &vcard("3", &format!("FN:Cy\r\nNOTE:{}\r\n", "n".repeat(33 << 20))));
+        dav.put("/books/a/4.vcf", &vcard("4", "FN:Di\r\n"));
+        let (_dir, core, _) = core_with_books(&dav).await;
+        core.address_cards(true).await.unwrap();
+        assert_eq!(copied(&core).await, ["Ada", "Bo", "Di"]);
+    }
+
+    /// A server saved with an http:// address on the internet is never sent the password: it stays, with its copies and
+    /// the changes waiting for it, and says what to do. One on the local network works as before, and a new one on the
+    /// internet needs https.
+    #[tokio::test]
+    async fn a_saved_server_over_plain_http_is_kept_but_not_signed_in_to() {
+        let dav = fake_dav(&[("/books/a/", "A", false)]).await;
+        dav.put("/books/a/1.vcf", &vcard("1", "FN:Ada\r\n"));
+        let (_dir, core, _) = core_with_books(&dav).await;
+        core.address_cards(true).await.unwrap();
+        assert_eq!(core.dav_accounts().await.unwrap()[0]["error"], Value::Null);
+        core.read(|c| {
+            c.execute_batch(
+                "update dav_accounts set base_url = 'http://dav.example.invalid/', calendar_home = 'http://dav.example.invalid/c/';
+                 insert into dav_collections (id, dav_account_id, kind, url, name, enabled) values ('00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-0000000000da', 'calendar', 'http://dav.example.invalid/c/x/', 'C', 1);
+                 insert into pending_dav_changes (collection_id, url, kind, base_etag, created_at) values ('00000000-0000-4000-8000-0000000000c1', 'http://dav.example.invalid/c/x/1.ics', 'delete', '', 0);",
+            )
+        })
+        .await
+        .unwrap();
+        let all = core.address_cards(true).await.unwrap();
+        assert_eq!(all["errors"][0]["error"], client::SAVED_UNENCRYPTED);
+        core.calendar_tick(true).await;
+        let cal = core.collection("00000000-0000-4000-8000-0000000000c1", None).await.unwrap();
+        assert!(matches!(core.sync_calendar(&cal).await, Err(Error::Refused(_, m)) if m == client::SAVED_UNENCRYPTED));
+        let shown = core.dav_accounts().await.unwrap();
+        assert_eq!(shown[0]["error"], client::SAVED_UNENCRYPTED);
+        assert!(core.update_dav_account(ACCOUNT, json!({ "password": "new" })).await.is_err());
+        core.update_dav_account(ACCOUNT, json!({ "name": "Old" })).await.unwrap();
+        // nothing went
+        assert_eq!(copied(&core).await, ["Ada"]);
+        assert_eq!(count(&core, "select count(*) from pending_dav_changes").await, 1);
+        assert_eq!(count(&core, "select count(*) from dav_collections").await, 2);
+
+        let e = core
+            .add_dav_account(json!({ "url": "http://dav.example.invalid/", "username": "me", "password": "pw" }))
+            .await;
+        assert!(matches!(&e, Err(Error::Refused(Refusal::BadInput, m)) if m.starts_with("Use https://")), "{e:?}");
+        let (u, p) = (dav.base(), "pw");
+        core.add_dav_account(json!({ "url": u, "username": "you", "password": p })).await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_contact_is_added_edited_and_deleted_only_as_the_version_known() {
         let dav = fake_dav(&[("/books/friends/", "Friends", false)]).await;

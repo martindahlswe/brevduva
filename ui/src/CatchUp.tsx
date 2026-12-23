@@ -86,7 +86,7 @@ export function CatchUp({ ids, onOpen, onMarkRead, onClose }: { ids: string[]; o
               {list.map((x) => (
                 <li key={x.id}>
                   <button className="catch-row" onClick={() => onOpen(x.id)} title={x.subject}>
-                    <span className="who">{x.from}</span>
+                    <span className="who"><bdi>{x.from}</bdi></span>
                     <span className="line">{x.line}{x.suspect && <span className="hint"> · {t("may be forged")}</span>}</span>
                   </button>
                 </li>

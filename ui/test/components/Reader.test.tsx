@@ -287,3 +287,70 @@ test("a conversation's header: the subject without its marks, External beside it
   assert.equal(document.querySelectorAll(".thread-list .collapsed").length, 2);
   screen.getByRole("button", { name: "Expand all" });
 });
+
+test("a name or file name that turns text around does not touch the address beside it", async () => {
+  open(message({ fromName: "\u202eAnna Berg", fromAddr: "anna\u202e@example.com", to: [{ name: "חנה", address: "hanna@example.com" }],
+    attachments: [{ idx: 2, filename: "plan_\u202efdp.exe", contentType: "application/octet-stream", size: 1 }] }));
+  await loaded();
+  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  assert.ok(!/[\u202a-\u202e]/.test(document.querySelector(".thread-card")!.textContent!));
+  assert.equal(screen.getByText("<anna@example.com>", { selector: ".sender-main > div:first-child bdi" }).getAttribute("dir"), "ltr");
+  // names and addresses each stand in an element that keeps their direction to themselves
+  assert.equal(screen.getByText("חנה", { selector: ".reader-details bdi" }).textContent, "חנה");
+  assert.equal(screen.getByText("<hanna@example.com>", { selector: ".reader-details bdi" }).getAttribute("dir"), "ltr");
+  assert.equal(screen.getByText("plan_fdp.exe").tagName, "BDI");
+});
+
+const LINKS = '<p><a href="https://login.other.test/a">www.example.com</a> <a href="https://login.other.test/b" target="_blank">www.example.com</a> <a href="https://www.example.com/">www.example.com</a></p>';
+const shownLinks = () => [...new DOMParser().parseFromString((screen.getByTitle("Message") as HTMLIFrameElement).getAttribute("srcdoc")!, "text/html").querySelectorAll("a")];
+
+test("a link that lies has no address in the message; the banner opens it, after a question", async () => {
+  const opened: string[] = [];
+  const real = window.open;
+  window.open = ((url: string) => { opened.push(url); return null; }) as typeof window.open;
+  try {
+    open(message({ html: LINKS }));
+    await loaded();
+    const links = shownLinks();
+    assert.deepEqual(links.map((a) => a.getAttribute("href")), [null, null, "https://www.example.com/"]);
+    assert.deepEqual(links.map((a) => a.getAttribute("data-ncmail-link")), ["1", "2", null]);
+    fireEvent.click(screen.getByRole("button", { name: "Open link 2…" }));
+    let ask = await screen.findByRole("alertdialog", { name: "Open this link?" });
+    assert.match(ask.textContent!, /The link says example\.com but goes to login\.other\.test\./);
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => absent(screen.queryByRole("alertdialog", { name: "Open this link?" })));
+    assert.deepEqual(opened, []);
+    fireEvent.click(screen.getByRole("button", { name: "Open link 2…" }));
+    ask = await screen.findByRole("alertdialog", { name: "Open this link?" });
+    fireEvent.click(within(ask).getByRole("button", { name: "Open anyway" }));
+    await waitFor(() => assert.deepEqual(opened, ["https://login.other.test/b"]));
+  } finally { window.open = real; }
+});
+
+test("with the warning dismissed its links still do not open, and it can be shown again", async () => {
+  open(message({ html: LINKS }));
+  await loaded();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  absent(screen.queryByRole("button", { name: "Open link 1…" }));
+  assert.equal(shownLinks()[0]!.getAttribute("href"), null);
+  screen.getByText(/do not open from the message/);
+  fireEvent.click(screen.getByRole("button", { name: "Show the warning" }));
+  screen.getByRole("button", { name: "Open link 1…" });
+});
+
+test("every link that lies can be opened from the banner, however many there are", async () => {
+  open(message({ html: Array.from({ length: 8 }, (_, i) => `<a href="https://login.other.test/${i}">www.example.com</a>`).join(" ") }));
+  await loaded();
+  assert.equal(screen.getAllByRole("button", { name: /^Open link/ }).length, 6);
+  fireEvent.click(screen.getByRole("button", { name: "Show all 8 links" }));
+  assert.equal(screen.getAllByRole("button", { name: /^Open link/ }).length, 8);
+});
+
+test("Forward and Forward as attachment of an encrypted message start out encrypted", async () => {
+  const { seen } = open(message({ security: { encryption: { status: "decrypted", protocol: "pgp" } } } as any));
+  await loaded();
+  fireEvent.click(button("Forward"));
+  fireEvent.click(button("More"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Forward as attachment" }));
+  assert.deepEqual(seen.composed.map((c) => c.security), Array(2).fill({ sign: false, encrypt: true, protocol: "pgp" }));
+});

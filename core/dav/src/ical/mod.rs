@@ -16,7 +16,7 @@ pub mod recur;
 pub mod time;
 pub mod tzdb;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -37,11 +37,53 @@ pub mod limits {
     /// occurrence. A daily rule over 100 years takes about 36,500; a rule past this is given up on as one that never
     /// matches is.
     pub const MAX_RECUR_WORK: u64 = 1_000_000;
+    /// The most work one calendar object may take in one go, over all its events, repeat rules and time zones together
+    /// ([`super::Work`]). Twenty years of a daily event take under a million, a time zone with a rule from 1601 about 40,000.
+    pub const MAX_OBJECT_WORK: u64 = 5_000_000;
     /// The most offset changes one VTIMEZONE is worked out to. A yearly summer/winter time rule from 1601 (as Outlook
     /// writes them) to 2100 is about 1000; past this the zone stops at what it has.
     pub const MAX_TZ_CHANGES: usize = 5_000;
     /// The longest DURATION read, in seconds: 100 years. A longer one is an error for that event.
     pub const MAX_DURATION_SECS: i64 = 100 * 366 * 86_400;
+}
+
+/// The work done on one calendar object, counted (not timed, so the same object always gets as far) in rounds of about
+/// 20 ns: its [`Zones`], and every time zone and repeat rule read with them, count on the same one. Past
+/// limits::MAX_OBJECT_WORK (or less, where many objects share a limit) reading a time or a next occurrence is an error.
+/// An offset, which can't fail, is given as 0: whoever used one asks [`Zones::check`] before the result is used.
+#[derive(Debug, Clone)]
+pub struct Work {
+    done: Rc<Cell<u64>>,
+    most: u64,
+}
+
+impl Default for Work {
+    fn default() -> Work {
+        Work::up_to(limits::MAX_OBJECT_WORK)
+    }
+}
+
+impl Work {
+    pub(crate) fn up_to(most: u64) -> Work {
+        Work { done: Rc::default(), most }
+    }
+    /// Counts `n` rounds; false once the object has used up what it may.
+    pub(crate) fn spend(&self, n: u64) -> bool {
+        self.done.set(self.done.get().saturating_add(n));
+        !self.spent()
+    }
+    pub fn spent(&self) -> bool {
+        self.done.get() > self.most
+    }
+    pub fn done(&self) -> u64 {
+        self.done.get()
+    }
+    pub(crate) fn check(&self) -> R<()> {
+        if self.spent() {
+            return refuse(400, "This event's repeat rules and time zones take too long to work out.");
+        }
+        Ok(())
+    }
 }
 
 /// Why an object could not be read or changed; `status` is what NCMail answers (500 for what ical.js throws).
@@ -198,25 +240,34 @@ fn params(line: &str, s: usize) -> R<(Vec<(String, String)>, usize)> {
     }
 }
 
+/// A line's parameters: name and value.
+pub(crate) type Params = Vec<(String, String)>;
+
+/// One content line (unfolded) in its parts: the name as written, the parameters (names lower case, values as written)
+/// and the value. The one reader of such a line: what an invitation is checked for is what the calendar shows of it.
+pub(crate) fn split_line(line: &str) -> R<(&str, Params, &str)> {
+    let value_pos = line.find(':');
+    match line.find(';').filter(|p| value_pos.is_none_or(|v| *p < v)) {
+        Some(p) => {
+            let (ps, at) = params(line, p)?;
+            Ok((&line[..p], ps, &line[at..]))
+        }
+        None => match value_pos {
+            Some(v) => Ok((&line[..v], Vec::new(), &line[v + 1..])),
+            None => err(format!("invalid line (no token \";\" or \":\") \"{line}\"")),
+        },
+    }
+}
+
 /// Reads an object. ical.js answers what a file with more (or fewer) than one outer component holds unpredictably; that
 /// is an error here.
 pub fn parse(input: &str) -> R<Comp> {
     let mut stack: Vec<Comp> = Vec::new();
     let mut roots: Vec<Comp> = Vec::new();
     for line in lines(input) {
-        let value_pos = line.find(':');
-        let mut param_pos = line.find(';');
-        if let (Some(p), Some(v)) = (param_pos, value_pos)
-            && p > v
-        {
-            param_pos = None;
-        }
-        let prop = if let Some(p) = param_pos {
-            let (ps, at) = params(&line, p)?;
-            Prop { name: line[..p].to_lowercase(), params: ps, value: line[at..].to_string() }
-        } else if let Some(v) = value_pos {
-            let name = line[..v].to_lowercase();
-            let value = &line[v + 1..];
+        let (name, params, value) = split_line(&line)?;
+        let name = name.to_lowercase();
+        if params.is_empty() {
             if name == "begin" {
                 if stack.len() >= limits::MAX_DEPTH {
                     return err(format!("components nested more than {} deep", limits::MAX_DEPTH));
@@ -234,10 +285,8 @@ pub fn parse(input: &str) -> R<Comp> {
                 }
                 continue;
             }
-            Prop { name, params: Vec::new(), value: value.to_string() }
-        } else {
-            return err(format!("invalid line (no token \";\" or \":\") \"{line}\""));
-        };
+        }
+        let prop = Prop { name, params, value: value.to_string() };
         match stack.last_mut() {
             Some(c) => c.props.push(prop),
             None => return err("a property outside any component"),
@@ -336,7 +385,11 @@ impl Prop {
 
     /// A parameter's value (quotes taken off, RFC 6868 escapes undone).
     pub fn param(&self, name: &str) -> Option<String> {
-        let raw = &self.params.iter().find(|(n, _)| n == name)?.1;
+        self.params.iter().find(|(n, _)| n == name).map(|p| Prop::param_text(&p.1))
+    }
+
+    /// A parameter's value as text, from how it is written.
+    pub(crate) fn param_text(raw: &str) -> String {
         let v = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(raw);
         // one pass from the left, so the "^^" in "^^n" is a caret and the n stays a letter
         let mut out = String::with_capacity(v.len());
@@ -356,16 +409,16 @@ impl Prop {
                 None => out.push(c),
             }
         }
-        Some(out)
+        out
     }
 
+    /// Sets a parameter in its place, or adds it; any further one of the same name goes, so nobody reads another value.
     pub fn set_param(&mut self, name: &str, value: &str) {
         let v = value.replace('^', "^^").replace('\n', "^n").replace('"', "^'");
         let v = if v.contains([',', ':', ';']) { format!("\"{v}\"") } else { v };
-        match self.params.iter_mut().find(|(n, _)| n == name) {
-            Some(p) => p.1 = v,
-            None => self.params.push((name.into(), v)),
-        }
+        let at = self.params.iter().position(|(n, _)| n == name);
+        self.remove_param(name);
+        self.params.insert(at.unwrap_or(self.params.len()), (name.into(), v));
     }
 
     pub fn remove_param(&mut self, name: &str) {
@@ -426,6 +479,8 @@ impl Prop {
     }
 
     fn time_of(&self, v: &str, ty: &str, zones: &Zones, parent: &str) -> R<Time> {
+        zones.work.spend(8);
+        zones.work.check()?;
         let s = match ty {
             "date" => from_ical_date(v),
             "date-time" => from_ical_date_time(v),
@@ -493,7 +548,11 @@ impl Prop {
         self.value = ts.iter().map(|t| t.clone().to_ical()).collect::<Vec<_>>().join(",");
     }
 
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
+        fold(&self.unfolded())
+    }
+
+    pub(crate) fn unfolded(&self) -> String {
         let mut l = self.name.to_uppercase();
         for (n, v) in &self.params {
             l.push(';');
@@ -503,7 +562,7 @@ impl Prop {
         }
         l.push(':');
         l.push_str(&self.value);
-        fold(&l)
+        l
     }
 }
 
@@ -644,15 +703,33 @@ pub struct Zones {
     root_is_calendar: bool,
     vtimezones: Vec<Comp>,
     cache: RefCell<HashMap<String, Option<Rc<Tz>>>>,
+    /// What everything read with these zones counts on.
+    pub(crate) work: Work,
 }
 
 impl Zones {
     pub fn of(root: &Comp) -> Zones {
+        Zones::counted(root, Work::default())
+    }
+
+    /// The zones of an object, with what it may take.
+    pub(crate) fn counted(root: &Comp, work: Work) -> Zones {
         Zones {
             root_is_calendar: root.name == "vcalendar",
             vtimezones: root.subs("vtimezone").cloned().collect(),
             cache: RefCell::default(),
+            work,
         }
+    }
+
+    /// An error when the object took more work than it may: what was worked out with these zones is not to be used.
+    pub fn check(&self) -> R<()> {
+        self.work.check()
+    }
+
+    /// Whether it took more work than it may, and how much it took.
+    pub fn work(&self) -> &Work {
+        &self.work
     }
 
     pub(crate) fn by_id(&self, tzid: &str) -> R<Option<Rc<Tz>>> {
@@ -664,11 +741,13 @@ impl Zones {
         }
         let mut found = None;
         for z in &self.vtimezones {
+            self.work.spend(2);
+            self.work.check()?;
             let Some(id) = z.first("tzid") else {
                 return err("Cannot read properties of null (reading 'getFirstValue')");
             };
             if id.text() == tzid {
-                found = Some(Rc::new(Tz::new(tzid, z.clone())));
+                found = Some(Rc::new(Tz::counted(tzid, z.clone(), self.work.clone())));
                 break;
             }
         }
@@ -687,8 +766,12 @@ impl Zones {
         if let Some(z) = self.cache.borrow().get(&key) {
             return z.clone();
         }
-        let found =
-            tzdb::known_zone(tzid).and_then(|name| tzdb::history(&name, year)).map(|c| Rc::new(Tz::new(tzid, c)));
+        if !self.work.spend(500) {
+            return None;
+        }
+        let found = tzdb::known_zone(tzid)
+            .and_then(|name| tzdb::history(&name, year))
+            .map(|c| Rc::new(Tz::counted(tzid, c, self.work.clone())));
         let mut cache = self.cache.borrow_mut();
         // a few hundred years and names at most per object, so a file can't fill memory with them
         if cache.len() < 1000 {

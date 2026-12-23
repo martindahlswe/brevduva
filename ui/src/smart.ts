@@ -30,7 +30,8 @@ export interface Summary { summary: string; decisions: string[]; questions: stri
 export interface Action { task: string; due: string | null }
 export type JobKind = "summary" | "actions" | "query" | "write" | "event" | "catchup" | "prep" | "filter" | "signature";
 export interface SummaryResult { summary: Summary; language: string; cut: boolean; seconds: number }
-export interface ActionsResult { actions: Action[]; language: string; cut: boolean; seconds: number }
+/** `suspect`: a message among those read failed its sender checks (absent in an answer of an earlier version). */
+export interface ActionsResult { actions: Action[]; language: string; cut: boolean; seconds: number; suspect?: boolean }
 export interface QueryResult { query: string; made: string; dropped: string[]; fallback: boolean }
 export interface Job<R = unknown> {
   id: string; kind: JobKind;

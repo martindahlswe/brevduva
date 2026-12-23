@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager};
 
 use brevduva_tauri_adapter::Adapter;
 
-use crate::{bundled, data_dir, keystore, log, repo_root, Shared, MAIN};
+use crate::{bundled, data_dir, keystore, log, repo_root, saved, Shared, MAIN};
 
 /// The core while it runs, with its routes.
 pub struct Running {
@@ -351,10 +351,11 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
         }
         let name = file_name(&disposition);
         let body = res.into_body();
+        let by_mail = saved::from_mail(url.path());
         #[cfg(any(debug_assertions, feature = "bench"))]
         if let Some(dir) = std::env::var_os("BREVDUVA_SPIKE_DOWNLOADS") {
             let to = PathBuf::from(dir).join(&name);
-            match std::fs::write(&to, &body) {
+            match saved::save(&to, &body, by_mail) {
                 Ok(()) => eprintln!("[spike] download completed: {name} to {}", to.display()),
                 Err(e) => eprintln!("[spike] download failed: {e}"),
             }
@@ -370,7 +371,7 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
                 dialog = dialog.set_parent(&w);
             }
             if let Some(to) = dialog.save_file() {
-                match std::fs::write(&to, &body) {
+                match saved::save(&to, &body, by_mail) {
                     Ok(()) => log(&format!("downloaded {name} to {}", to.display())),
                     Err(e) => {
                         log(&format!("could not save {name}: {e}"));
@@ -388,7 +389,8 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
     });
 }
 
-/// The file name in a Content-Disposition (the routes write both forms: filename*=UTF-8''… wins), without folders.
+/// The file name in a Content-Disposition (the routes write both forms: filename*=UTF-8''… wins), without folders and
+/// without characters that turn text around: the Save dialog shows the name, and its ending, as it is.
 fn file_name(disposition: &str) -> String {
     let mut plain = None;
     let mut utf8 = None;
@@ -400,7 +402,10 @@ fn file_name(disposition: &str) -> String {
         }
     }
     let name = utf8.or(plain).unwrap_or_default();
-    let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let turns =
+        |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let name = name.replace(turns, "").trim().to_string();
     if name.is_empty() || name == "." || name == ".." {
         "download".into()
     } else {
@@ -421,6 +426,8 @@ mod tests {
         assert_eq!(file_name("attachment; filename=\"Hello.eml\""), "Hello.eml");
         assert_eq!(file_name("attachment; filename*=UTF-8''..%2F..%2Fetc%2Fpasswd"), "passwd");
         assert_eq!(file_name("attachment"), "download");
+        assert_eq!(file_name("attachment; filename*=UTF-8''invoice_%E2%80%AEfdp.exe"), "invoice_fdp.exe");
+        assert_eq!(file_name("attachment; filename*=UTF-8''%D7%97%D7%A9%D7%91%D7%95%D7%9F.pdf"), "חשבון.pdf");
         let u = |s: &str| tauri::Url::parse(s).unwrap();
         assert!(is_download(&u("brevduva-app://localhost/api/messages/1/attachments/0")));
         assert!(!is_download(&u("brevduva-app://localhost/api/messages/1/attachments/0?inline=1")));

@@ -1,3 +1,4 @@
+import { isolated } from "./bidi.ts";
 import { useState } from "react";
 import { api, type MessageFull, type SignatureStatus } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -52,7 +53,7 @@ export function SecurityBanner({ message, accountId }: { message: MessageFull; a
         <div className={`sec ${SIG[sig.status].tone}`}>
           <Icon name={SIG[sig.status].icon} size={17} />
           <div style={{ flex: 1 }}>
-            <b>{SIG[sig.status].title(sig.signer ? `${sig.signer.name || sig.signer.email} (${proto(sig.protocol)})` : proto(sig.protocol))}</b>
+            <b>{SIG[sig.status].title(sig.signer ? `${isolated(sig.signer.name || sig.signer.email)} (${proto(sig.protocol)})` : proto(sig.protocol))}</b>
             <div className="hint">{serverText(sig.message)}</div>
             {sig.status === "valid" && sig.revocationUnchecked && (
               <div className="hint">{t("Whether the certificate has been revoked since was not checked: Brevduva does not ask its issuer, as that would tell them when you read this sender's mail.")}</div>

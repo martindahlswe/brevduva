@@ -16,6 +16,7 @@ use crate::changes::offline_changes;
 use crate::compose::In;
 use crate::contacts::{Col, b64, dav_refused, inside, name_in, refuse, text, unb64};
 use crate::dav::client::{self, DavError};
+use crate::dav::events::Budget;
 use crate::dav::tasks::{self as todo, TodoFields};
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::{Core, Error, Refusal, store};
@@ -223,10 +224,20 @@ impl Core {
         let mut errors = Vec::new();
         let mut pending = 0i64;
         let mut failed: Vec<String> = Vec::new();
+        let mut budget = Budget::default();
         for cal in &lists {
-            for (url, data) in self.list_objects(&cal.id).await? {
+            let objects = self.list_objects(&cal.id).await?;
+            let read;
+            (budget, read) = crate::blocking(move || {
                 // one object that can't be read doesn't hide the rest
-                let Ok(found) = todo::todos(&data) else { continue };
+                let read: Vec<_> = objects
+                    .into_iter()
+                    .filter_map(|(url, data)| Some((url, todo::todos_by(&data, &mut budget).ok()?)))
+                    .collect();
+                (budget, read)
+            })
+            .await?;
+            for (url, found) in read {
                 for t in found {
                     let mut v = serde_json::to_value(&t).unwrap_or_default();
                     if let Value::Object(o) = &mut v {
@@ -351,7 +362,9 @@ impl Core {
         let f = fields_in(&mut i);
         i.done()?;
         let t = self.found(id).await?;
-        let data = todo::update_todo(&t.data, &t.uid, &f).map_err(crate::calendar::ical_refused)?;
+        let (was, uid) = (t.data.clone(), t.uid.clone());
+        let data =
+            crate::blocking(move || todo::update_todo(&was, &uid, &f)).await?.map_err(crate::calendar::ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         Ok(json!({ "ok": true, "queued": queued }))
     }
@@ -359,7 +372,9 @@ impl Core {
     /// `DELETE /api/tasks/:id`: removes the task (with the object it's in, when that holds nothing else of its own).
     pub async fn remove_task(&self, id: &str) -> Result<Value, Error> {
         let t = self.found(id).await?;
-        let others: HashSet<String> = todo::todos(&t.data)
+        let data = t.data.clone();
+        let others: HashSet<String> = crate::blocking(move || todo::todos(&data))
+            .await?
             .map_err(crate::calendar::ical_refused)?
             .into_iter()
             .map(|x| x.uid)

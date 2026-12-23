@@ -61,7 +61,7 @@ const LOAD: Duration = Duration::from_secs(60);
 const CACHE_ROWS: i64 = 500;
 /// The prompts' and the parser's version, in the keys of the answers kept: bump it when either changes how an answer
 /// comes out, so answers kept by an earlier version are asked again rather than shown.
-const ANSWERS_VERSION: u32 = 2;
+const ANSWERS_VERSION: u32 = 3;
 
 /// Where an answer is kept: the prompts' version, what was asked, the model, and the conversation (its first and
 /// newest message and how many were read).
@@ -221,6 +221,8 @@ struct Ask<'a> {
     write: &'a WriteAsk,
     /// A summary of what's new: how many of the messages (the first ones) the reader had read, given only for context.
     since: usize,
+    /// "Before this meeting": the mail to choose from.
+    meeting: &'a prep::MeetingMail,
 }
 
 /// Said when reading the prompt takes longer than [`PREFILL`].
@@ -362,6 +364,8 @@ struct Signals {
     no_replies: bool,
     /// The sender checks found it may be forged (a "bad" warning: failed DMARC or SPF, a lookalike domain, …).
     suspect: bool,
+    /// The same of any of the messages.
+    any_suspect: bool,
     /// The days the messages were sent ("2026-12-16"), oldest first.
     sent: Vec<String>,
     /// Whether the newest messages say "today" ("i dag"): only then is today a day something is due.
@@ -388,8 +392,13 @@ impl Signals {
             .join(" ");
         let says_today = ["today", "tonight", "i dag", "idag", "i kväll", "ikväll"].iter().any(|w| words.contains(w));
         let says_report = words.contains("report") || words.contains("rapport");
-        Signals { no_replies, suspect, sent, says_today, says_report, ..Default::default() }
+        Signals { no_replies, suspect, any_suspect: suspect, sent, says_today, says_report, ..Default::default() }
     }
+}
+
+/// Whether the sender checks found that a message may be forged (what the reader warns of in red).
+pub(crate) fn may_be_forged(m: &crate::reading::MessageView) -> bool {
+    m.warnings.iter().any(|w| w.level == "bad")
 }
 
 /// Whether an address says it takes no answers (noreply@, no-reply@, donotreply@, mailer-daemon@, …).
@@ -399,8 +408,8 @@ pub(crate) fn no_reply_address(addr: &str) -> bool {
         || local.ends_with("noreply")
 }
 
-/// A summary fit to what the app knows: no suggested replies to mail nobody answers or that may be forged, and a
-/// summary of possibly forged mail starts by saying so, in the mail's language.
+/// A summary fit to what the app knows: no suggested replies when the newest message, which they answer, is mail nobody
+/// answers or may be forged, and a summary with possibly forged mail in it starts by saying so, in the mail's language.
 fn fit_summary(s: &mut parse::Summary, lang: Lang, signals: &Signals) {
     // a day a message was sent is no deadline ("2026-12-16", "2026-12-16 03:14")
     s.deadlines.retain(|d| {
@@ -410,10 +419,18 @@ fn fit_summary(s: &mut parse::Summary, lang: Lang, signals: &Signals) {
     if signals.no_replies || signals.suspect {
         s.replies.clear();
     }
-    if signals.suspect {
-        let warning = match lang {
-            Lang::Sv => "Varning: avsändaren kan vara förfalskad. Klicka inte på länkar och lämna inga uppgifter.",
-            Lang::En => "Warning: the sender may be forged. Don't click its links or give any details.",
+    if signals.any_suspect {
+        let warning = match (lang, signals.suspect) {
+            (Lang::Sv, true) => {
+                "Varning: avsändaren kan vara förfalskad. Klicka inte på länkar och lämna inga uppgifter."
+            }
+            (Lang::En, true) => "Warning: the sender may be forged. Don't click its links or give any details.",
+            (Lang::Sv, false) => {
+                "Varning: ett tidigare meddelande här kan ha en förfalskad avsändare. Kontrollera det innan du litar på vad det säger."
+            }
+            (Lang::En, false) => {
+                "Warning: an earlier message here may have a forged sender. Check it before you trust what it says."
+            }
         };
         s.summary = if s.summary.is_empty() { warning.to_string() } else { format!("{warning} {}", s.summary) };
     }
@@ -1074,10 +1091,11 @@ impl Core {
         };
         let chosen = self.chosen().await?;
         // the meeting's mail, found by the app (its name goes where a question would)
-        let (ids, question) = if kind == Kind::Prep {
-            (self.meeting_mail(&title, &people).await?, title.trim().to_string())
+        let (ids, question, meeting) = if kind == Kind::Prep {
+            let found = self.meeting_mail(&title, &people).await?;
+            (found.chosen(), title.trim().to_string(), found)
         } else {
-            (ids, question)
+            (ids, question, prep::MeetingMail::default())
         };
         // the newest messages count most; the conversation's first one says what it's about
         // (Catch up: the newest ones, which come first)
@@ -1164,6 +1182,7 @@ impl Core {
                 key: &key,
                 write: &write,
                 since,
+                meeting: &meeting,
             };
             let r = core.run_job(&id, &ask, &cancel).await;
             let mut jobs = lock(&core.smart().jobs);
@@ -1268,13 +1287,14 @@ impl Core {
     async fn material(&self, ids: &[String]) -> Result<(Vec<MailText>, Lang, String, String, Signals), Error> {
         let mut mails = Vec::new();
         let mut account = String::new();
-        let (mut no_replies, mut suspect) = (false, false);
+        let (mut no_replies, mut suspect, mut any_suspect) = (false, false, false);
         for id in ids {
             let m = self.message(id).await?;
             account.clone_from(&m.account_id);
             // the newest message's (the last one) is what counts
             no_replies = (m.unsubscribe.is_some() && m.list_post.is_none()) || no_reply_address(&m.item.from_addr);
-            suspect = m.warnings.iter().any(|w| w.level == "bad");
+            suspect = may_be_forged(&m);
+            any_suspect |= suspect;
             let addrs = |v: &Value| -> String {
                 v.as_array()
                     .map(|a| {
@@ -1297,7 +1317,7 @@ impl Core {
         }
         let lang = prompts::conversation_language(&mails);
         let me = self.reader(&account).await;
-        let signals = Signals::of(&mails, no_replies, suspect);
+        let signals = Signals { any_suspect, ..Signals::of(&mails, no_replies, suspect) };
         Ok((mails, lang, me, account, signals))
     }
 
@@ -1315,7 +1335,7 @@ impl Core {
                 account.clone_from(&m.account_id);
             }
             let bulk = (m.unsubscribe.is_some() && m.list_post.is_none()) || no_reply_address(&m.item.from_addr);
-            let suspect = m.warnings.iter().any(|w| w.level == "bad");
+            let suspect = may_be_forged(&m);
             let own = prompts::own_words(&m.text);
             let from = if m.item.from_name.is_empty() { m.item.from_addr.clone() } else { m.item.from_name.clone() };
             items.push(CatchItem {
@@ -1377,7 +1397,7 @@ impl Core {
     /// off (then it ends with `None`, loading nothing more and keeping nothing); a summary or list of actions is kept
     /// before the turn is let go, so turning off (which waits for the turn) forgets it too.
     async fn run_job(&self, id: &str, ask: &Ask<'_>, cancel: &Arc<AtomicBool>) -> Result<Option<Value>, Error> {
-        let Ask { kind, chosen, ids, question, account, key, write, since } = *ask;
+        let Ask { kind, chosen, ids, question, account, key, write, since, meeting } = *ask;
         let _turn = self.smart().turn.lock().await;
         if !self.going_on(cancel).await {
             return Ok(None);
@@ -1386,6 +1406,19 @@ impl Core {
         let today = brevduva_time::format_local(brevduva_time::now_ms(), "%Y-%m-%d (%A)");
         // "Before this meeting": the mail's words (its lines are checked against them) and the messages read
         let (mut prep_words, mut sources): (String, Vec<Value>) = (String::new(), Vec::new());
+        // a brief leaves out mail whose sender may be forged
+        let sound = if kind == Kind::Prep {
+            self.set_status(id, "reading");
+            let sound = self.sound_mail(meeting.clone()).await?;
+            if sound.is_empty() {
+                let v = json!({ "lines": [], "sources": [], "language": "", "cut": false, "seconds": 0.0 });
+                return Ok(Some(v));
+            }
+            Some(sound)
+        } else {
+            None
+        };
+        let ids = sound.as_deref().unwrap_or(ids);
         // the mail first (it may not be there), then the model (it counts the mail's tokens)
         let read = match kind {
             Kind::Summary | Kind::Actions | Kind::Write | Kind::Event | Kind::Prep if !ids.is_empty() => {
@@ -1562,7 +1595,7 @@ impl Core {
                 let mut a = parse::actions(&out.text)
                     .ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
                 fit_actions(&mut a, &asked_on, &signals);
-                json!({ "actions": a, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+                json!({ "actions": a, "suspect": signals.any_suspect, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Write => {
                 let text = parse::written(&out.text)
@@ -1725,6 +1758,64 @@ mod tests {
             "{}",
             s.summary
         );
+        // an earlier message may be forged: said too, and the replies, which answer the newest one, stay
+        let earlier = Signals { any_suspect: true, ..Signals::of(&mails, false, false) };
+        for (lang, start) in [(Lang::Sv, "Varning: ett tidigare meddelande"), (Lang::En, "Warning: an earlier message")]
+        {
+            let mut s = summary();
+            fit_summary(&mut s, lang, &earlier);
+            assert!(s.summary.starts_with(start) && s.summary.ends_with("Pay now."), "{}", s.summary);
+            assert_eq!(s.replies.len(), 1);
+        }
+    }
+
+    /// Mail from a saved contact's address that failed the sender checks says nothing of the contact and goes in no
+    /// brief (one that passed does, in its place), and a conversation with it in is known to have it wherever it is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mail_that_may_be_forged_is_left_out_or_told_of() {
+        use crate::testkit::{ME, kit};
+        let k = kit().await;
+        k.core.set_authserv("a", json!({ "ids": "mx.example.test" })).await.unwrap();
+        let href = "https://dav.example.test/b/erik.vcf";
+        let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:e1\r\nFN:Erik Holm\r\nEMAIL:erik@x.test\r\nEND:VCARD\r\n";
+        let sealed = k.core.secrets.seal_for("card", card.as_bytes(), href).unwrap();
+        k.with(move |c| {
+            c.execute_batch(
+                "insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', 'https://dav.example.test/', 0);
+                 insert into dav_collections (id, dav_account_id, kind, url, name) values ('b', 'd', 'addressbook', 'https://dav.example.test/b/', 'B');",
+            )?;
+            c.execute(
+                "insert into dav_contacts (collection_id, href, name, emails, sealed) values ('b', ?1, 'Erik Holm', '[\"erik@x.test\"]', ?2)",
+                params![href, sealed],
+            )
+        })
+        .await;
+        // the one that failed is the newest of its conversation, and its subject fits best
+        let mail = |n: u8, dmarc: &str, subject: &str, more: &str| {
+            format!("Authentication-Results: mx.example.test; dmarc={dmarc} header.from=x.test\r\nFrom: Erik Holm <erik@x.test>\r\nTo: {ME}\r\nSubject: {subject}\r\nDate: Mon, 21 Dec 2026 1{n}:00:00 +0000\r\nMessage-ID: <m{n}@x.test>\r\n{more}\r\nText {n}.\r\n\r\nBest regards,\r\nErik Holm\r\nMobile +46 70 111 22 3{n}\r\n").into_bytes()
+        };
+        k.imap.deliver("INBOX", &mail(1, "pass", "Budget planning", ""), &["\\Seen"]);
+        k.imap.deliver("INBOX", &mail(2, "fail", "Re: Budget planning", "In-Reply-To: <m1@x.test>\r\n"), &["\\Seen"]);
+        k.core.sync_account("a").await.unwrap();
+        k.core.sync_folder(&k.folder("INBOX").await.to_string()).await.unwrap();
+        let genuine = k.number("select id from messages where message_id like '%m1@x.test%'").await.to_string();
+        let forged = k.number("select id from messages where message_id like '%m2@x.test%'").await.to_string();
+        assert!(may_be_forged(&k.core.message(&forged).await.unwrap()));
+
+        assert!(k.core.signature_ask(&forged).await.unwrap().is_none());
+        assert!(k.core.signature_ask(&genuine).await.unwrap().is_some(), "an ordinary message still is asked about");
+
+        let found = k.core.meeting_mail("Budget planning", &["erik@x.test".into()]).await.unwrap();
+        assert!(found.chosen().contains(&forged));
+        assert_eq!(k.core.sound_mail(found).await.unwrap(), std::slice::from_ref(&genuine));
+
+        let signals = async |ids: [&String; 2]| k.core.material(&ids.map(String::clone)).await.unwrap().4;
+        let first = signals([&forged, &genuine]).await;
+        assert!(first.any_suspect && !first.suspect);
+        let last = signals([&genuine, &forged]).await;
+        assert!(last.any_suspect && last.suspect);
+        let none = signals([&genuine, &genuine]).await;
+        assert!(!none.any_suspect && !none.suspect);
     }
 
     #[test]

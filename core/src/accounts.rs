@@ -518,6 +518,8 @@ impl Core {
                     crate::filters_nc::nc_account_key(&id),
                     format!("sieve-via:{id}"),
                     crate::reading::offline_key(&id),
+                    crate::reading::unfinished_key(&id),
+                    crate::authserv::seen_key(&id),
                 ] {
                     c.execute("delete from settings where key = ?1", [key])?;
                 }
@@ -1100,6 +1102,8 @@ mod tests {
                 crate::filters_nc::nc_account_key(id),
                 format!("sieve-via:{id}"),
                 crate::reading::offline_key(id),
+                crate::reading::unfinished_key(id),
+                crate::authserv::seen_key(id),
             ]
         };
         let all: Vec<String> = keys(&a.id).into_iter().chain(keys(&b.id)).collect();

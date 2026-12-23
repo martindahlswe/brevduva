@@ -89,9 +89,9 @@ dependencies = [
 
 [[package]]
 name = "ammonia"
-version = "4.2.6"
+version = "4.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89ff51a816ac1c26ca15222a619c97b5a88a6b5ffc6884d3c4fdd72bb210b7be"
+checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-core"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-dav"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "base64 0.22.1",
  "brevduva-time",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-http"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-llm"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "llama-cpp-2",
  "thiserror 2.0.21",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-mail"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-nextcloud"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "base64 0.22.1",
  "brevduva-dav",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-secure"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-sieve"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "base64 0.22.1",
  "brevduva-mail",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-store"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-tauri-adapter"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "axum",
  "brevduva-core",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-time"
-version = "1.7.2"
+version = "1.8.0"
 dependencies = [
  "jiff 1.1.1",
 ]

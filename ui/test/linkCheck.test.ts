@@ -116,12 +116,20 @@ test("plain links are checked as before", () => {
   assert.equal(checkLink("mailto:a@iver.se", "a@iver.se"), null);
   assert.equal(checkLink("/relative", "x"), null);
   assert.equal(checkLink("https://evil.test/", "www.iver.se")?.reason, "The link says iver.se but goes to evil.test.");
+  // however many slashes the address is written with, it is checked as the site it opens
+  for (const scheme of ["https:", "https:/", "https:\\", "https:///", "HTTPS:/", " https:/", "http:/"]) {
+    assert.equal(checkLink(`${scheme}evil.test/`, "www.iver.se")?.reason, "The link says iver.se but goes to evil.test.", scheme);
+    assert.equal(checkLink(`${scheme}www.iver.se/`, "www.iver.se"), null, scheme);
+  }
+  assert.match(checkLink("https:/www.iver.se@evil.test/", "Open")?.reason ?? "", /behind a user name/);
+  assert.match(checkLink("https:10.0.0.5/", "Open")?.reason ?? "", /numeric address/);
+  assert.match(checkLink("//evil.test/", "www.iver.se")?.reason ?? "", /goes to evil\.test/);
 });
 
 /** A small stand-in for the browser's DOMParser: enough for <a href="…">text</a>. */
 class FakeDOMParser {
   parseFromString(html: string) {
-    const parts: (string | { href: string; text: string; attrs: Record<string, string> })[] = [];
+    const parts: (string | { href: string | null; text: string; attrs: Record<string, string> })[] = [];
     let last = 0;
     for (const m of html.matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)) {
       parts.push(html.slice(last, m.index), { href: m[1]!.replace(/&amp;/g, "&"), text: m[2]!, attrs: {} });
@@ -132,10 +140,11 @@ class FakeDOMParser {
       textContent: p.text,
       getAttribute: (n: string) => (n === "href" ? p.href : p.attrs[n] ?? null),
       setAttribute: (n: string, v: string) => { p.attrs[n] = v; },
+      removeAttribute: () => { p.href = null; }, // only ever the href
     }));
     return {
       querySelectorAll: () => anchors,
-      body: { get innerHTML() { return parts.map((p) => (typeof p === "string" ? p : `<a href="${p.href}"${Object.entries(p.attrs).map(([k, v]) => ` ${k}="${v}"`).join("")}>${p.text}</a>`)).join(""); } },
+      body: { get innerHTML() { return parts.map((p) => (typeof p === "string" ? p : `<a${p.href == null ? "" : ` href="${p.href}"`}${Object.entries(p.attrs).map(([k, v]) => ` ${k}="${v}"`).join("")}>${p.text}</a>`)).join(""); } },
     };
   }
 }

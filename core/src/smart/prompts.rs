@@ -163,10 +163,19 @@ pub fn clip(s: &str, max: usize) -> String {
     out
 }
 
+/// The most characters counted for each token there is room for: text has about four, so only text far too long to fit
+/// is cut before it is counted.
+const CHARS_PER_TOKEN: usize = 32;
+
 /// The longest start of `s` that `count` makes at most `max` (with "…" when cut): `count` is the model's tokenizer
-/// (or characters, in tests).
+/// (or characters, in tests). It is never given more than could fit.
 pub fn clip_to(s: &str, max: usize, count: &dyn Fn(&str) -> usize) -> String {
-    if count(s) <= max {
+    let most = max.saturating_mul(CHARS_PER_TOKEN);
+    let (s, whole) = match s.char_indices().nth(most) {
+        Some((end, _)) => (&s[..end], false),
+        None => (s, true),
+    };
+    if whole && count(s) <= max {
         return s.to_string();
     }
     let chars: Vec<(usize, char)> = s.char_indices().collect();
@@ -949,6 +958,15 @@ mod tests {
         assert_eq!(clip_to("one two three four", 2, &words), "one two…");
         assert_eq!(clip_to("one two", 2, &words), "one two");
         assert_eq!(clip_to("åäöå", 3, &|s: &str| s.chars().count()), "åä…");
+        // a text far too long is cut before it is counted, also one the counter makes nothing of
+        let longest = std::cell::Cell::new(0);
+        let few = |s: &str| {
+            longest.set(longest.get().max(s.chars().count()));
+            s.chars().count() / 1000
+        };
+        let out = clip_to(&"å".repeat(100_000), 10, &few);
+        assert_eq!(out.chars().count(), 10 * CHARS_PER_TOKEN + 1);
+        assert!(longest.get() <= 10 * CHARS_PER_TOKEN + 1, "{}", longest.get());
     }
 
     #[test]

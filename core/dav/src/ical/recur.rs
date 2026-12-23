@@ -8,14 +8,14 @@
 //! (and Nextcloud's own calendar), RFC 5545 is followed; the places say so.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::time::{DAYS_IN_YEAR_PASSED_MONTH, SUNDAY, Time, binsearch_insert, days_in_month, is_leap_year};
-use super::{Comp, R, Zones, err, strict_int};
+use super::{Comp, IcalError, R, Work, Zones, err, strict_int};
 
 /// A value of a BYxxx part: a number, or (BYDAY) a day like `MO` or `-1FR`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Pv {
     N(i64),
     S(String),
@@ -156,10 +156,10 @@ impl Recur {
             let value = kv.next();
             if PART_NAMES.contains(&name.as_str()) {
                 let Some(value) = value else { return err("Cannot read properties of undefined (reading 'split')") };
-                let mut set: Vec<Pv> = Vec::new();
+                let (mut set, mut seen): (Vec<Pv>, HashSet<Pv>) = Default::default();
                 for piece in value.split(',') {
                     let p = part_value(&name, piece)?;
-                    if !set.contains(&p) {
+                    if seen.insert(p.clone()) {
                         set.push(p);
                     }
                 }
@@ -346,10 +346,21 @@ pub struct RecurIterator {
     pub completed: bool,
     /// Loop rounds taken by the current step (init, or one next()), against limits::MAX_RECUR_WORK.
     work: u64,
+    /// The work of the whole calendar object this rule is part of.
+    object: Work,
+    /// What one round costs, by how many values the rule has to compare with.
+    round: u64,
 }
 
 impl RecurIterator {
     pub fn new(rule: Rc<Recur>, dtstart: Time) -> R<RecurIterator> {
+        RecurIterator::counted(rule, dtstart, Work::default())
+    }
+
+    /// A rule of a calendar object, whose work counts with the rest of the object's.
+    pub(crate) fn counted(rule: Rc<Recur>, dtstart: Time, object: Work) -> R<RecurIterator> {
+        let values = rule.parts.iter().map(|(_, v)| v.len() as u64).sum::<u64>();
+        object.spend(16 + values * 4);
         let mut it = RecurIterator {
             by_data: rule.parts.clone(),
             rule,
@@ -364,9 +375,11 @@ impl RecurIterator {
             occurrence_number: 0,
             completed: false,
             work: 0,
+            object,
+            round: 8 + values / 4,
         };
         match it.init() {
-            Ok(()) if it.spent() => return err("This repeat rule takes too long to work out."),
+            Ok(()) if it.spent() => return Err(it.too_long("This repeat rule takes too long to work out.")),
             Ok(()) => {}
             Err(Stop::Invalid) => it.completed = true,
             Err(Stop::Fail(e)) => return Err(e),
@@ -381,10 +394,15 @@ impl RecurIterator {
     /// Counts `n` rounds of work in this step; false once the step has used up limits::MAX_RECUR_WORK.
     fn spend(&mut self, n: u64) -> bool {
         self.work = self.work.saturating_add(n);
-        self.work <= super::limits::MAX_RECUR_WORK
+        self.object.spend(n);
+        !self.spent()
     }
     fn spent(&self) -> bool {
-        self.work > super::limits::MAX_RECUR_WORK
+        self.work > super::limits::MAX_RECUR_WORK || self.object.spent()
+    }
+    /// Why it is given up on: the whole object took too long, or this rule did (`rule`).
+    fn too_long(&self, rule: &str) -> IcalError {
+        self.object.check().err().unwrap_or_else(|| IcalError { status: 500, message: rule.into() })
     }
     fn has_by_data(&self, k: &str) -> bool {
         self.rule.part(k).is_some()
@@ -421,11 +439,12 @@ impl RecurIterator {
     fn sort_byday_rules(&mut self) {
         let wkst = self.rule.wkst;
         let Some((_, rules)) = self.by_data.iter_mut().find(|(n, _)| n == "BYDAY") else { return };
+        let mut days: Vec<i64> = rules.iter().map(|r| rule_day_of_week(&r.text(), wkst).1).collect();
+        self.object.spend((rules.len() * rules.len()) as u64 / 16);
         for i in 0..rules.len() {
             for j in 0..i {
-                let one = rule_day_of_week(&rules[j].text(), wkst).1;
-                let two = rule_day_of_week(&rules[i].text(), wkst).1;
-                if one > two {
+                if days[j] > days[i] {
+                    days.swap(i, j);
                     rules.swap(i, j);
                 }
             }
@@ -492,7 +511,7 @@ impl RecurIterator {
             let until_year = self.rule.until.clone().map_or(20000, |mut u| u.year());
             while self.last.year() <= until_year {
                 if !self.spend(1) {
-                    return Err(err::<()>("This repeat rule takes too long to work out.").unwrap_err().into());
+                    return Err(self.too_long("This repeat rule takes too long to work out.").into());
                 }
                 let y = self.last.year();
                 self.expand_year_days(y);
@@ -532,9 +551,7 @@ impl RecurIterator {
                         while dom > dim || dom <= 0 {
                             // ical.js would go on for ever on, say, the fifth Monday of every fourth February
                             if !self.spend(1) {
-                                return Err(err::<()>("This repeat rule takes too long to work out.")
-                                    .unwrap_err()
-                                    .into());
+                                return Err(self.too_long("This repeat rule takes too long to work out.").into());
                             }
                             self.increment_month();
                             dim = days_in_month(self.last.month(), self.last.year());
@@ -599,6 +616,7 @@ impl RecurIterator {
         let mut steps: u64 = 0;
         self.work = 0;
         loop {
+            self.object.spend(self.round);
             let mut valid = true;
             match self.freq() {
                 "SECONDLY" => {
@@ -649,11 +667,11 @@ impl RecurIterator {
             // ical.js would go on for ever here; a rule that never matches is given up on instead
             steps += 1;
             if steps > 200_000 || !self.spend(1) {
-                return err("This repeat rule finds no next occurrence.");
+                return Err(self.too_long("This repeat rule finds no next occurrence."));
             }
         }
         if self.spent() {
-            return err("This repeat rule finds no next occurrence.");
+            return Err(self.too_long("This repeat rule finds no next occurrence."));
         }
         if self.last.compare(&before.clone()) == 0 {
             if again {
@@ -820,6 +838,7 @@ impl RecurIterator {
                 *date_idx = 0;
                 init_month(s, by_month_day, dim, date_idx, *last_day, is_init);
             };
+            self.object.spend(8 + 4 * by_day.len() as u64);
             if date > dim {
                 next_month(self, &mut by_month_day, &mut dim, &mut date_idx, &mut last_day);
                 continue;
@@ -862,10 +881,13 @@ impl RecurIterator {
         } else if self.has_by_data("BYDAY") {
             let by_day = self.bd("BYDAY").cloned();
             let dim = days_in_month(self.last.month(), self.last.year());
+            // a day of the month against every BYDAY value
+            let each = 4 + 4 * by_day.as_ref().map_or(0, |d| d.len() as u64);
             let (mut setpos, mut setpos_total) = (0i64, 0i64);
             let has_setpos = self.has_by_data("BYSETPOS");
             if has_setpos {
                 let last_day = self.last.day();
+                self.object.spend(each * dim as u64);
                 for day in 1..=dim {
                     self.last.set_day(day);
                     if is_day_in_byday(by_day.as_ref(), &mut self.last) {
@@ -880,6 +902,7 @@ impl RecurIterator {
             data_valid = false;
             let mut day = self.last.day() + 1;
             while day <= dim {
+                self.object.spend(each);
                 self.last.set_day(day);
                 if is_day_in_byday(by_day.as_ref(), &mut self.last) {
                     let ok = !has_setpos || {
@@ -948,6 +971,7 @@ impl RecurIterator {
             return 1;
         }
         loop {
+            self.object.spend(4);
             let mut tt = Time::blank();
             let len = self.bd_len("BYDAY");
             let i = self.index("BYDAY");
@@ -1037,6 +1061,7 @@ impl RecurIterator {
     }
 
     fn increment_month(&mut self) {
+        self.object.spend(4 + self.bd_len("BYMONTHDAY") as u64);
         self.last.set_day(1);
         if self.has_by_data("BYMONTH") {
             let len = self.bd_len("BYMONTH");
@@ -1075,9 +1100,24 @@ impl RecurIterator {
         self.last.set_year(y);
     }
 
+    /// What finding a year's days costs, by the values it goes through: every day a BYDAY value gives (up to 53, or
+    /// with BYSETPOS every day of the months) is compared with the other parts' values.
+    fn year_cost(&self) -> u64 {
+        let n = |k: &str| self.rule.part(k).map_or(0, |v| v.len() as u64);
+        let (months, setpos) = (n("BYMONTH"), n("BYSETPOS"));
+        let per_day = if setpos > 0 { months * 31 * 4 } else { months.max(4) * 4 };
+        16 + months * 8
+            + n("BYMONTHDAY") * months.max(1)
+            + n("BYYEARDAY")
+            + n("BYWEEKNO")
+            + n("BYDAY") * (per_day + 4 * (n("BYMONTHDAY") + n("BYWEEKNO")))
+            + months * 31 * setpos / 8
+    }
+
     fn expand_year_days(&mut self, year: i64) {
         let mut t = Time::blank();
         self.days = Vec::new();
+        self.object.spend(self.year_cost());
         let wkst = self.rule.wkst;
         let mut parts: Vec<&str> = ["BYDAY", "BYWEEKNO", "BYMONTHDAY", "BYMONTH", "BYYEARDAY"]
             .into_iter()
@@ -1365,6 +1405,7 @@ pub struct RecurExpansion {
     /// The occurrence given last: the same moment from two rules (or a rule and an RDATE) is one occurrence.
     given: Option<Time>,
     pub complete: bool,
+    object: Work,
 }
 
 fn compare_special(a: &mut Time, b: &Time) -> i32 {
@@ -1378,11 +1419,12 @@ fn compare_special(a: &mut Time, b: &Time) -> i32 {
 fn extract_dates(c: &Comp, name: &str, zones: &Zones) -> R<Vec<Time>> {
     let mut out: Vec<Time> = Vec::new();
     for p in c.all(name) {
-        for t in p.times(zones, &c.name)? {
-            let i = binsearch_insert(&out, &t, |a, b| a.clone().compare(b));
-            out.insert(i, t);
-        }
+        out.extend(p.times(zones, &c.name)?);
     }
+    // of the same moment the last one written comes first
+    out.reverse();
+    out.sort_by_cached_key(|t| t.clone().unix());
+    zones.check()?;
     Ok(out)
 }
 
@@ -1403,6 +1445,7 @@ impl RecurExpansion {
             ex_date: None,
             given: None,
             complete: false,
+            object: zones.work.clone(),
         };
         if !c.has("rdate") && !c.has("rrule") && !c.has("recurrence-id") {
             x.rule_date = Some(x.last.clone());
@@ -1431,7 +1474,7 @@ impl RecurExpansion {
         let counted = if rules == Rules::NextcloudServer { 1 } else { usize::MAX };
         for p in c.all("rrule").take(counted) {
             let rule = p.recur()?;
-            let mut it = RecurIterator::new(Rc::new(rule), dtstart.clone())?;
+            let mut it = RecurIterator::counted(Rc::new(rule), dtstart.clone(), zones.work.clone())?;
             it.next()?;
             x.rule_iterators.push(Rc::new(RefCell::new(it)));
         }
@@ -1452,6 +1495,7 @@ impl RecurExpansion {
         let mut chosen: Option<Rc<RefCell<RecurIterator>>> = None;
         let mut i = 0;
         while i < len {
+            self.object.spend(4);
             let it = self.rule_iterators[i].clone();
             if it.borrow().completed {
                 // the finished one itself (ical.js removed the one before it, which was still going)

@@ -766,7 +766,9 @@ pub struct Tz {
     pub tzid: String,
     comp: Comp,
     changes: RefCell<Vec<Change>>,
-    expanded_until: Cell<i64>,
+    /// The last year the changes are worked out for; None before they are.
+    expanded_until: Cell<Option<i64>>,
+    work: super::Work,
 }
 
 impl std::fmt::Debug for Tz {
@@ -779,19 +781,24 @@ const EXTRA_COVERAGE: i64 = 5;
 
 impl Tz {
     pub fn new(tzid: &str, comp: Comp) -> Tz {
-        Tz { tzid: tzid.into(), comp, changes: RefCell::default(), expanded_until: Cell::new(0) }
+        Tz::counted(tzid, comp, super::Work::default())
+    }
+
+    /// A zone of a calendar object, whose work counts with the rest of the object's.
+    pub(crate) fn counted(tzid: &str, comp: Comp, work: super::Work) -> Tz {
+        Tz { tzid: tzid.into(), comp, changes: RefCell::default(), expanded_until: Cell::new(None), work }
     }
 
     fn ensure_coverage(&self, year: i64) {
         let min = i64::from(bt::local_now().year());
         let end = year.max(min) + EXTRA_COVERAGE;
-        let empty = self.changes.borrow().is_empty();
-        if empty || self.expanded_until.get() < year {
+        // (a zone without any change is one worked out too)
+        if self.expanded_until.get().is_none_or(|y| y < year) && !self.work.spent() {
             let mut changes = self.changes.borrow_mut();
             // worked out again from the start: without this each later year asked for added every change once more
             changes.clear();
             for c in &self.comp.comps {
-                expand_component(c, end, &mut changes);
+                expand_component(c, end, &mut changes, &self.work);
             }
             if changes.len() >= super::limits::MAX_TZ_CHANGES {
                 eprintln!(
@@ -800,8 +807,9 @@ impl Tz {
                     super::limits::MAX_TZ_CHANGES
                 );
             }
+            self.work.spend(changes.len() as u64);
             changes.sort_by(|a, b| cmp_change(&a.r, &b.r).cmp(&0));
-            self.expanded_until.set(end);
+            self.expanded_until.set(Some(end));
         }
     }
 
@@ -809,7 +817,7 @@ impl Tz {
     pub fn utc_offset(&self, tt: &Raw) -> i64 {
         self.ensure_coverage(tt.year);
         let changes = self.changes.borrow();
-        if changes.is_empty() {
+        if changes.is_empty() || !self.work.spend(4) {
             return 0;
         }
         let tt = Raw { is_date: false, ..*tt };
@@ -821,6 +829,7 @@ impl Tz {
         let mut use_ = -1i64;
         let mut step = 1;
         loop {
+            self.work.spend(1);
             let mut ch = changes[n as usize];
             let by = if ch.utc_offset < ch.prev_utc_offset { ch.utc_offset } else { ch.prev_utc_offset };
             adjust(&mut ch.r, 0, 0, 0, by);
@@ -867,6 +876,7 @@ impl Tz {
     /// before the zone's first change.
     pub fn utc_offset_of_utc(&self, u: &Raw) -> Option<i64> {
         self.ensure_coverage(u.year);
+        self.work.spend(4);
         let changes = self.changes.borrow();
         let u = Raw { is_date: false, ..*u };
         let n = changes.partition_point(|c| cmp_change(&c.r, &u) <= 0);
@@ -875,12 +885,16 @@ impl Tz {
 }
 
 /// The changes of one STANDARD or DAYLIGHT part up to `year` (what can't be read is left out).
-fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
+fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>, work: &super::Work) {
+    if !work.spend(16 + c.props.len() as u64 / 4) {
+        return;
+    }
     let (Some(start), Some(to), Some(from)) = (c.first("dtstart"), c.first("tzoffsetto"), c.first("tzoffsetfrom"))
     else {
         return;
     };
-    let none = super::Zones { root_is_calendar: false, vtimezones: Vec::new(), cache: RefCell::default() };
+    let none =
+        super::Zones { root_is_calendar: false, vtimezones: Vec::new(), cache: RefCell::default(), work: work.clone() };
     let (Ok(mut dtstart), Ok(to), Ok(from)) = (start.time(&none, &c.name), to.utc_offset(), from.utc_offset()) else {
         return;
     };
@@ -893,7 +907,7 @@ fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
         return;
     }
     for p in c.all("rdate") {
-        if changes.len() >= super::limits::MAX_TZ_CHANGES {
+        if changes.len() >= super::limits::MAX_TZ_CHANGES || !work.spend(p.value.len() as u64 / 64) {
             return;
         }
         let Ok(mut t) = p.time(&none, &c.name) else { continue };
@@ -925,7 +939,7 @@ fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
         u.adjust(0, 0, 0, from);
         u.zone = Zone::Floating;
     }
-    let Ok(mut it) = super::recur::RecurIterator::new(Rc::new(rule), dtstart) else { return };
+    let Ok(mut it) = super::recur::RecurIterator::counted(Rc::new(rule), dtstart, work.clone()) else { return };
     while let Ok(Some(mut occ)) = it.next() {
         if changes.len() >= super::limits::MAX_TZ_CHANGES {
             return;

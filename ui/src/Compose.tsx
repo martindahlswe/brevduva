@@ -615,7 +615,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               {atts.map((a) => (
                 <span className={`att${a.error ? " err" : ""}`} key={a.key} title={a.error ?? a.filename}>
                   <Icon name="paperclip" size={14} />
-                  <span className="att-name">{a.filename}</span>
+                  <span className="att-name"><bdi dir="ltr">{a.filename}</bdi></span>
                   <span className="hint">{a.error ? t("failed") : fmtSize(a.size)}</span>
                   <button type="button" className="btn icon sm ghost" aria-label={t("Remove {name}", { name: a.filename })} onClick={() => removeAtt(a)}><Icon name="x" size={13} /></button>
                   {!a.id && !a.error && <span className="att-bar" style={{ width: `${Math.round(a.progress * 100)}%` }} />}

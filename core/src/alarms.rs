@@ -154,7 +154,7 @@ pub fn alarms_in(
         return Ok(Vec::new());
     }
     let root = ical::parse(data)?;
-    let z = Zones::of(&root);
+    let z = budget.zones(&root);
     // each VEVENT's alarms: the series' by UID, a changed occurrence's by UID and its original start (None when it has
     // no VALARM at all: it has the series' alarms, as the calendar view shows them and as Brevduva up to 1.1.1 wrote
     // occurrences changed on their own, without copying the series' alarms)
@@ -175,6 +175,8 @@ pub fn alarms_in(
             }
         }
     }
+    budget.charge(&z);
+    z.check()?;
     if series.values().all(|s| s.0.is_empty()) && changed.values().all(|c| c.as_ref().is_none_or(Vec::is_empty)) {
         return Ok(Vec::new());
     }
@@ -531,20 +533,26 @@ impl Core {
         .await?
         .map_err(sql)?;
         let me: HashSet<String> = self.my_addresses(Vec::new()).await?.into_iter().collect();
+        let core = self.clone();
+        blocking(move || core.alarms_of(rows, from, to, &me)).await
+    }
+
+    fn alarms_of(
+        &self,
+        rows: Vec<(String, String, String, Vec<u8>, bool)>,
+        from: i64,
+        to: i64,
+        me: &HashSet<String>,
+    ) -> Vec<(Alarm, (String, String, String))> {
         let mut out = Vec::new();
+        let mut budget = Budget::default();
         for (cal, cal_url, url, sealed, on_nextcloud) in rows {
             let Ok(bytes) = self.secrets.open_for("dav", &sealed, &url) else { continue };
             let data = String::from_utf8_lossy(&bytes);
-            // each object its own budget (a series is expanded from its start, so a few old daily ones mustn't use up
+            // each object its own steps and time (a series is expanded from its start, so a few old daily ones mustn't use up
             // everyone's); one the engine can't read, or that is too much to expand, doesn't hide the rest
-            let found = match alarms_in(
-                &data,
-                from,
-                to,
-                &mut Budget::new(PER_OBJECT_STEPS, PER_OBJECT_MS),
-                &me,
-                Rules::for_calendar(on_nextcloud),
-            ) {
+            budget.renew(PER_OBJECT_STEPS, PER_OBJECT_MS);
+            let found = match alarms_in(&data, from, to, &mut budget, me, Rules::for_calendar(on_nextcloud)) {
                 Ok(found) => found,
                 Err(e) => {
                     skipped(&url, &e.to_string());
@@ -554,7 +562,7 @@ impl Core {
             out.extend(found.into_iter().map(|a| (a, (cal.clone(), cal_url.clone(), url.clone()))));
         }
         out.sort_by_key(|(a, _)| a.trigger);
-        Ok(out)
+        out
     }
 
     /// `POST /api/desktop/reminders/snooze` `{ reminder, minutes }`: shown again in so many minutes (1 to 1440).

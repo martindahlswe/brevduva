@@ -1262,19 +1262,25 @@ impl Core {
     /// Adds new messages (and, for ones already there, their flags). Returns how many rows came.
     pub(crate) async fn store_rows(&self, fid: i64, rows: Vec<Row>) -> Result<usize, Error> {
         let n = rows.len();
+        let account: String = self
+            .read(move |c| c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get(0)))
+            .await?;
+        // (starts what is known of the server's results from the mail already here, when that isn't kept yet)
+        self.authserv_seen(&account).await?;
         let uids: Vec<u32> = rows.iter().map(|r| r.uid).collect();
         self.write(move |c| {
             let mut tx = c.transaction()?;
             // people you write with come from your own folders only: a shared folder's senders would stay behind after
             // the share ends
-            let (account_id, personal, in_sent, in_drafts): (String, bool, bool, bool) = tx.query_row(
-                "select account_id, namespace = 'personal', coalesce(special_use, '') = '\\Sent', coalesce(special_use, '') = '\\Drafts'
+            let (account_id, personal, in_sent, in_drafts, in_inbox): (String, bool, bool, bool, bool) = tx.query_row(
+                "select account_id, namespace = 'personal', coalesce(special_use, '') = '\\Sent', coalesce(special_use, '') = '\\Drafts',
+                        coalesce(special_use, '') = '\\Inbox'
                    from folders where id = ?1",
                 [fid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
             // whose sender the account's own server could not confirm (senders.rs)
-            let unverified = crate::senders::judge(&tx, &account_id, personal && (in_sent || in_drafts), &rows)?;
+            let unverified = crate::senders::judge(&tx, &account_id, personal && (in_sent || in_drafts), personal && in_inbox, &rows)?;
             let mut people: HashMap<String, (String, i64, i64, i64)> = HashMap::new();
             {
                 let mut known = tx.prepare("select 1 from messages where folder_id = ?1 and uid = ?2")?;
@@ -2263,5 +2269,25 @@ mod scenarios {
         k.core.sync_account("a").await.unwrap();
         assert!(k.core.folders("a").await.unwrap().iter().all(|f| f.path != "Projects"));
         assert_eq!(k.number("select count(*) from messages where folder_id not in (select id from folders)").await, 0);
+    }
+
+    /// A folder where the server describes many messages in a way that can't be read is brought in all the same: those
+    /// messages are listed too, and the next sync goes on from there.
+    #[tokio::test]
+    async fn messages_with_an_unreadable_structure_are_listed() {
+        let k = crate::testkit::kit().await;
+        for i in 0..130 {
+            let mut raw = b"X-Structure-Depth: 9\r\n".to_vec();
+            raw.extend(crate::testkit::mail("eve@example.test", &format!("Deep {i}")));
+            k.imap.deliver("INBOX", &raw, &[]);
+        }
+        k.imap.deliver("INBOX", &crate::testkit::mail("bo@example.test", "Ordinary"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        let listed = k.mirror("INBOX").await;
+        assert_eq!(listed.len(), 131);
+        assert!(listed.iter().any(|m| m.1 == "Deep 0") && listed.iter().any(|m| m.1 == "Ordinary"));
+        k.imap.deliver("INBOX", &crate::testkit::mail("bo@example.test", "Later"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.mirror("INBOX").await.len(), 132);
     }
 }

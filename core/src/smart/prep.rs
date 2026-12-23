@@ -14,6 +14,8 @@ const PREP_DAYS: i64 = 90;
 const MAX_PEOPLE: usize = 12;
 /// Rows looked at before choosing.
 const CANDIDATES: i64 = 400;
+/// The most messages opened to find ones whose sender isn't doubtful.
+const MAX_LOOKS: usize = 3 * MAX_PREP;
 
 /// Words of a meeting's name that say nothing of what it's about.
 const PLAIN: &[&str] = &[
@@ -100,12 +102,52 @@ pub fn choose(rows: &[Row], words: &[String], with_people: bool) -> Vec<String> 
     picked.iter().map(|r| r.0.to_string()).collect()
 }
 
+/// The mail that may be about a meeting, to choose a brief's from.
+#[derive(Debug, Clone, Default)]
+pub struct MeetingMail {
+    rows: Vec<Row>,
+    words: Vec<String>,
+    with_people: bool,
+}
+
+impl MeetingMail {
+    /// The messages the brief is made from (ids, oldest first; none when nothing fits).
+    pub fn chosen(&self) -> Vec<String> {
+        choose(&self.rows, &self.words, self.with_people)
+    }
+
+    /// Takes a message out, so another one may be chosen.
+    fn without(&mut self, id: &str) {
+        self.rows.retain(|r| r.0.to_string() != id);
+    }
+}
+
 impl Core {
-    /// The mail a meeting's brief is made from (ids, oldest first; none when nothing fits).
-    pub(crate) async fn meeting_mail(&self, title: &str, people: &[String]) -> Result<Vec<String>, Error> {
+    /// The messages a brief is made from, without the ones whose sender may be forged; the next ones that fit take
+    /// their place.
+    pub(crate) async fn sound_mail(&self, mut mail: MeetingMail) -> Result<Vec<String>, Error> {
+        let mut sound: Vec<String> = Vec::new();
+        let mut looks = 0;
+        loop {
+            let chosen = mail.chosen();
+            let Some(id) = chosen.iter().find(|id| !sound.contains(id)) else { return Ok(chosen) };
+            if looks == MAX_LOOKS {
+                return Ok(chosen.into_iter().filter(|id| sound.contains(id)).collect());
+            }
+            looks += 1;
+            if super::may_be_forged(&self.message(id).await?) {
+                mail.without(id);
+            } else {
+                sound.push(id.clone());
+            }
+        }
+    }
+
+    /// The mail that may be about a meeting: recent, with its people or its name's words.
+    pub(crate) async fn meeting_mail(&self, title: &str, people: &[String]) -> Result<MeetingMail, Error> {
         let words = name_words(title);
         if words.is_empty() {
-            return Ok(Vec::new());
+            return Ok(MeetingMail::default());
         }
         let me = self.my_addresses(Vec::new()).await.unwrap_or_default();
         let people: Vec<String> = people
@@ -121,6 +163,7 @@ impl Core {
             .into_iter()
             .take(MAX_PEOPLE)
             .collect();
+        let with_people = !people.is_empty();
         let since = brevduva_time::now_ms() - PREP_DAYS * 86_400_000;
         let mut args: Vec<Value> = vec![Value::Integer(since)];
         let mut wh = vec![
@@ -158,7 +201,7 @@ impl Core {
                 st.query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
             })
             .await?;
-        Ok(choose(&rows, &words, !people.is_empty()))
+        Ok(MeetingMail { rows, words, with_people })
     }
 }
 
@@ -255,10 +298,10 @@ mod tests {
         .await
         .unwrap();
         let people = ["Sara@x.test".to_string(), "erik@x.test".to_string(), "me@x.test".to_string()];
-        assert_eq!(core.meeting_mail("Q1 planning review", &people).await.unwrap(), ["3", "1"]);
+        assert_eq!(core.meeting_mail("Q1 planning review", &people).await.unwrap().chosen(), ["3", "1"]);
         // no people: the subjects with the name's words
-        assert_eq!(core.meeting_mail("Q1 planning review", &[]).await.unwrap(), ["1", "4"]);
+        assert_eq!(core.meeting_mail("Q1 planning review", &[]).await.unwrap().chosen(), ["1", "4"]);
         // a name that says nothing: no mail
-        assert!(core.meeting_mail("Weekly sync", &people).await.unwrap().is_empty());
+        assert!(core.meeting_mail("Weekly sync", &people).await.unwrap().chosen().is_empty());
     }
 }

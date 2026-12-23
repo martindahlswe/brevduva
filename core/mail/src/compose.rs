@@ -1317,8 +1317,8 @@ pub fn draft_fields(raw: &[u8]) -> DraftFields {
         l.map(|l| {
             l.mailboxes()
                 .map(|x| Recipient {
-                    name: x.name().unwrap_or("").to_string(),
-                    address: x.address().unwrap_or("").to_string(),
+                    name: crate::shown::name(x.name().unwrap_or("")).into_owned(),
+                    address: crate::shown::name(x.address().unwrap_or("")).into_owned(),
                 })
                 .collect()
         })

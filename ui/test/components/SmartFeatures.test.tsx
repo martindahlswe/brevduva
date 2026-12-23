@@ -78,3 +78,17 @@ test("smart features turned on in the Settings window reach the mail window at o
   await screen.findByText("ready");
   other.close();
 });
+
+test("what to do says when a message it was read from may be forged", async () => {
+  setPref("smartActions", true);
+  setPref("smartSummary", false);
+  setSmartStatus(STATUS);
+  const result = { actions: [{ task: "Pay the invoice", due: "" }], language: "en", cut: false, seconds: 1 };
+  for (const suspect of [true, false]) {
+    mockApi({ "POST /smart/jobs": { job: { id: "j", status: "done", result: { ...result, suspect } } }, "/tasks/lists": [] });
+    const { unmount } = show(<SmartPanel messageIds={[suspect ? "11" : "12"]} accountId="a" accounts={[]} onCompose={() => {}} />);
+    await screen.findByText("Pay the invoice");
+    assert.equal(!!screen.queryByText(/sender of a message here may be forged/), suspect);
+    unmount();
+  }
+});

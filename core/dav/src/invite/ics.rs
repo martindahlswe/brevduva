@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
+use crate::ical::{self, Prop};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Person {
     pub email: String,
@@ -106,6 +108,7 @@ pub(crate) fn index_of(s: &str, needle: &str) -> i64 {
 
 pub(crate) struct Line {
     pub name: String,
+    /// The parameters: names lower case, values as written.
     pub params: Vec<(String, String)>,
     pub value: String,
     /// The name had a group in front (`X.ATTACH`): `name` is without it.
@@ -118,55 +121,72 @@ impl Line {
     /// A plain property line: no group, a name of letters, digits and dashes only, and a value. Anything else is read
     /// differently by different calendar servers, so an invitation keeps none of it.
     pub(crate) fn clean(&self) -> bool {
-        !self.grouped
-            && self.has_value
-            && !self.name.is_empty()
-            && self.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        !self.grouped && self.has_value && plain_name(&self.name)
     }
 
-    pub(crate) fn param(&self, k: &str) -> Option<&str> {
-        // later ones win, as in an object
-        self.params.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+    /// A parameter's value (its name in lower case) as the calendar reads it: of several, the first.
+    pub(crate) fn param(&self, k: &str) -> Option<String> {
+        self.params.iter().find(|(n, _)| n == k).map(|(_, v)| Prop::param_text(v))
+    }
+
+    /// The line with only the parameters every calendar server reads the same way: a plain name, a value either without
+    /// quotes or quoted as a whole, and each name once (the first one, as the calendar reads it). None when it is so
+    /// already.
+    fn tidied(&self) -> Option<Prop> {
+        let mut seen = HashSet::new();
+        let params: Vec<(String, String)> =
+            self.params.iter().filter(|(n, v)| plain_name(n) && plain_value(v) && seen.insert(n)).cloned().collect();
+        (params.len() < self.params.len()).then(|| self.with(params))
+    }
+
+    fn with(&self, params: Vec<(String, String)>) -> Prop {
+        Prop { name: self.name.to_ascii_lowercase(), params, value: self.value.clone() }
     }
 }
 
-/// A property line: its name (upper case, without a group in front), parameters (names upper case, one pair of quotes
-/// taken off) and raw value.
+fn plain_name(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A parameter value as RFC 5545 §3.1 has it: one or more parts between commas, each quoted or without quotes.
+fn plain_value(v: &str) -> bool {
+    !v.chars().any(char::is_control)
+        && split_unquoted(v, ',').iter().all(|part| {
+            let inner = part.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(part);
+            !inner.contains('"')
+        })
+}
+
+/// A property line: its name (upper case, without a group in front), parameters and raw value, read as the calendar
+/// reads it ([`ical::split_line`]). A line the calendar can't read is split at the marks outside quotes instead.
 pub(crate) fn prop(line: &str) -> Line {
-    let mut q = false;
-    let mut colon = -1i64;
-    for (i, ch) in line.chars().enumerate() {
-        if ch == '"' {
-            q = !q;
-        } else if ch == ':' && !q {
-            colon = i as i64;
-            break;
-        }
-    }
-    let head = slice(line, 0, Some(colon));
-    let value = slice(line, colon + 1, None);
-    // parameters end at a semicolon outside quotes: CN="Ek; Ann" is one
-    let mut parts = split_unquoted(&head, ';').into_iter();
-    let full = parts.next().unwrap_or_default().to_uppercase();
+    let (full, params, value, has_value) = match ical::split_line(line) {
+        Ok((name, params, value)) => (name.to_string(), params, value.to_string(), true),
+        Err(_) => split_loosely(line),
+    };
+    let full = full.to_ascii_uppercase();
     let (grouped, name) = match full.rfind('.') {
         Some(dot) => (true, full[dot + 1..].to_string()),
         None => (false, full),
     };
-    let mut params = Vec::new();
-    for p in parts {
-        let i = index_of(&p, "=");
-        if i > 0 {
-            let mut v = slice(&p, i + 1, None);
-            if v.starts_with('"') {
-                v.remove(0);
-            }
-            if v.ends_with('"') {
-                v.pop();
-            }
-            params.push((slice(&p, 0, Some(i)).to_uppercase(), v));
-        }
-    }
-    Line { name, params, value, grouped, has_value: colon >= 0 }
+    Line { name, params, value, grouped, has_value }
+}
+
+/// A line that isn't written as it should be: its name, parameters, value, and whether it has a value.
+fn split_loosely(line: &str) -> (String, Vec<(String, String)>, String, bool) {
+    let mut q = false;
+    let colon = line.char_indices().find(|&(_, c)| {
+        q ^= c == '"';
+        c == ':' && !q
+    });
+    let (head, value) = colon.map_or((line, ""), |(i, _)| (&line[..i], &line[i + 1..]));
+    let mut parts = split_unquoted(head, ';').into_iter();
+    let name = parts.next().unwrap_or_default();
+    let params = parts
+        .filter_map(|p| p.split_once('=').map(|(n, v)| (n.to_lowercase(), v.to_string())))
+        .filter(|(n, _)| !n.is_empty())
+        .collect();
+    (name, params, value.to_string(), colon.is_some())
 }
 
 fn split_unquoted(s: &str, sep: char) -> Vec<String> {
@@ -192,8 +212,8 @@ fn strip_mailto(v: &str) -> &str {
 fn person(p: &Line) -> Person {
     Person {
         email: strip_mailto(&p.value).trim().to_lowercase(),
-        name: p.param("CN").unwrap_or_default().to_string(),
-        partstat: p.param("PARTSTAT").unwrap_or("NEEDS-ACTION").to_uppercase(),
+        name: p.param("cn").unwrap_or_default(),
+        partstat: p.param("partstat").filter(|s| !s.is_empty()).unwrap_or_else(|| "NEEDS-ACTION".into()).to_uppercase(),
     }
 }
 
@@ -212,7 +232,7 @@ fn when(p: &Line) -> (String, bool) {
         return (v.clone(), false);
     }
     let z = if d.len() == 16 { "Z" } else { "" };
-    let tz = p.param("TZID").filter(|t| !t.is_empty()).map(|t| format!(" {t}")).unwrap_or_default();
+    let tz = p.param("tzid").filter(|t| !t.is_empty()).map(|t| format!(" {t}")).unwrap_or_default();
     (format!("{}-{}-{}T{}:{}:{}{z}{tz}", &v[0..4], &v[4..6], &v[6..8], &v[9..11], &v[11..13], &v[13..15]), false)
 }
 
@@ -392,29 +412,18 @@ pub(crate) fn to_calendar_object_at(
                     if me || !by_mail {
                         let ps = if me { keep.and_then(|k| k.partstat.clone()) } else { None }
                             .unwrap_or_else(|| "NEEDS-ACTION".into());
-                        let head = slice(&l, 0, Some(index_of(&l, &p.value) - 1));
-                        out.push(format!("{}:{}", with_partstat(&head, &ps), p.value));
+                        let mut a = p.tidied().unwrap_or_else(|| p.with(p.params.clone()));
+                        a.set_param("partstat", &ps);
+                        out.push(a.unfolded());
                         continue;
                     }
                 }
             }
             _ => {}
         }
-        out.push(l);
+        out.push(p.tidied().map_or(l, |t| t.unfolded()));
     }
     out.iter().map(|l| fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n"
-}
-
-/// The first ;PARTSTAT=... (any case) replaced, or one added.
-fn with_partstat(head: &str, ps: &str) -> String {
-    let up = head.to_ascii_uppercase();
-    if let Some(at) = up.find(";PARTSTAT=") {
-        let rest = &head[at + 10..];
-        let end = rest.find([';', ':']).unwrap_or(rest.len());
-        format!("{};PARTSTAT={ps}{}", &head[..at], &rest[end..])
-    } else {
-        format!("{head};PARTSTAT={ps}")
-    }
 }
 
 /// The answer you already gave in a stored calendar object, if any, and its SEQUENCE (-1 without an event).
@@ -439,8 +448,9 @@ pub fn my_answer_for(text: &str, mine: &[String], recurrence_id: &str) -> (Keep,
 fn answer_in(e: Option<&IcsEvent>, mine: &[String]) -> (Keep, i64) {
     let set: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
     let Some(e) = e else { return (Keep::default(), -1) };
+    // of several addresses of yours, the first one that has answered
     let partstat =
-        e.attendees.iter().find(|a| set.contains(&a.email)).map(|a| a.partstat.clone()).filter(|p| p != "NEEDS-ACTION");
+        e.attendees.iter().filter(|a| set.contains(&a.email)).map(|a| a.partstat.clone()).find(|p| p != "NEEDS-ACTION");
     let status = partstat.as_deref().filter(|p| !p.is_empty()).map(|p| {
         if e.status == "CANCELLED" {
             "CANCELLED".to_string()
@@ -459,7 +469,7 @@ fn answer_in(e: Option<&IcsEvent>, mine: &[String]) -> (Keep, i64) {
 /// calendar reads them: the invitation's own VTIMEZONEs, else the zone database (IANA and Windows names). None for an
 /// all-day event, a floating time or what can't be read, where the time as written is all there is.
 pub fn moments(text: &str) -> (Option<i64>, Option<i64>) {
-    use crate::ical::{self, Zones};
+    use crate::ical::Zones;
     let Ok(root) = ical::parse(text) else { return (None, None) };
     let zones = Zones::of(&root);
     let Some(ev) = root.subs("vevent").next() else { return (None, None) };
@@ -472,7 +482,8 @@ pub fn moments(text: &str) -> (Option<i64>, Option<i64>) {
         let d = ev.first("duration")?.duration().ok()?;
         Some(start? + d.to_seconds() * 1000)
     });
-    (start, end)
+    // (or what takes too long to work out)
+    if zones.check().is_err() { (None, None) } else { (start, end) }
 }
 
 #[cfg(test)]
@@ -605,6 +616,65 @@ mod tests {
         assert_eq!(e.organizer.as_ref().unwrap().email, "bo@example.org");
         assert_eq!(e.organizers, vec!["me@x.org".to_string(), "bo@example.org".into()]);
         assert!(!to_calendar_object_at(invite, &[], false, None, "x").to_uppercase().contains("ME@X.ORG"));
+    }
+
+    /// However the sender wrote the parameters of your line, your answer starts open, or is the one you gave before,
+    /// and the calendar view reads the same answer as the check here does.
+    #[test]
+    fn your_answer_is_yours_however_your_line_is_written() {
+        let mine = ["me@x.org".to_string()];
+        let declined = Keep { partstat: Some("DECLINED".into()), status: None };
+        for (line, name) in [
+            ("ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@x.org", ""),
+            ("ATTENDEE:MAILTO:Me@x.org", ""),
+            ("ATTENDEE;CN=\"x;PARTSTAT=a;y\";PARTSTAT=ACCEPTED:mailto:me@x.org", "x;PARTSTAT=a;y"),
+            ("ATTENDEE;CN=\"Ek: Ann\";PartStat=\"ACCEPTED\";RSVP=TRUE:mailto:me@x.org", "Ek: Ann"),
+            ("ATTENDEE;PARTSTAT=NEEDS-ACTION;PARTSTAT=ACCEPTED:mailto:me@x.org", ""),
+            ("ATTENDEE;partstat=TENTATIVE;CN=Me;PARTSTAT=ACCEPTED;PARTSTAT=DECLINED:mailto:me@x.org", "Me"),
+            ("ATTENDEE;MEMBER=\"mailto:a@x.org\",\"mailto:b;PARTSTAT=z\";PARTST\r\n AT=ACCEPTED:mailto:me@x.org", ""),
+            ("ATTENDEE;CN=a\"b;PARTSTAT=ACCEPTED;X=\"c:mailto:me@x.org", ""),
+            ("ATTENDEE;PARTSTAT=\"x\"ACCEPTED;PARTSTAT=ACCEPTED:mailto:me@x.org", ""),
+            ("ATTENDEE;X;PARTSTAT=ACCEPTED:mailto:me@x.org", ""),
+        ] {
+            let invite = INVITE.replace("ATTENDEE;CN=\"Me, Myself\";PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:me@x.org", line);
+            assert_ne!(invite, INVITE);
+            for keep in [None, Some(&declined)] {
+                let o = to_calendar_object_at(&invite, &mine, false, keep, "20260101T000000Z");
+                let want = keep.map(|_| "DECLINED");
+                assert_eq!(my_answer(&o, &mine).0.partstat.as_deref(), want, "{line}: {o}");
+                let root = ical::parse(&o).unwrap_or_else(|e| panic!("{e}: {o}"));
+                let a = root.comps[0].first("attendee").unwrap();
+                assert_eq!(a.param("partstat").as_deref(), Some(want.unwrap_or("NEEDS-ACTION")), "{line}: {o}");
+                assert_eq!(a.params.iter().filter(|(n, _)| n == "partstat").count(), 1, "{line}: {o}");
+                assert!(!o.contains("ACCEPTED"), "{line}: {o}");
+                assert_eq!(a.param("cn").unwrap_or_default(), name, "{line}: {o}");
+            }
+        }
+    }
+
+    /// Whatever a stored object says, both readers of it give the same answer, also with your second address.
+    #[test]
+    fn an_answer_already_given_is_found_as_the_calendar_shows_it() {
+        let mine = ["me@x.org".to_string(), "alias@x.org".to_string()];
+        let stored =
+            |a: &str| format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\n{a}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        for (a, want) in [
+            ("ATTENDEE;PARTSTAT=DECLINED;PARTSTAT=ACCEPTED:mailto:me@x.org", Some("DECLINED")),
+            ("ATTENDEE;CN=\"a;PARTSTAT=ACCEPTED\";PARTSTAT=declined:mailto:me@x.org", Some("DECLINED")),
+            (
+                "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@x.org\r\nATTENDEE;PARTSTAT=TENTATIVE:mailto:alias@x.org",
+                Some("TENTATIVE"),
+            ),
+            ("ATTENDEE;PARTSTAT=:mailto:me@x.org", None),
+        ] {
+            let text = stored(a);
+            assert_eq!(my_answer(&text, &mine).0.partstat.as_deref(), want, "{a}");
+            if !a.contains("alias") {
+                let root = ical::parse(&text).unwrap();
+                let shown = root.comps[0].first("attendee").unwrap().param("partstat").unwrap().to_uppercase();
+                assert_eq!(Some(shown.as_str()).filter(|s| !s.is_empty()), want);
+            }
+        }
     }
 
     #[test]
