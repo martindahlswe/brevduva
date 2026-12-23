@@ -29,11 +29,12 @@ pub mod mailbox;
 pub mod mdn;
 pub mod notify;
 pub mod parts;
+pub mod reopened;
 pub mod sanitize;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scripted;
-pub mod signature;
 pub mod shown;
+pub mod signature;
 pub mod smtp;
 mod special_use;
 mod special_use_names;

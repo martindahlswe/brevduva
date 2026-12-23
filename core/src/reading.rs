@@ -7,7 +7,7 @@
 //! Not yet: signed and encrypted mail is shown as it arrives (S/MIME and OpenPGP come with step 10). Sending read receipts
 //! and unsubscribing by mail are in [`crate::compose`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,16 @@ pub struct Offline {
 
 /// The longest choice of days that isn't "everything" (ten years).
 const OFFLINE_MAX_DAYS: i64 = 3650;
+
+pub(crate) fn unfinished_key(account_id: &str) -> String {
+    format!("prefetch-unfinished:{account_id}")
+}
+
+/// How often fetching a body ahead may stop halfway (the app ended while reading it) before it is left alone: opening
+/// the message still reads it.
+const MAX_UNFINISHED: u32 = 2;
+/// At most this many messages are remembered as left alone, the newest kept.
+const MAX_UNFINISHED_KEPT: usize = 200;
 
 pub(crate) fn offline_key(account_id: &str) -> String {
     format!("offline:{account_id}")
@@ -1069,6 +1079,9 @@ impl Core {
                 c.prepare(q)?.query_map(params![a, limit, largest, since], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()
             })
             .await?;
+        let mut unfinished = self.unfinished(account_id).await?;
+        let rows: Vec<_> =
+            rows.into_iter().filter(|r| unfinished.get(&r.0).is_none_or(|n| *n < MAX_UNFINISHED)).collect();
         if rows.is_empty() {
             return Ok(());
         }
@@ -1100,16 +1113,35 @@ impl Core {
                     continue;
                 }
                 let Some((id, _)) = list.iter().find(|(_, u)| *u == uid) else { continue };
+                // noted before it is read and forgotten after: a message that ends the app isn't tried at every start
+                *unfinished.entry(*id).or_insert(0) += 1;
+                self.keep_unfinished(account_id, &mut unfinished).await?;
                 // Junk and Trash aren't prefetched; Sent and Drafts are your own mail, which Autocrypt skips
                 self.note_autocrypt(account_id, None, &raw).await;
                 let parsed = blocking(move || body::parse(&raw)).await?;
                 if parsed.headers.secure.is_none() {
                     let _ = self.store_body(*id, Cached { body: parsed, safe: None }).await;
                 }
+                unfinished.remove(id);
+                self.keep_unfinished(account_id, &mut unfinished).await?;
             }
         }
         self.imap_done(&imap, s).await;
         Ok(())
+    }
+
+    /// The messages whose bodies were being read ahead when the app ended, and how often.
+    async fn unfinished(&self, account_id: &str) -> Result<BTreeMap<i64, u32>, Error> {
+        let kept = self.setting(&unfinished_key(account_id)).await?;
+        Ok(kept.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    async fn keep_unfinished(&self, account_id: &str, list: &mut BTreeMap<i64, u32>) -> Result<(), Error> {
+        while list.len() > MAX_UNFINISHED_KEPT {
+            list.pop_first();
+        }
+        let value = (!list.is_empty()).then(|| serde_json::to_string(list).unwrap_or_default());
+        self.set_setting(&unfinished_key(account_id), value.as_deref()).await
     }
 }
 
@@ -1154,6 +1186,18 @@ fn protected_view(block: &[u8]) -> ProtectedView {
     }
 }
 
+/// The addresses of a mirrored message, as they may be shown.
+fn shown_list(kept: &str) -> Value {
+    let mut list: Value = serde_json::from_str(kept).unwrap_or(json!([]));
+    for field in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).flat_map(|o| o.values_mut())
+    {
+        if let Value::String(s) = field {
+            *s = shown(std::mem::take(s));
+        }
+    }
+    list
+}
+
 fn item_of(m: &Msg) -> Item {
     let (sent_to, sent_to_more) = crate::messages::sent_to(&m.to.to_string(), &m.cc.to_string());
     Item {
@@ -1182,18 +1226,6 @@ fn item_of(m: &Msg) -> Item {
 /// What zod calls a value's type in its messages.
 pub(crate) fn js_type(v: &Value) -> &'static str {
     match v {
-/// The addresses of a mirrored message, as they may be shown.
-fn shown_list(kept: &str) -> Value {
-    let mut list: Value = serde_json::from_str(kept).unwrap_or(json!([]));
-    for field in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).flat_map(|o| o.values_mut())
-    {
-        if let Value::String(s) = field {
-            *s = shown(std::mem::take(s));
-        }
-    }
-    list
-}
-
         Value::Null => "null",
         Value::Bool(_) => "boolean",
         Value::Number(_) => "number",
@@ -1327,6 +1359,11 @@ mod tests {
             let h = body::parse(&raw(ar)).headers;
             auth::sender_authenticated(&core.auth_of(&a.id, &h).await.unwrap(), "bank.test")
         };
+        assert!(!verdict("mail.example.com; dmarc=pass header.from=bank.test").await, "not known yet");
+        let seen: Vec<crate::authserv::Seen> =
+            (0..20).map(|i| (i, "mail.example.com".into(), format!("d{}.test", i % 5))).collect();
+        let key = crate::authserv::seen_key(&a.id);
+        core.set_setting(&key, Some(&serde_json::to_string(&seen).unwrap())).await.unwrap();
         assert!(verdict("mail.example.com; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("evil.test; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("mx.example.com; dmarc=pass header.from=bank.test").await, "only the server's own name");
@@ -1354,11 +1391,6 @@ mod tests {
                 sync_months: None,
             })
             .await
-        assert!(!verdict("mail.example.com; dmarc=pass header.from=bank.test").await, "not known yet");
-        let seen: Vec<crate::authserv::Seen> =
-            (0..20).map(|i| (i, "mail.example.com".into(), format!("d{}.test", i % 5))).collect();
-        let key = crate::authserv::seen_key(&a.id);
-        core.set_setting(&key, Some(&serde_json::to_string(&seen).unwrap())).await.unwrap();
             .unwrap();
         let o = core.offline(&a.id).await.unwrap();
         assert_eq!((o.days, o.attachments, o.default_days), (Some(offline_days()), false, offline_days()));
@@ -1493,5 +1525,53 @@ mod tests {
             during > expected / 4,
             "the ticker ticked {during} times while storing took {took:?}; cleaning alone takes {alone:?}"
         );
+    }
+
+    /// A message whose body was being read ahead when the app ended, twice, is not read ahead again; opening it still
+    /// reads it. One read to its end leaves no note.
+    #[tokio::test]
+    async fn a_message_that_ends_the_app_is_not_read_ahead_for_ever() {
+        let k = crate::testkit::kit().await;
+        for subject in ["Bad", "Good"] {
+            k.imap.deliver("INBOX", &crate::testkit::mail("bo@example.test", subject), &[]);
+        }
+        k.core.sync_account("a").await.unwrap();
+        // (dated long ago, so the sync fetched neither)
+        k.sql("update messages set date = unixepoch() * 1000").await;
+        let id = k.number("select id from messages where subject = 'Bad'").await;
+        let left = async |n: u32| {
+            let mut list = BTreeMap::from([(id, n)]);
+            k.core.keep_unfinished("a", &mut list).await.unwrap();
+        };
+        let bodies =
+            "select count(*) from message_bodies b join messages m on m.id = b.message_id where m.subject = 'Bad'";
+        left(MAX_UNFINISHED).await;
+        k.core.prefetch_now("a", 10).await.unwrap();
+        assert_eq!(k.number(bodies).await, 0);
+        assert_eq!(k.number("select count(*) from message_bodies").await, 1, "the other one is read ahead");
+        assert_eq!(k.core.unfinished("a").await.unwrap(), BTreeMap::from([(id, MAX_UNFINISHED)]));
+        assert!(k.core.message(&id.to_string()).await.unwrap().text.contains("Bad."));
+        // stopped once: tried again, and forgotten when it went well
+        k.sql("delete from message_bodies").await;
+        left(1).await;
+        k.core.prefetch_now("a", 10).await.unwrap();
+        assert_eq!(k.number(bodies).await, 1);
+        assert!(k.core.unfinished("a").await.unwrap().is_empty());
+    }
+
+    /// Mail stored before names were cleaned shows them without the characters that turn the text around.
+    #[tokio::test]
+    async fn names_stored_before_are_shown_clean() {
+        let k = crate::testkit::kit().await;
+        k.imap.deliver("INBOX", &crate::testkit::mail("Bo <bo@example.test>", "Hello"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        k.sql("update messages set from_name = 'Bank' || char(0x202e) || 'x', subject = 'He' || char(0x2066) || 'llo'")
+            .await;
+        let id = k.number("select max(id) from messages").await.to_string();
+        let m = serde_json::to_value(k.core.message(&id).await.unwrap()).unwrap().to_string();
+        assert!(m.contains("Bankx") && !m.contains('\u{202e}') && !m.contains('\u{2066}'), "{m}");
+        let fid = k.folder("INBOX").await.to_string();
+        let l = serde_json::to_value(k.core.messages(&fid, Default::default()).await.unwrap()).unwrap().to_string();
+        assert!(l.contains("Bankx") && !l.contains('\u{202e}') && !l.contains('\u{2066}'), "{l}");
     }
 }

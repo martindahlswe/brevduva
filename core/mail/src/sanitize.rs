@@ -289,9 +289,23 @@ fn has_scheme(v: &str, schemes: &[&str]) -> bool {
     schemes.iter().any(|s| l.starts_with(s))
 }
 
+/// The words of a message whose HTML can't be cleaned within reasonable memory: its text, line by line.
+pub(crate) fn as_text(html: &str) -> String {
+    let text = crate::body::html_to_text(html);
+    let escaped = text.trim().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<p>{}</p>", escaped.replace("\r\n", "\n").replace('\n', "<br>"))
+}
+
 pub fn sanitize(html: &str, allow_remote: bool) -> SafeHtml {
-    let html = crate::inline_styles::inline_styles(html);
-    let html = html.as_str();
+    let inlined = crate::inline_styles::inline_styles(html);
+    // (the message's own rules make every tag longer: without them it may still do)
+    let html = match [inlined.as_str(), html].into_iter().find(|h| !crate::reopened::too_much(h)) {
+        Some(h) => h,
+        None => {
+            eprintln!("brevduva: a message's formatting tags would be opened again too many times: shown as text");
+            return SafeHtml { v: VERSION, html: as_text(html), has_remote_images: false };
+        }
+    };
     let remote = Arc::new(AtomicBool::new(false));
     let seen = remote.clone();
     let tag_attributes: HashMap<&str, HashSet<&str>> = HashMap::from([
@@ -372,6 +386,24 @@ mod tests {
         assert!(local.has_remote_images);
         assert!(!sanitize(r#"<p style="background:url(data:image/png;base64,AA==)">x</p>"#, true).has_remote_images);
         assert!(sanitize(r#"<p style="background:url('https://t.test/x')">x</p>"#, true).has_remote_images);
+    }
+
+    /// Tags left open are opened again in every block after them: past a limit the message is shown as its text, and
+    /// below it (as in real, badly made mail) as it is.
+    #[test]
+    fn a_message_that_would_grow_without_end_is_shown_as_text() {
+        let page = |open: usize, blocks: usize| {
+            let tags: String = (0..open).map(|i| format!("<font color=\"#{i:06}\">")).collect();
+            format!("<p>{tags}{}", "<p>1 &lt; 2 &amp; done".repeat(blocks))
+        };
+        let s = sanitize(&page(3000, 3000), true);
+        assert!(s.html.len() < 200_000, "{}", s.html.len());
+        assert!(s.html.starts_with("<p>1 &lt; 2 &amp; done<br>1 &lt; 2 &amp; done<br>"), "{}", &s.html[..80]);
+        assert!(!s.has_remote_images);
+        let long = format!("<p><font face=\"{}\">{}", "x".repeat(200_000), "<p>word".repeat(3000));
+        assert!(sanitize(&long, true).html.len() < 100_000);
+        let s = sanitize(&page(5, 200), true);
+        assert_eq!(s.html.matches("<font").count(), 5 * 201);
     }
 
     #[test]
