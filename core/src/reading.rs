@@ -528,10 +528,7 @@ impl Core {
             let outer = std::mem::take(&mut b.body.headers);
             let mut h = parsed.headers;
             // the list's posting address only comes from the inner part when the sender's signature vouches for it
-            let doubtful = sec
-                .encryption
-                .as_ref()
-                .is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+            let doubtful = sec.encryption.as_ref().is_some_and(|e| e.authenticated == Some(false));
             h.list_post = if doubtful { None } else { h.list_post }.or(outer.list_post);
             h.secure = outer.secure;
             h.receipt = outer.receipt;
@@ -540,10 +537,8 @@ impl Core {
             security = Some(sec);
         }
         // S/MIME encryption alone does not protect integrity: without the sender's valid signature, no remote content
-        let unverified = security
-            .as_ref()
-            .and_then(|s| s.encryption.as_ref())
-            .is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+        let unverified =
+            security.as_ref().and_then(|s| s.encryption.as_ref()).is_some_and(|e| e.authenticated == Some(false));
         let safe = if security.is_some() {
             match b.body.html.clone() {
                 Some(h) => Some(blocking(move || sanitize::sanitize(&h, !unverified)).await?),
