@@ -2265,3 +2265,23 @@ mod scenarios {
         assert_eq!(k.number("select count(*) from messages where folder_id not in (select id from folders)").await, 0);
     }
 }
+
+    /// A folder where the server describes many messages in a way that can't be read is brought in all the same: those
+    /// messages are listed too, and the next sync goes on from there.
+    #[tokio::test]
+    async fn messages_with_an_unreadable_structure_are_listed() {
+        let k = crate::testkit::kit().await;
+        for i in 0..130 {
+            let mut raw = b"X-Structure-Depth: 9\r\n".to_vec();
+            raw.extend(crate::testkit::mail("eve@example.test", &format!("Deep {i}")));
+            k.imap.deliver("INBOX", &raw, &[]);
+        }
+        k.imap.deliver("INBOX", &crate::testkit::mail("bo@example.test", "Ordinary"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        let listed = k.mirror("INBOX").await;
+        assert_eq!(listed.len(), 131);
+        assert!(listed.iter().any(|m| m.1 == "Deep 0") && listed.iter().any(|m| m.1 == "Ordinary"));
+        k.imap.deliver("INBOX", &crate::testkit::mail("bo@example.test", "Later"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.mirror("INBOX").await.len(), 132);
+    }

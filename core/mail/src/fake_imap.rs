@@ -829,10 +829,13 @@ fn named(f: &Folder, uid: bool, set: &str) -> Vec<usize> {
     (0..n).filter(|i| in_set(set, if uid { f.messages[*i].uid } else { *i as u32 + 1 }, star)).collect()
 }
 
+/// (A message that starts with `X-Structure-Depth: n` is described as that many multiparts in each other.)
 fn bodystructure(raw: &[u8]) -> String {
     let (_, body) = split_message(raw);
     let lines = body.split(|b| *b == b'\n').count();
-    format!("(\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" {} {lines})", body.len())
+    let depth = raw.strip_prefix(b"X-Structure-Depth: ").and_then(|r| r.first()).map_or(0, |d| d.saturating_sub(b'0'));
+    let text = format!("(\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" {} {lines})", body.len());
+    (0..depth).fold(text, |inner, _| format!("({inner} \"mixed\")"))
 }
 
 fn fetch(f: &mut Folder, conn: &Conn, uid: bool, tag: &str, args: &[Tok]) -> Vec<u8> {

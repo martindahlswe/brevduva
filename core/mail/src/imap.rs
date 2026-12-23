@@ -131,7 +131,7 @@ pub(crate) const NO_PASSWORD_WAY: &str =
 
 /// Most answers in a row the server may send that can't be read (skipped one by one) before the connection is given
 /// up as broken.
-const MAX_UNREADABLE: usize = 100;
+pub(crate) const MAX_UNREADABLE: usize = 100;
 
 /// How a password goes to the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +208,10 @@ pub struct Session {
     max_untagged: usize,
     /// [`MAX_COMMAND_BYTES`]; lower in tests.
     max_command_bytes: u64,
+    /// Most unreadable answers in a row: [`MAX_UNREADABLE`], or more while as many answers are asked for.
+    pub(crate) max_unreadable: usize,
+    /// Answers passed over since the last command was sent.
+    pub(crate) passed_over: usize,
     /// Answers in a row that couldn't be read (see [`MAX_UNREADABLE`]).
     unreadable: usize,
     /// A command was sent and its final answer not read yet (also when the wait for it was dropped, by a timeout):
@@ -475,6 +479,8 @@ impl Session {
             max_command_bytes: MAX_COMMAND_BYTES,
             unreadable: 0,
             skipped: Vec::new(),
+            max_unreadable: MAX_UNREADABLE,
+            passed_over: 0,
             in_flight: false,
             broken: false,
             folder_open: false,
@@ -538,7 +544,8 @@ impl Session {
             }
             Err(Error::State(E::MalformedMessage { discarded_bytes } | E::ExpectedCrlfGotLf { discarded_bytes })) => {
                 self.unreadable += 1;
-                if self.unreadable > MAX_UNREADABLE {
+                self.passed_over += 1;
+                if self.unreadable > self.max_unreadable {
                     return Err(ImapError::Lost(format!(
                         "The {WHAT} sent answers that couldn't be read; the connection was dropped."
                     )));
@@ -694,18 +701,21 @@ impl Session {
         // bytes the server had sent before this command (see MAX_COMMAND_BYTES)
         let bytes_from = self.client.received;
         self.unreadable = 0;
+        self.passed_over = 0;
         loop {
-            let Some(event) = self.next_event().await? else {
+            let event = self.next_event().await?;
+            // (what couldn't be read counts too)
+            if self.client.received - bytes_from > self.max_command_bytes {
+                self.untagged_codes.truncate(codes_from);
+                return Err(too_much());
+            }
+            let Some(event) = event else {
                 // an answer that couldn't be read is passed over, unless it was this command's final one
                 if let Some(body) = self.skipped_final(&tag) {
                     return Ok(if body.kind == StatusKind::Ok { Ok((data, body)) } else { Err(body) });
                 }
                 continue;
             };
-            if self.client.received - bytes_from > self.max_command_bytes {
-                self.untagged_codes.truncate(codes_from);
-                return Err(too_much());
-            }
             if matches!(event, Event::DataReceived { .. } | Event::StatusReceived { status: Status::Untagged(_) }) {
                 untagged += 1;
                 if untagged > self.max_untagged {
@@ -909,7 +919,11 @@ impl Session {
         let bytes_from = self.client.received;
         self.unreadable = 0;
         while out.iter().any(Option::is_none) {
-            let Some(event) = self.next_event().await? else {
+            let event = self.next_event().await?;
+            if self.client.received - bytes_from > self.max_command_bytes {
+                return Err(too_much());
+            }
+            let Some(event) = event else {
                 // a final answer that couldn't be read still ends its command
                 if let Some((i, body)) = tags.iter().enumerate().find_map(|(i, t)| Some((i, self.skipped_final(t)?))) {
                     out[i] = Some(match body.kind {
@@ -919,9 +933,6 @@ impl Session {
                 }
                 continue;
             };
-            if self.client.received - bytes_from > self.max_command_bytes {
-                return Err(too_much());
-            }
             match event {
                 Event::DataReceived { data: d } => {
                     untagged += 1;
