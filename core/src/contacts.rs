@@ -1404,9 +1404,9 @@ impl Core {
                             .or_else(|| on_server.get(&(h.1.as_str(), u.as_str())).and_then(|f| only_member(f)))
                     })
                     .collect(),
-                None => (0..people.len())
-                    .filter(|&i| people[i].0 == h.0 && list(&people[i].7).contains(&h.3))
-                    .collect(),
+                None => {
+                    (0..people.len()).filter(|&i| people[i].0 == h.0 && list(&people[i].7).contains(&h.3)).collect()
+                }
             };
             // each card once
             let mut seen = HashSet::new();

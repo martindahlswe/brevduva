@@ -300,10 +300,10 @@ impl Core {
         // a connection made to another Nextcloud doesn't carry over: forget it (and take its app password back), along
         // with sign-ins still waiting and calendars still being connected. After the new address is kept, so nothing
         // started for the old one can be saved in between.
-        let changed = url != self.nextcloud().await?.url;
+        let old = self.nextcloud().await?.url;
         self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
-        if changed {
-            self.nextcloud_disconnect_main().await?;
+        if url != old {
+            self.nextcloud_disconnect_old_main(&old).await?;
         }
         Ok(Nextcloud { url, name: Some(name) })
     }

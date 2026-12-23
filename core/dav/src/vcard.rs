@@ -3,8 +3,8 @@
 //! fields, another app's extensions, the UID, the version) is kept as the server had it, so editing here never loses what
 //! another app put there.
 
-use std::collections::hash_map::{Entry, HashMap};
 use std::collections::HashSet;
+use std::collections::hash_map::{Entry, HashMap};
 
 use serde::{Deserialize, Serialize};
 
