@@ -156,7 +156,7 @@ mod tests {
             size: 1,
             has_attachments: false,
             invite: false,
-            internal_date: None,
+            internal_date: Some(1_700_000_000_000 + i64::from(uid) * 1000),
             header_block: block.as_bytes(),
         })
     }
