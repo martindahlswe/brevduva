@@ -247,8 +247,25 @@ fn is_empty(f: &ContactFields) -> bool {
         && !f.phones.iter().any(|p| !p.value.is_empty())
 }
 
+/// Whether a saved server would be signed in to over plain http on the internet: kept, but never sent the password.
+fn unencrypted(a: &DavAccount) -> bool {
+    !a.subscription
+        && [&a.base_url, &a.calendar_home, &a.addressbook_home]
+            .iter()
+            .any(|u| url::Url::parse(u).is_ok_and(|u| client::unencrypted(&u)))
+}
+
 impl Core {
+    /// The user name and password for a saved server. Refused, before anything is sent (or a change waiting to be sent
+    /// is given up on), for one that would get them unencrypted.
     pub(crate) async fn dav_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
+        if unencrypted(a) {
+            return Err(refuse(Refusal::BadInput, client::SAVED_UNENCRYPTED));
+        }
+        self.saved_creds(a).await
+    }
+
+    pub(crate) async fn saved_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
         if a.use_nextcloud {
             // only through the connection to the Nextcloud the account is on: one left from another never gets its password
             return match self.conn_at(&a.base_url).await? {
@@ -610,6 +627,7 @@ impl Core {
                         .map(|x| json!({ "id": x.0, "name": x.3, "enabled": x.5, "contacts": x.7, "error": if x.5 { x.8.clone() } else { None } }))
                         .collect();
                     json!({ "id": a.id, "name": a.name, "url": a.base_url, "username": a.username, "useNextcloud": a.use_nextcloud,
+                        "error": unencrypted(&a).then_some(client::SAVED_UNENCRYPTED),
                         "calendars": calendars, "addressBooks": books })
                 })
                 .collect())
@@ -731,6 +749,9 @@ impl Core {
         if let Some(p) = password
             && !a.use_nextcloud
         {
+            if unencrypted(&a) {
+                return Err(refuse(Refusal::BadInput, client::SAVED_UNENCRYPTED));
+            }
             client::discover(&Creds { username: a.username.clone(), password: p.clone() }, &a.base_url)
                 .await
                 .map_err(dav_refused)?;
@@ -1810,6 +1831,47 @@ mod tests {
         let (_dir, core, _) = core_with_books(&dav).await;
         core.address_cards(true).await.unwrap();
         assert_eq!(copied(&core).await, ["Ada", "Bo", "Di"]);
+    }
+
+    /// A server saved with an http:// address on the internet is never sent the password: it stays, with its copies and
+    /// the changes waiting for it, and says what to do. One on the local network works as before, and a new one on the
+    /// internet needs https.
+    #[tokio::test]
+    async fn a_saved_server_over_plain_http_is_kept_but_not_signed_in_to() {
+        let dav = fake_dav(&[("/books/a/", "A", false)]).await;
+        dav.put("/books/a/1.vcf", &vcard("1", "FN:Ada\r\n"));
+        let (_dir, core, _) = core_with_books(&dav).await;
+        core.address_cards(true).await.unwrap();
+        assert_eq!(core.dav_accounts().await.unwrap()[0]["error"], Value::Null);
+        core.read(|c| {
+            c.execute_batch(
+                "update dav_accounts set base_url = 'http://dav.example.invalid/', calendar_home = 'http://dav.example.invalid/c/';
+                 insert into dav_collections (id, dav_account_id, kind, url, name, enabled) values ('00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-0000000000da', 'calendar', 'http://dav.example.invalid/c/x/', 'C', 1);
+                 insert into pending_dav_changes (collection_id, url, kind, base_etag, created_at) values ('00000000-0000-4000-8000-0000000000c1', 'http://dav.example.invalid/c/x/1.ics', 'delete', '', 0);",
+            )
+        })
+        .await
+        .unwrap();
+        let all = core.address_cards(true).await.unwrap();
+        assert_eq!(all["errors"][0]["error"], client::SAVED_UNENCRYPTED);
+        core.calendar_tick(true).await;
+        let cal = core.collection("00000000-0000-4000-8000-0000000000c1", None).await.unwrap();
+        assert!(matches!(core.sync_calendar(&cal).await, Err(Error::Refused(_, m)) if m == client::SAVED_UNENCRYPTED));
+        let shown = core.dav_accounts().await.unwrap();
+        assert_eq!(shown[0]["error"], client::SAVED_UNENCRYPTED);
+        assert!(core.update_dav_account(ACCOUNT, json!({ "password": "new" })).await.is_err());
+        core.update_dav_account(ACCOUNT, json!({ "name": "Old" })).await.unwrap();
+        // nothing went
+        assert_eq!(copied(&core).await, ["Ada"]);
+        assert_eq!(count(&core, "select count(*) from pending_dav_changes").await, 1);
+        assert_eq!(count(&core, "select count(*) from dav_collections").await, 2);
+
+        let e = core
+            .add_dav_account(json!({ "url": "http://dav.example.invalid/", "username": "me", "password": "pw" }))
+            .await;
+        assert!(matches!(&e, Err(Error::Refused(Refusal::BadInput, m)) if m.starts_with("Use https://")), "{e:?}");
+        let (u, p) = (dav.base(), "pw");
+        core.add_dav_account(json!({ "url": u, "username": "you", "password": p })).await.unwrap();
     }
 
     #[tokio::test]

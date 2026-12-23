@@ -295,6 +295,8 @@ export const EXACT: Record<string, string> = {
   "Leave the user name and password out of the address.": "Lämna användarnamnet och lösenordet utanför adressen.",
   "Leave your user name and password out of the address: you sign in to Nextcloud in the next step.": "Lämna ditt användarnamn och lösenord utanför adressen: du loggar in på Nextcloud i nästa steg.",
   "Use https:// for a Nextcloud on the internet: over plain http your password would travel unencrypted.": "Använd https:// för en Nextcloud på internet: över vanlig http skulle ditt lösenord skickas okrypterat.",
+  "Use https:// for a server on the internet: over plain http your password would travel unencrypted.": "Använd https:// för en server på internet: över vanlig http skulle ditt lösenord skickas okrypterat.",
+  "This server was saved with an http:// address. Over plain http your password would travel unencrypted, so Brevduva does not sign in to it. Disconnect it under Settings and connect it again with its https:// address.": "Den här servern sparades med en http://-adress. Över vanlig http skulle ditt lösenord skickas okrypterat, så Brevduva loggar inte in på den. Koppla från den under Inställningar och anslut den igen med dess https://-adress.",
   "That sign-in has expired. Start again.": "Inloggningen har gått ut. Börja om.",
   "That sign-in was for another Nextcloud address. Start again.": "Inloggningen gällde en annan Nextcloud-adress. Börja om.",
   "No Nextcloud is configured (NEXTCLOUD_URL).": "Ingen Nextcloud är konfigurerad (NEXTCLOUD_URL).",

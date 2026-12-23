@@ -129,6 +129,12 @@ fn normalize_base(u: &str) -> Result<String, Error> {
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(refuse(Refusal::BadInput, "The address must start with http:// or https://"));
     }
+    if client::unencrypted(&url) {
+        return Err(refuse(
+            Refusal::BadInput,
+            "Use https:// for a server on the internet: over plain http your password would travel unencrypted.",
+        ));
+    }
     let s = url.to_string();
     let s = s.trim_end_matches('/');
     Ok(match s.find("/remote.php/dav") {
@@ -391,7 +397,8 @@ impl Core {
             Err(Error::Refused(Refusal::NotFound, _)) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let Ok(creds) = self.dav_creds(&col.account).await else { return Ok(None) };
+        // (a server that isn't signed in to over plain http still has its link: the invitations wait, and the client says why)
+        let Ok(creds) = self.saved_creds(&col.account).await else { return Ok(None) };
         let sched_home =
             if col.account.calendar_home.is_empty() { col.url.clone() } else { col.account.calendar_home.clone() };
         Ok(Some(Link {
