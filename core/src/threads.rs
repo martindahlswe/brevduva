@@ -75,7 +75,7 @@ pub fn has_reply_prefix(s: &str) -> bool {
 }
 
 /// The subject without reply and forward prefixes, spaces collapsed, lower case.
-pub fn base_subject(s: &str) -> String {
+pub(crate) fn base_subject(s: &str) -> String {
     SPACES.replace_all(&PREFIX.replace(s, ""), " ").trim().to_lowercase()
 }
 

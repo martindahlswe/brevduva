@@ -7,7 +7,7 @@
 //! Not yet: signed and encrypted mail is shown as it arrives (S/MIME and OpenPGP come with step 10). Sending read receipts
 //! and unsubscribing by mail are in [`crate::compose`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::mail::body::{self, AttachmentMeta, Body, HEADERS_VERSION};
 use crate::mail::imap::{ImapError, Session};
 use crate::mail::sanitize::{self, SafeHtml};
 use crate::mail::{listunsub, mdn, parts};
-use crate::messages::{Item, LABEL_PREFIX};
+use crate::messages::{Item, LABEL_PREFIX, shown, shown_subject};
 use crate::secure::types::EncryptionStatus;
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Issue, Refusal, blocking, store};
@@ -56,6 +56,16 @@ pub struct Offline {
 
 /// The longest choice of days that isn't "everything" (ten years).
 const OFFLINE_MAX_DAYS: i64 = 3650;
+
+pub(crate) fn unfinished_key(account_id: &str) -> String {
+    format!("prefetch-unfinished:{account_id}")
+}
+
+/// How often fetching a body ahead may stop halfway (the app ended while reading it) before it is left alone: opening
+/// the message still reads it.
+const MAX_UNFINISHED: u32 = 2;
+/// At most this many messages are remembered as left alone, the newest kept.
+const MAX_UNFINISHED_KEPT: usize = 200;
 
 pub(crate) fn offline_key(account_id: &str) -> String {
     format!("offline:{account_id}")
@@ -254,16 +264,16 @@ impl Core {
                         folder_id: r.get(1)?,
                         uid: r.get::<_, i64>(2)? as u32,
                         mirror_uid: r.get(2)?,
-                        subject: r.get(3)?,
-                        from_name: r.get(4)?,
-                        from_addr: r.get(5)?,
+                        subject: shown_subject(r.get(3)?),
+                        from_name: shown(r.get(4)?),
+                        from_addr: shown(r.get(5)?),
                         date: r.get(6)?,
                         flags: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
                         has_attachments: r.get(8)?,
                         size: r.get(9)?,
                         message_id: r.get(10)?,
-                        to: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or(json!([])),
-                        cc: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or(json!([])),
+                        to: shown_list(&r.get::<_, String>(11)?),
+                        cc: shown_list(&r.get::<_, String>(12)?),
                         account_id: r.get(13)?,
                         folder_path: r.get(14)?,
                         folder_special: r.get(15)?,
@@ -477,11 +487,12 @@ impl Core {
 
     /// The authserv-ids of the account's own receiving server, whose Authentication-Results are believed: the ones
     /// set in the environment, else the ones set for the account, else its mail server's host name (the name such
-    /// servers usually write). Read each time, so a changed setting holds for mail read before, invitations and
-    /// unsubscribing alike.
+    /// servers usually write) as far as recent mail shows that it writes it (authserv.rs). Read each time, so a changed
+    /// setting holds for mail read before, invitations and unsubscribing alike.
     pub(crate) async fn trusted_authserv_ids(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let (host, saved) = self.authserv_of(account_id).await?.unwrap_or_default();
-        Ok(auth::trusted_authserv_ids(&auth::configured_authserv_ids(), &saved, &host))
+        let writes_host = crate::authserv::writes_host(&self.authserv_seen(account_id).await?, &host);
+        Ok(auth::trusted_authserv_ids(&auth::configured_authserv_ids(), &saved, &host, writes_host))
     }
 
     /// What the account's receiving server said about the sender, worked out from the headers each time it's asked.
@@ -527,10 +538,7 @@ impl Core {
             let outer = std::mem::take(&mut b.body.headers);
             let mut h = parsed.headers;
             // the list's posting address only comes from the inner part when the sender's signature vouches for it
-            let doubtful = sec
-                .encryption
-                .as_ref()
-                .is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+            let doubtful = sec.encryption.as_ref().is_some_and(|e| e.authenticated == Some(false));
             h.list_post = if doubtful { None } else { h.list_post }.or(outer.list_post);
             h.secure = outer.secure;
             h.receipt = outer.receipt;
@@ -539,10 +547,8 @@ impl Core {
             security = Some(sec);
         }
         // S/MIME encryption alone does not protect integrity: without the sender's valid signature, no remote content
-        let unverified = security
-            .as_ref()
-            .and_then(|s| s.encryption.as_ref())
-            .is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+        let unverified =
+            security.as_ref().and_then(|s| s.encryption.as_ref()).is_some_and(|e| e.authenticated == Some(false));
         let safe = if security.is_some() {
             match b.body.html.clone() {
                 Some(h) => Some(blocking(move || sanitize::sanitize(&h, !unverified)).await?),
@@ -1073,6 +1079,9 @@ impl Core {
                 c.prepare(q)?.query_map(params![a, limit, largest, since], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()
             })
             .await?;
+        let mut unfinished = self.unfinished(account_id).await?;
+        let rows: Vec<_> =
+            rows.into_iter().filter(|r| unfinished.get(&r.0).is_none_or(|n| *n < MAX_UNFINISHED)).collect();
         if rows.is_empty() {
             return Ok(());
         }
@@ -1104,16 +1113,35 @@ impl Core {
                     continue;
                 }
                 let Some((id, _)) = list.iter().find(|(_, u)| *u == uid) else { continue };
+                // noted before it is read and forgotten after: a message that ends the app isn't tried at every start
+                *unfinished.entry(*id).or_insert(0) += 1;
+                self.keep_unfinished(account_id, &mut unfinished).await?;
                 // Junk and Trash aren't prefetched; Sent and Drafts are your own mail, which Autocrypt skips
                 self.note_autocrypt(account_id, None, &raw).await;
                 let parsed = blocking(move || body::parse(&raw)).await?;
                 if parsed.headers.secure.is_none() {
                     let _ = self.store_body(*id, Cached { body: parsed, safe: None }).await;
                 }
+                unfinished.remove(id);
+                self.keep_unfinished(account_id, &mut unfinished).await?;
             }
         }
         self.imap_done(&imap, s).await;
         Ok(())
+    }
+
+    /// The messages whose bodies were being read ahead when the app ended, and how often.
+    async fn unfinished(&self, account_id: &str) -> Result<BTreeMap<i64, u32>, Error> {
+        let kept = self.setting(&unfinished_key(account_id)).await?;
+        Ok(kept.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    async fn keep_unfinished(&self, account_id: &str, list: &mut BTreeMap<i64, u32>) -> Result<(), Error> {
+        while list.len() > MAX_UNFINISHED_KEPT {
+            list.pop_first();
+        }
+        let value = (!list.is_empty()).then(|| serde_json::to_string(list).unwrap_or_default());
+        self.set_setting(&unfinished_key(account_id), value.as_deref()).await
     }
 }
 
@@ -1156,6 +1184,18 @@ fn protected_view(block: &[u8]) -> ProtectedView {
         cc: has("Cc").then(|| json!(row.cc)),
         date: has("Date").then_some(row.date),
     }
+}
+
+/// The addresses of a mirrored message, as they may be shown.
+fn shown_list(kept: &str) -> Value {
+    let mut list: Value = serde_json::from_str(kept).unwrap_or(json!([]));
+    for field in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).flat_map(|o| o.values_mut())
+    {
+        if let Value::String(s) = field {
+            *s = shown(std::mem::take(s));
+        }
+    }
+    list
 }
 
 fn item_of(m: &Msg) -> Item {
@@ -1288,7 +1328,8 @@ mod tests {
     }
 
     /// The receiving server believed is the account's own mail server (by its host name, as such servers write their
-    /// authserv-id): its result counts, a sender-written one doesn't, and the verdict is worked out at reading time.
+    /// authserv-id, once its mail shows that): its result counts, a sender-written one doesn't, and the verdict is
+    /// worked out at reading time.
     #[tokio::test]
     async fn the_accounts_server_is_believed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1318,6 +1359,11 @@ mod tests {
             let h = body::parse(&raw(ar)).headers;
             auth::sender_authenticated(&core.auth_of(&a.id, &h).await.unwrap(), "bank.test")
         };
+        assert!(!verdict("mail.example.com; dmarc=pass header.from=bank.test").await, "not known yet");
+        let seen: Vec<crate::authserv::Seen> =
+            (0..20).map(|i| (i, "mail.example.com".into(), format!("d{}.test", i % 5))).collect();
+        let key = crate::authserv::seen_key(&a.id);
+        core.set_setting(&key, Some(&serde_json::to_string(&seen).unwrap())).await.unwrap();
         assert!(verdict("mail.example.com; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("evil.test; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("mx.example.com; dmarc=pass header.from=bank.test").await, "only the server's own name");
@@ -1479,5 +1525,53 @@ mod tests {
             during > expected / 4,
             "the ticker ticked {during} times while storing took {took:?}; cleaning alone takes {alone:?}"
         );
+    }
+
+    /// A message whose body was being read ahead when the app ended, twice, is not read ahead again; opening it still
+    /// reads it. One read to its end leaves no note.
+    #[tokio::test]
+    async fn a_message_that_ends_the_app_is_not_read_ahead_for_ever() {
+        let k = crate::testkit::kit().await;
+        for subject in ["Bad", "Good"] {
+            k.imap.deliver("INBOX", &crate::testkit::mail("bo@example.test", subject), &[]);
+        }
+        k.core.sync_account("a").await.unwrap();
+        // (dated long ago, so the sync fetched neither)
+        k.sql("update messages set date = unixepoch() * 1000").await;
+        let id = k.number("select id from messages where subject = 'Bad'").await;
+        let left = async |n: u32| {
+            let mut list = BTreeMap::from([(id, n)]);
+            k.core.keep_unfinished("a", &mut list).await.unwrap();
+        };
+        let bodies =
+            "select count(*) from message_bodies b join messages m on m.id = b.message_id where m.subject = 'Bad'";
+        left(MAX_UNFINISHED).await;
+        k.core.prefetch_now("a", 10).await.unwrap();
+        assert_eq!(k.number(bodies).await, 0);
+        assert_eq!(k.number("select count(*) from message_bodies").await, 1, "the other one is read ahead");
+        assert_eq!(k.core.unfinished("a").await.unwrap(), BTreeMap::from([(id, MAX_UNFINISHED)]));
+        assert!(k.core.message(&id.to_string()).await.unwrap().text.contains("Bad."));
+        // stopped once: tried again, and forgotten when it went well
+        k.sql("delete from message_bodies").await;
+        left(1).await;
+        k.core.prefetch_now("a", 10).await.unwrap();
+        assert_eq!(k.number(bodies).await, 1);
+        assert!(k.core.unfinished("a").await.unwrap().is_empty());
+    }
+
+    /// Mail stored before names were cleaned shows them without the characters that turn the text around.
+    #[tokio::test]
+    async fn names_stored_before_are_shown_clean() {
+        let k = crate::testkit::kit().await;
+        k.imap.deliver("INBOX", &crate::testkit::mail("Bo <bo@example.test>", "Hello"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        k.sql("update messages set from_name = 'Bank' || char(0x202e) || 'x', subject = 'He' || char(0x2066) || 'llo'")
+            .await;
+        let id = k.number("select max(id) from messages").await.to_string();
+        let m = serde_json::to_value(k.core.message(&id).await.unwrap()).unwrap().to_string();
+        assert!(m.contains("Bankx") && !m.contains('\u{202e}') && !m.contains('\u{2066}'), "{m}");
+        let fid = k.folder("INBOX").await.to_string();
+        let l = serde_json::to_value(k.core.messages(&fid, Default::default()).await.unwrap()).unwrap().to_string();
+        assert!(l.contains("Bankx") && !l.contains('\u{202e}') && !l.contains('\u{2066}'), "{l}");
     }
 }

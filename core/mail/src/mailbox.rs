@@ -435,25 +435,51 @@ impl Session {
     /// asked: a server may send FETCH responses at any time, about any message (RFC 3501 / 9051 §7), such as the new
     /// flags of one another client just changed, which hold no headers and must not become a (blank) message here.
     /// Those that hold flags are kept for [`Session::take_flag_updates`]; the rest are left out.
+    ///
+    /// A message whose structure can't be read (nested deeper than mail is, or described wrongly) is asked for again
+    /// without it, so it is listed like the others, only without its attachment mark.
     pub async fn fetch_rows(&mut self, uids: &[u32]) -> Result<Vec<Row>, ImapError> {
         self.flag_updates.clear();
         if uids.is_empty() {
             return Ok(Vec::new());
         }
+        // one unreadable answer per message asked for is no reason to give the connection up
+        self.max_unreadable = uids.len() + crate::imap::MAX_UNREADABLE;
+        let r = self.fetch_all_rows(uids).await;
+        self.max_unreadable = crate::imap::MAX_UNREADABLE;
+        r
+    }
+
+    async fn fetch_all_rows(&mut self, uids: &[u32]) -> Result<Vec<Row>, ImapError> {
+        let mut rows = self.fetch_rows_with(uids, true).await?;
+        if self.passed_over > 0 {
+            let came: HashSet<u32> = rows.iter().map(|r| r.uid).collect();
+            let missing: Vec<u32> = uids.iter().copied().filter(|u| !came.contains(u)).collect();
+            if !missing.is_empty() {
+                rows.extend(self.fetch_rows_with(&missing, false).await?);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// `described`: with what the server says of each message (its structure, when it came), else only what every
+    /// answer that can be read at all has.
+    async fn fetch_rows_with(&mut self, uids: &[u32], described: bool) -> Result<Vec<Row>, ImapError> {
         let fields: Vec<AString<'static>> =
             FIELDS.iter().map(|f| AString::try_from(*f).expect("a header name")).collect();
-        let items = vec![
+        let mut items = vec![
             MessageDataItemName::Uid,
             MessageDataItemName::Flags,
             MessageDataItemName::Rfc822Size,
-            MessageDataItemName::BodyStructure,
-            MessageDataItemName::InternalDate,
             MessageDataItemName::BodyExt {
                 section: Some(Section::HeaderFields(None, Vec1::try_from(fields).expect("some fields"))),
                 partial: None,
                 peek: true,
             },
         ];
+        if described {
+            items.splice(3..3, [MessageDataItemName::BodyStructure, MessageDataItemName::InternalDate]);
+        }
         let (data, _) = self
             .run(CommandBody::Fetch {
                 sequence_set: uid_set(uids)?,
@@ -1676,5 +1702,32 @@ mod tests {
         let (sel, r) = s.select_qresync("QTest", 1796982001, 11, &[1, 2]).await.unwrap();
         assert_eq!(sel.highest_modseq, Some(16));
         assert!(r.is_none());
+    }
+
+    /// Answers that can't be read cost only what is in them: the messages are asked for again without their
+    /// structure. A server that sends nothing but such answers is still given up on.
+    #[tokio::test]
+    async fn unreadable_structures_are_asked_for_again_without() {
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let row = |n: u32, more: &str| {
+            leak(format!("* {n} FETCH (UID {n} FLAGS () RFC822.SIZE 9{more} BODY[HEADER.FIELDS (DATE)] \"\")"))
+        };
+        let mut first: Vec<&'static str> = (1..=150).map(|n| row(n, " BODYSTRUCTURE (((oops")).collect();
+        first.push(row(151, ""));
+        first.push("{tag} OK done");
+        let mut again: Vec<&'static str> = (1..=150).map(|n| row(n, "")).collect();
+        again.push("{tag} OK done");
+        let port = scripted(script(vec![("UID FETCH 1:151", first), ("UID FETCH 1:150", again)])).await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let mut uids: Vec<u32> =
+            s.fetch_rows(&(1..=151).collect::<Vec<_>>()).await.unwrap().iter().map(|r| r.uid).collect();
+        uids.sort_unstable();
+        assert_eq!(uids, (1..=151).collect::<Vec<_>>());
+
+        let mut endless = vec!["* 1 FETCH (((oops"; 1000];
+        endless.push("{tag} OK done");
+        let port = scripted(script(vec![("UID FETCH", endless)])).await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        assert!(matches!(s.fetch_rows(&[1, 2]).await, Err(ImapError::Lost(_))));
     }
 }

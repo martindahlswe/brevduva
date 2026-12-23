@@ -913,9 +913,9 @@ pub(crate) fn hit_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
     Ok(Hit {
         id: r.get::<_, i64>("id")?.to_string(),
         uid: r.get::<_, i64>("uid")?.to_string(),
-        subject: r.get("subject")?,
-        from_name: r.get("from_name")?,
-        from_addr: r.get("from_addr")?,
+        subject: crate::messages::shown_subject(r.get("subject")?),
+        from_name: crate::messages::shown(r.get("from_name")?),
+        from_addr: crate::messages::shown(r.get("from_addr")?),
         date: store::iso(r.get("date")?),
         seen: flags.iter().any(|f| f == "\\Seen"),
         flagged: flags.iter().any(|f| f == "\\Flagged"),

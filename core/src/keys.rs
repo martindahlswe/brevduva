@@ -212,7 +212,8 @@ impl Core {
         .await
     }
 
-    async fn key_rows(&self, filter: &'static str, args: Vec<String>) -> Result<Vec<KeyRow>, Error> {
+    async fn key_rows(&self, filter: &str, args: Vec<String>) -> Result<Vec<KeyRow>, Error> {
+        let filter = filter.to_string();
         self.read(move |c| {
             c.prepare(&format!("select {COLS} from crypto_keys k where {filter}"))?
                 .query_map(rusqlite::params_from_iter(args.iter()), key_row)?
@@ -243,12 +244,13 @@ impl Core {
     /// A key to encrypt to this address: someone's public key, or your own. One kept from a received message never
     /// outranks an imported one, and one found by itself (a provider's directory, then Autocrypt) neither.
     pub(crate) async fn encryption_key(&self, email: &str, kind: Protocol) -> Result<Option<StoredKey>, Error> {
-        // the origin's rank is encryption.rs ORIGIN_RANK
         let rows = self
             .key_rows(
-                "k.kind = ?1 and k.can_encrypt and exists (select 1 from json_each(k.emails) where value = ?2)
-                 order by k.has_private desc, k.from_message, case json_extract(k.info, '$.origin') when 'wkd' then 1 when 'autocrypt' then 2 else 0 end,
-                   k.created_at desc, k.rowid desc",
+                &format!(
+                    "k.kind = ?1 and k.can_encrypt and exists (select 1 from json_each(k.emails) where value = ?2)
+                     order by k.has_private desc, k.from_message, {}, k.created_at desc, k.rowid desc",
+                    crate::encryption::origin_rank("?2")
+                ),
                 vec![kind.as_str().into(), email.to_lowercase()],
             )
             .await?;
@@ -269,9 +271,15 @@ impl Core {
     }
 
     /// Everything that can check a signature (public parts only). Keys that only came with mail are in it, marked by
-    /// their origin: pgp.rs judge never lets one vouch for a signature.
+    /// their origin: pgp.rs judge never lets one vouch for a signature. (An address that only came with mail is left
+    /// out of a key found in a directory for another one.)
     pub(crate) async fn known_keys(&self) -> Result<Vec<StoredKey>, Error> {
-        Ok(self.key_rows("1 order by k.rowid", Vec::new()).await?.into_iter().map(|k| k.key).collect())
+        let mut rows = self.key_rows("1 order by k.rowid", Vec::new()).await?;
+        for k in &mut rows {
+            let mail = crate::encryption::from_mail(&k.info);
+            k.key.emails.retain(|e| !mail.contains(e));
+        }
+        Ok(rows.into_iter().map(|k| k.key).collect())
     }
 
     /// Your private keys, for decrypting.
@@ -426,14 +434,15 @@ impl Core {
                 recipients.push(r);
             }
         }
-        // OpenPGP keys nobody has yet are looked for in the background (when the account looks keys up): the composer
-        // asks again while `looking`, and this never waits for the network
+        // OpenPGP keys that aren't here yet, or only came with mail (which anyone can write), are looked for in the
+        // background (when the account looks keys up): the composer asks again while `looking`, and this never waits
+        // for the network
         let mut missing: Vec<String> = Vec::new();
         let mut found = Vec::new();
         for r in &recipients {
             let (reach, origin) = self.pgp_reach(r).await?;
             let smime = self.encryption_key(r, Protocol::Smime).await?.is_some();
-            if reach == Reach::None {
+            if reach != Reach::Key {
                 missing.push(r.clone());
             }
             found.push((reach, origin, smime));
@@ -444,7 +453,7 @@ impl Core {
         let mut looking_any = false;
         let mut rcpt = Vec::new();
         for (r, (reach, origin, smime)) in recipients.iter().zip(found) {
-            let looking = reach == Reach::None && crate::encryption::looking(r);
+            let looking = reach != Reach::Key && crate::encryption::looking(r);
             looking_any |= looking;
             rcpt.push(json!({
                 "email": r, "pgp": reach != Reach::None, "smime": smime, "pgpFrom": origin, "pgpStale": reach == Reach::Stale,

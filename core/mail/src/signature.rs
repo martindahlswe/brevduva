@@ -102,6 +102,9 @@ fn keep(tag: &str, attr: &str, value: &str) -> bool {
 
 /// The signature with only what's safe to send and show.
 pub fn clean(html: &str) -> String {
+    if crate::reopened::too_much(html) {
+        return crate::sanitize::as_text(html);
+    }
     builder().clean(html).to_string().trim().to_string()
 }
 
@@ -122,5 +125,8 @@ mod tests {
         assert_eq!(clean(r#"<img src="data:image/png;base64,AA">"#), r#"<img src="data:image/png;base64,AA">"#);
         assert_eq!(clean(r#"<p style="background:url(https://t.example/x)">p</p>"#), "<p>p</p>");
         assert_eq!(clean(r#"<iframe src="https://x.example"></iframe><b>ok</b>"#), "<b>ok</b>");
+        // one that would grow without end keeps its words
+        let tags: String = (0..3000).map(|i| format!("<font color=\"#{i:06}\">")).collect();
+        assert!(clean(&format!("<p>{tags}{}", "<p>Ann".repeat(3000))).starts_with("<p>Ann<br>Ann<br>"));
     }
 }

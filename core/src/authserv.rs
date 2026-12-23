@@ -1,15 +1,19 @@
 //! The account's "mail server name": the name its own receiving server writes when it checks a sender (SPF, DKIM,
 //! DMARC) in an Authentication-Results header (its authserv-id, RFC 8601). Only results under that name are believed,
-//! as anyone can write such a header into a message. By default it is the mail server's host name; a server that
-//! writes another name (Gmail's writes mx.google.com) is set here, and a name seen on most recent Inbox mail is offered
-//! for the person to confirm, never believed by itself.
+//! as anyone can write such a header into a message. By default it is the mail server's host name, once recent Inbox
+//! mail shows that the server writes it (nearly every message has it topmost, whoever sent it: [`seen_key`]); before
+//! that a result under it is not known to be the server's. A server that writes another name (Gmail's writes
+//! mx.google.com) is set here, and a name seen on most recent Inbox mail is offered for the person to confirm, never
+//! believed by itself.
+
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::mail::auth::{self, Received};
 use crate::mail::body::HEADERS_VERSION;
-use crate::store::rusqlite::{OptionalExtension, params};
+use crate::store::rusqlite::{self, Connection, OptionalExtension, params};
 use crate::{Core, Error, Issue, Refusal, blocking};
 
 /// How many of the newest Inbox messages (those whose parsed body is kept) the suggestion looks at.
@@ -21,7 +25,7 @@ const SAMPLE: i64 = 50;
 pub struct Authserv {
     /// The names set for the account; empty when none is set.
     pub ids: Vec<String>,
-    /// The mail server's host name, believed when no name is set.
+    /// The mail server's host name, believed when no name is set and recent mail shows that the server writes it.
     pub host: String,
     /// Names set in the environment (BREVDUVA_AUTHSERV_ID): when there are any, they decide.
     pub environment: Vec<String>,
@@ -30,6 +34,47 @@ pub struct Authserv {
     pub suggestion: Option<String>,
     /// The names believed now.
     pub trusted: Vec<String>,
+}
+
+/// The setting that holds which authserv-id the newest Inbox messages of an account had topmost: [`Seen`], by date.
+pub(crate) fn seen_key(account_id: &str) -> String {
+    format!("authserv-seen:{account_id}")
+}
+
+/// When a message was received (milliseconds), its topmost authserv-id ("" for none) and its sender's domain.
+pub(crate) type Seen = (i64, String, String);
+
+fn domain_of(addr: &str) -> String {
+    addr.trim().rsplit_once('@').map(|(_, d)| d.trim_end_matches('.').to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// What is known of the newest messages, with `new` ones: the newest [`SAMPLE`] of them.
+pub(crate) fn newest(mut seen: Vec<Seen>, new: impl IntoIterator<Item = Seen>) -> Vec<Seen> {
+    seen.extend(new);
+    seen.sort();
+    seen.dedup();
+    seen.split_off(seen.len().saturating_sub(SAMPLE as usize))
+}
+
+/// One received message for [`newest`]. None for one without results from a domain of the account's own
+/// (`own_domains`): a server often doesn't check mail between its own users.
+pub(crate) fn seen_of(at: i64, results: &[String], from: &str, own_domains: &HashSet<String>) -> Option<Seen> {
+    let (id, domain) = (auth::topmost_authserv_id(results), domain_of(from));
+    (!id.is_empty() || !own_domains.contains(&domain)).then_some((at, id, domain))
+}
+
+/// Whether what was seen shows that the account's server writes its results under its host name.
+pub(crate) fn writes_host(seen: &[Seen], host: &str) -> bool {
+    let recent: Vec<(String, String)> = seen.iter().map(|(_, id, domain)| (id.clone(), domain.clone())).collect();
+    auth::writes_results(&recent, host)
+}
+
+/// The domains of the account's own addresses.
+pub(crate) fn own_domains(c: &Connection, account_id: &str) -> rusqlite::Result<HashSet<String>> {
+    c.prepare("select lower(email) from identities where account_id = ?1 union select lower(email) from accounts where id = ?1")?
+        .query_map([account_id], |r| r.get::<_, String>(0))?
+        .map(|e| e.map(|e| domain_of(&e)))
+        .collect()
 }
 
 /// Just the Authentication-Results of a kept body (the rest of it isn't read).
@@ -69,7 +114,13 @@ impl Core {
             return Err(Error::Refused(Refusal::NotFound, "Account not found".into()));
         };
         let environment = auth::configured_authserv_ids();
-        let trusted = auth::trusted_authserv_ids(&environment, &ids, &host);
+        let writes_host = writes_host(&self.authserv_seen(account_id).await?, &host);
+        // (the host name without its mark, and only when it is believed)
+        let trusted: Vec<String> = auth::trusted_authserv_ids(&environment, &ids, &host, writes_host)
+            .into_iter()
+            .filter(|t| !t.starts_with(auth::FAILURES_ONLY))
+            .map(|t| t.trim_start_matches(auth::TOP_ONLY).to_string())
+            .collect();
         let suggestion = if ids.is_empty() && environment.is_empty() {
             self.authserv_suggestion(account_id).await?.filter(|s| !trusted.contains(s))
         } else {
@@ -100,36 +151,62 @@ impl Core {
         self.authserv(account_id).await
     }
 
+    /// Which names the newest Inbox messages had topmost. Kept up to date as mail is mirrored (senders.rs); for an
+    /// account mirrored before that was kept, it starts with the messages whose bodies are kept here.
+    pub(crate) async fn authserv_seen(&self, account_id: &str) -> Result<Vec<Seen>, Error> {
+        if let Some(kept) = self.setting(&seen_key(account_id)).await? {
+            return Ok(serde_json::from_str(&kept).unwrap_or_default());
+        }
+        let a = account_id.to_string();
+        let own = self.read(move |c| own_domains(c, &a)).await?;
+        let kept = self.kept_results(account_id).await?;
+        let seen = newest(Vec::new(), kept.iter().filter_map(|(at, from, r)| seen_of(*at, r, from, &own)));
+        if !seen.is_empty() {
+            let value = serde_json::to_string(&seen).unwrap_or_default();
+            self.set_setting(&seen_key(account_id), Some(&value)).await?;
+        }
+        Ok(seen)
+    }
+
     /// The name a suggestion offers, from the Authentication-Results of the newest Inbox messages already kept here
     /// (nothing is fetched from the server for it).
     async fn authserv_suggestion(&self, account_id: &str) -> Result<Option<String>, Error> {
+        let recent: Vec<Received> = self
+            .kept_results(account_id)
+            .await?
+            .into_iter()
+            .map(|(_, from, auth_results)| Received { auth_results, from_domain: domain_of(&from) })
+            .collect();
+        Ok(auth::suggest_authserv_id(&recent))
+    }
+
+    /// The date, sender and Authentication-Results of the newest Inbox messages whose bodies are kept.
+    async fn kept_results(&self, account_id: &str) -> Result<Vec<(i64, String, Vec<String>)>, Error> {
         let a = account_id.to_string();
-        let rows: Vec<(i64, String, String)> = self
+        let rows: Vec<(i64, i64, String, String)> = self
             .read(move |c| {
                 c.prepare(
-                    "select m.id, m.from_addr, b.sealed from messages m
+                    "select m.id, m.date, m.from_addr, b.sealed from messages m
                        join folders f on f.id = m.folder_id
                        join message_bodies b on b.message_id = m.id
                      where f.account_id = ?1 and f.special_use = '\\Inbox' and b.v = ?2
                      order by m.date desc, m.id desc limit ?3",
                 )?
-                .query_map(params![a, HEADERS_VERSION, SAMPLE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map(params![a, HEADERS_VERSION, SAMPLE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect()
             })
             .await?;
         let secrets = self.secrets.clone();
-        let recent: Vec<Received> = blocking(move || {
+        blocking(move || {
             rows.into_iter()
-                .filter_map(|(id, from, sealed)| {
+                .filter_map(|(id, at, from, sealed)| {
                     let json = secrets.open_bound(&sealed, &crate::reading::bound(id)).ok()?;
                     let kept: KeptHeaders = serde_json::from_str(&json).ok()?;
-                    let from_domain = from.rsplit_once('@').map(|(_, d)| d.to_string()).unwrap_or_default();
-                    Some(Received { auth_results: kept.headers.auth_results, from_domain })
+                    Some((at, from, kept.headers.auth_results))
                 })
                 .collect()
         })
-        .await?;
-        Ok(auth::suggest_authserv_id(&recent))
+        .await
     }
 }
 
@@ -192,22 +269,55 @@ mod tests {
         }
         let s = core.authserv("a").await.unwrap();
         assert_eq!(s.suggestion.as_deref(), Some("mx.google.com"));
-        assert_eq!((s.ids.clone(), s.trusted.clone()), (Vec::<String>::new(), vec!["imap.gmail.com".to_string()]));
+        assert_eq!((s.ids.clone(), s.trusted.clone()), (Vec::<String>::new(), Vec::<String>::new()));
         assert!(
             !verdict(&core, "mx.google.com; dmarc=pass header.from=bank.test").await,
             "not believed before it's saved"
         );
-        assert!(verdict(&core, "imap.gmail.com; dmarc=pass header.from=bank.test").await);
+        assert!(
+            !verdict(&core, "imap.gmail.com; dmarc=pass header.from=bank.test").await,
+            "nor the host name: this server writes another"
+        );
 
         let s = core.set_authserv("a", serde_json::json!({ "ids": "MX.google.com" })).await.unwrap();
         assert_eq!((s.ids, s.suggestion), (vec!["mx.google.com".to_string()], None));
         assert!(verdict(&core, "mx.google.com; dmarc=pass header.from=bank.test").await);
         assert!(!verdict(&core, "imap.gmail.com; dmarc=pass header.from=bank.test").await, "only the name set");
 
-        // cleared: the host name again
+        // cleared: as before
         core.set_authserv("a", serde_json::json!({ "ids": "" })).await.unwrap();
         assert!(!verdict(&core, "mx.google.com; dmarc=pass header.from=bank.test").await);
-        assert!(verdict(&core, "imap.gmail.com; dmarc=pass header.from=bank.test").await);
+    }
+
+    /// Without a name set, the host name is believed when recent mail from many senders has it topmost, and then only
+    /// there; mail kept from before counts for that too.
+    #[tokio::test]
+    async fn the_host_name_is_believed_once_mail_shows_it() {
+        let (_dir, core) = core().await;
+        let pass = "imap.gmail.com; dmarc=pass header.from=bank.test";
+        for i in 0..12 {
+            let from = format!("x@d{}.test", i % 6);
+            received(&core, i + 1, &from, &["imap.gmail.com; spf=pass", "forged.test; dmarc=pass"]).await;
+        }
+        assert!(verdict(&core, pass).await);
+        assert_eq!(core.authserv("a").await.unwrap().trusted, ["imap.gmail.com"]);
+        assert!(!verdict(&core, &format!("other.test; spf=pass\r\nAuthentication-Results: {pass}")).await);
+    }
+
+    /// A server that writes no results leaves every one there is unknown, however often the same sender writes them.
+    #[tokio::test]
+    async fn results_only_some_senders_have_are_not_known() {
+        let (_dir, core) = core().await;
+        for i in 0..12 {
+            let own = [["imap.gmail.com; dmarc=pass"].as_slice(), &[]][i as usize % 2];
+            received(&core, i + 1, &format!("x@d{}.test", i % 6), own).await;
+        }
+        assert!(!verdict(&core, "imap.gmail.com; dmarc=pass header.from=bank.test").await);
+        assert_eq!(core.authserv("a").await.unwrap().trusted, Vec::<String>::new());
+        // a failed check warns all the same
+        let raw = b"Authentication-Results: imap.gmail.com; dmarc=fail\r\nFrom: a@bank.test\r\n\r\nx\r\n";
+        let a = core.auth_of("a", &body::parse(raw).headers).await.unwrap();
+        assert_eq!(auth::auth_warnings(&a, "bank.test").len(), 1);
     }
 
     /// Too little mail, or a name only one sender writes, offers nothing; a name that isn't one is refused.
