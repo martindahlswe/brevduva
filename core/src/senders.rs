@@ -8,7 +8,8 @@
 //! except:
 //!  - in an account whose server has never confirmed any sender (`accounts.senders_checked`): a server that writes no
 //!    Authentication-Results at all, or under a name not set yet, is no reason to doubt anyone, so its mail is treated
-//!    as before (the first confirmed message switches the checking on for what comes after it)
+//!    as before (the first confirmed message switches the checking on for what comes after it); so too while no name
+//!    is set and mail hasn't shown that the server writes its host name (authserv.rs), but for a check that failed
 //!  - mail in Sent and Drafts: your own
 //!  - mail with no results at all from an address at one of the account's own domains: a server often delivers mail
 //!    between its own users without checking it (a sender from outside gets the server's results, failed ones too)
@@ -17,6 +18,7 @@
 
 use std::collections::HashSet;
 
+use crate::authserv;
 use crate::mail::auth;
 use crate::mail::headers::Row;
 use crate::store::rusqlite::{self, Connection, OptionalExtension};
@@ -60,8 +62,15 @@ pub(crate) fn unverified(
 }
 
 /// For the rows about to be stored in a folder of `account`, which are unconfirmed (one entry per row). Notes that the
-/// account's server confirms senders when one of them is confirmed. `own_folder`: the folder is Sent or Drafts.
-pub(crate) fn judge(c: &Connection, account: &str, own_folder: bool, rows: &[Row]) -> rusqlite::Result<Vec<bool>> {
+/// account's server confirms senders when one of them is confirmed, and in the Inbox (`inbox`) which names their results came
+/// under (authserv.rs). `own_folder`: the folder is Sent or Drafts.
+pub(crate) fn judge(
+    c: &Connection,
+    account: &str,
+    own_folder: bool,
+    inbox: bool,
+    rows: &[Row],
+) -> rusqlite::Result<Vec<bool>> {
     let Some((host, saved, checked)) = c
         .query_row(
             "select imap_host, coalesce(authserv_ids, ''), senders_checked from accounts where id = ?1",
@@ -73,22 +82,34 @@ pub(crate) fn judge(c: &Connection, account: &str, own_folder: bool, rows: &[Row
         return Ok(vec![false; rows.len()]);
     };
     let saved: Vec<String> = saved.split(',').map(str::to_string).filter(|s| !s.is_empty()).collect();
-    let trusted = auth::trusted_authserv_ids(&auth::configured_authserv_ids(), &saved, &host);
+    let own_domains = authserv::own_domains(c, account)?;
+    let key = authserv::seen_key(account);
+    let kept: Option<String> =
+        c.query_row("select value from settings where key = ?1", [&key], |r| r.get(0)).optional()?;
+    let mut seen: Vec<authserv::Seen> = kept.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    if inbox && !rows.is_empty() {
+        let at = |r: &Row| r.received.unwrap_or(r.date);
+        let new = rows.iter().filter_map(|r| authserv::seen_of(at(r), &r.auth_results, &r.from_addr, &own_domains));
+        seen = authserv::newest(seen, new);
+        c.execute(
+            "insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value",
+            [&key, &serde_json::to_string(&seen).unwrap_or_default()],
+        )?;
+    }
+    let environment = auth::configured_authserv_ids();
+    let writes_host = authserv::writes_host(&seen, &host);
+    let known = writes_host || !saved.is_empty() || !environment.is_empty();
+    let trusted = auth::trusted_authserv_ids(&environment, &saved, &host, writes_host);
     let verdicts: Vec<Verdict> =
         rows.iter().map(|r| verdict(&r.auth_results, &r.from_addr, r.from_count, &trusted)).collect();
     let checked = checked || (!own_folder && verdicts.iter().any(|v| v.confirmed));
     if checked {
         c.execute("update accounts set senders_checked = 1 where id = ?1 and not senders_checked", [account])?;
     }
-    let own_domains: HashSet<String> = c
-        .prepare("select lower(email) from identities where account_id = ?1 union select lower(email) from accounts where id = ?1")?
-        .query_map([account], |r| r.get::<_, String>(0))?
-        .map(|e| e.map(|e| domain_of(&e)))
-        .collect::<rusqlite::Result<_>>()?;
     Ok(rows
         .iter()
         .zip(&verdicts)
-        .map(|(r, v)| unverified(*v, &r.from_addr, own_folder, checked, &own_domains))
+        .map(|(r, v)| unverified(*v, &r.from_addr, own_folder, checked && (known || v.present), &own_domains))
         .collect())
 }
 
@@ -148,21 +169,39 @@ mod tests {
             |c: &Connection| c.query_row("select senders_checked from accounts", [], |r| r.get::<_, bool>(0)).unwrap();
         // nothing confirmed yet: as before
         let forged = row(1, "ann@bank.test", "");
-        assert_eq!(judge(&c, "a", false, std::slice::from_ref(&forged)).unwrap(), [false]);
+        assert_eq!(judge(&c, "a", false, false, std::slice::from_ref(&forged)).unwrap(), [false]);
         assert!(!checked(&c));
         // a batch with a confirmed sender: the others in it are judged by it already
         let ok = row(2, "eva@shop.test", &format!("Authentication-Results: {MX}; dkim=pass header.d=shop.test\r\n"));
         let failed =
             row(3, "ann@bank.test", &format!("Authentication-Results: {MX}; dmarc=fail header.from=bank.test\r\n"));
-        assert_eq!(judge(&c, "a", false, &[ok, failed.clone()]).unwrap(), [false, true]);
+        assert_eq!(judge(&c, "a", false, false, &[ok, failed.clone()]).unwrap(), [false, true]);
         assert!(checked(&c));
         assert_eq!(
-            judge(&c, "a", false, &[forged, row(4, "bo@x.test", "")]).unwrap(),
+            judge(&c, "a", false, false, &[forged, row(4, "bo@x.test", "")]).unwrap(),
             [true, false],
             "a colleague without results"
         );
         // your own folders
-        assert_eq!(judge(&c, "a", true, &[failed]).unwrap(), [false]);
+        assert_eq!(judge(&c, "a", true, false, &[failed]).unwrap(), [false]);
+    }
+
+    /// With no name set, the host name's results count from the message that shows the server writes them on; before
+    /// that nothing is confirmed by them, and nobody is doubted for lacking them.
+    #[test]
+    fn the_inbox_shows_whose_results_they_are() {
+        let c = crate::followups::tests::db();
+        c.execute("update accounts set imap_host = 'mail.example.net', senders_checked = 1", []).unwrap();
+        let by = |uid: u32, domain: &str, result: &str| {
+            let results = format!("Authentication-Results: mail.example.net; dmarc={result} header.from={domain}\r\n");
+            row(uid, &format!("a@{domain}"), &results)
+        };
+        let plain = row(90, "ann@bank.test", "");
+        assert_eq!(judge(&c, "a", false, true, std::slice::from_ref(&plain)).unwrap(), [false]);
+        assert_eq!(judge(&c, "a", false, true, &[by(91, "bank.test", "fail")]).unwrap(), [true], "a failed check");
+        let many: Vec<Row> = (1..=30).map(|i| by(i, &format!("d{}.test", i % 7), "pass")).collect();
+        assert_eq!(judge(&c, "a", false, true, &many).unwrap(), [false; 30]);
+        assert_eq!(judge(&c, "a", false, true, &[plain, by(92, "bank.test", "pass")]).unwrap(), [true, false]);
     }
 
     #[test]

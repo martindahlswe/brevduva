@@ -477,11 +477,12 @@ impl Core {
 
     /// The authserv-ids of the account's own receiving server, whose Authentication-Results are believed: the ones
     /// set in the environment, else the ones set for the account, else its mail server's host name (the name such
-    /// servers usually write). Read each time, so a changed setting holds for mail read before, invitations and
-    /// unsubscribing alike.
+    /// servers usually write) as far as recent mail shows that it writes it (authserv.rs). Read each time, so a changed
+    /// setting holds for mail read before, invitations and unsubscribing alike.
     pub(crate) async fn trusted_authserv_ids(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let (host, saved) = self.authserv_of(account_id).await?.unwrap_or_default();
-        Ok(auth::trusted_authserv_ids(&auth::configured_authserv_ids(), &saved, &host))
+        let writes_host = crate::authserv::writes_host(&self.authserv_seen(account_id).await?, &host);
+        Ok(auth::trusted_authserv_ids(&auth::configured_authserv_ids(), &saved, &host, writes_host))
     }
 
     /// What the account's receiving server said about the sender, worked out from the headers each time it's asked.
@@ -1300,7 +1301,8 @@ mod tests {
     }
 
     /// The receiving server believed is the account's own mail server (by its host name, as such servers write their
-    /// authserv-id): its result counts, a sender-written one doesn't, and the verdict is worked out at reading time.
+    /// authserv-id, once its mail shows that): its result counts, a sender-written one doesn't, and the verdict is
+    /// worked out at reading time.
     #[tokio::test]
     async fn the_accounts_server_is_believed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1357,6 +1359,11 @@ mod tests {
                 sync_months: None,
             })
             .await
+        assert!(!verdict("mail.example.com; dmarc=pass header.from=bank.test").await, "not known yet");
+        let seen: Vec<crate::authserv::Seen> =
+            (0..20).map(|i| (i, "mail.example.com".into(), format!("d{}.test", i % 5))).collect();
+        let key = crate::authserv::seen_key(&a.id);
+        core.set_setting(&key, Some(&serde_json::to_string(&seen).unwrap())).await.unwrap();
             .unwrap();
         let o = core.offline(&a.id).await.unwrap();
         assert_eq!((o.days, o.attachments, o.default_days), (Some(offline_days()), false, offline_days()));
