@@ -194,6 +194,7 @@ function ActionsView({ r, messageId, onHide }: { r: ActionsResult; messageId: st
   return (
     <div className="smart-result" aria-label={t("What to do")}>
       <h4>{t("What you need to do")}</h4>
+      {r.suspect && <p className="note warning">{t("The sender of a message here may be forged. Check with them another way before you do what it asks.")}</p>}
       {r.actions.length === 0 ? <p className="hint">{t("Nothing found that you are asked to do.")}</p> : (
         <>
           <ul className="smart-actions">

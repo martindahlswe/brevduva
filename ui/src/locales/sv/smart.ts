@@ -9,6 +9,7 @@ const sv: Catalogue = {
   "Smart features": "Smarta funktioner",
   "Summaries, suggested replies, what you need to do, writing help, translation and search in plain words, by a language model on this computer. Off until you turn them on.": "Sammanfattningar, svarsförslag, vad du behöver göra, skrivhjälp, översättning och sökning med vanliga ord, av en språkmodell på den här datorn. Avstängt tills du slår på det.",
   "Summarize the conversation": "Sammanfatta konversationen",
+  "The sender of a message here may be forged. Check with them another way before you do what it asks.": "Avsändaren till ett av meddelandena här kan vara förfalskad. Kontrollera med personen på annat sätt innan du gör det som begärs.",
   "What do I need to do?": "Vad behöver jag göra?",
   "Ask in plain words…": "Fråga med vanliga ord…",
   "Ask in plain words": "Fråga med vanliga ord",
