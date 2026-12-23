@@ -47,6 +47,13 @@ export function senderFor(m: MessageFull, accounts: AccountSummary[], accountId:
   return { identity, sentByMe: !!own };
 }
 
+/** What an answer to, or a forward of, these messages starts with: when one of them came encrypted, so does the new
+ *  message (from its first saved draft on), until you choose otherwise. */
+const securityOf = (...list: MessageFull[]): ComposeInit["security"] => {
+  const enc = list.map((m) => m.security?.encryption).find((e) => e?.status === "decrypted");
+  return enc ? { sign: false, encrypt: true, protocol: enc.protocol } : undefined;
+};
+
 export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId: string, all: boolean, folder?: FolderPlace): ComposeInit {
   const myEmails = accounts.flatMap((a) => a.identities.map((i) => i.email.toLowerCase()));
   const { identity, sentByMe } = senderFor(m, accounts, accountId, folder);
@@ -62,8 +69,7 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
     inReplyTo: m.messageId ?? undefined, references: [...m.references, ...(m.messageId ? [m.messageId] : [])],
     replyToId: String(m.id),
     originalPlain: !m.html,
-    // an encrypted conversation stays encrypted
-    security: m.security?.encryption?.status === "decrypted" ? { sign: false, encrypt: true, protocol: m.security.encryption.protocol } : undefined,
+    security: securityOf(m),
   };
 }
 
@@ -71,6 +77,7 @@ export const forwardInit = (m: MessageFull, accounts: AccountSummary[], accountI
   accountId, identityId: senderFor(m, accounts, accountId, folder).identity?.id,
   subject: /^fwd?:/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
   html: `<p></p><p>${escapeHtml(t("---------- Forwarded message ----------"))}<br>${escapeHtml(t("From: {sender}", { sender: `${m.fromName} <${m.fromAddr}>` }))}<br>${escapeHtml(t("Date: {date}", { date: fmtDateTime(new Date(m.date)) }))}<br>${escapeHtml(t("Subject: {subject}", { subject: m.subject }))}</p>${original(m)}`,
+  security: securityOf(m),
 });
 
 /** Reply to the mailing list a message came through (its List-Post address), with the usual subject and quote. */
@@ -78,12 +85,23 @@ export function replyToListInit(m: MessageFull, accounts: AccountSummary[], acco
   return { ...replyInit(m, accounts, accountId, false, folder), to: m.listPost ?? "", cc: "" };
 }
 
-/** Forward messages as attachments (each as a .eml file), with nothing quoted; `first` (when loaded) picks the sender address. */
-export function forwardAsAttachmentInit(list: MessageItem[], accounts: AccountSummary[], accountId: string, first?: MessageFull, folder?: FolderPlace): ComposeInit {
+/** Reads messages to forward, a few at a time: whether one of them came encrypted is known only then. One that can't be
+ *  read is left out. */
+export async function readAll(list: { id: string }[], read: (id: string) => Promise<MessageFull>): Promise<MessageFull[]> {
+  const got: MessageFull[] = [], left = [...list];
+  const worker = async () => { for (let r = left.shift(); r; r = left.shift()) await read(r.id).then((m) => { got.push(m); }, () => {}); };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return got;
+}
+
+/** Forward messages as attachments (each as a .eml file), with nothing quoted; `first` (when loaded) picks the sender
+ *  address; `loaded`: those of the messages that could be read here, whose encryption the new message keeps. */
+export function forwardAsAttachmentInit(list: MessageItem[], accounts: AccountSummary[], accountId: string, first?: MessageFull, folder?: FolderPlace, loaded: MessageFull[] = first ? [first] : []): ComposeInit {
   const one = list.length === 1 ? list[0]! : null;
   return {
     accountId, identityId: first ? senderFor(first, accounts, accountId, folder).identity?.id : undefined,
     subject: one ? (/^fwd?:/i.test(one.subject) ? one.subject : `Fwd: ${one.subject}`) : `Fwd: ${tn("{count} message", "{count} messages", list.length)}`,
     attachments: list.map(messageAttachment),
+    security: securityOf(...loaded),
   };
 }
