@@ -116,7 +116,12 @@ const sv: Catalogue = {
 
   // the banners: phishing, signatures and encryption, invitations
   "Be careful with this message": "Var försiktig med det här meddelandet",
-  "It has links that do not go where they say: {links}. They are outlined in red below, and asking before they open.": "Det har länkar som inte leder dit de påstår: {links}. De är inramade i rött nedan och frågar innan de öppnas.",
+  "It has links that may not go where you expect. They are outlined in red below and do not open from the message, only from here:": "Det har länkar som kanske inte leder dit du tror. De är inramade i rött nedan och går inte att öppna från meddelandet, bara härifrån:",
+  "Open…": "Öppna…",
+  "Open link {n}…": "Öppna länk {n}…",
+  "Show all {count} links": "Visa alla {count} länkar",
+  "The links outlined in red do not open from the message.": "Länkarna som är inramade i rött går inte att öppna från meddelandet.",
+  "Show the warning": "Visa varningen",
   "{text} goes to {to}": "{text} leder till {to}",
   "Do not enter passwords or payment details, and do not open attachments, unless you are sure it is genuine. Check with the sender another way.": "Ange inga lösenord eller betalningsuppgifter och öppna inga bilagor om du inte är säker på att det är äkta. Kontrollera med avsändaren på annat sätt.",
   "Dismiss": "Stäng",

@@ -5,7 +5,8 @@ import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit, sende
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, sortFolders, fmtAddr, fmtSize, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
-import { Avatar } from "./ThreadBits.tsx";
+import { Avatar, Who } from "./ThreadBits.tsx";
+import { isolated } from "./bidi.ts";
 import { peopleInWords, threadPeople, threadTitle } from "./threadHeader.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { useHints } from "./commands.ts";
@@ -52,13 +53,14 @@ function srcDoc(m: MessageFull, allowImages: boolean, html: string | null, look:
   const csp = mailCsp(allowImages);
   const body = html ?? `<pre style="white-space:pre-wrap;font:inherit;margin:0">${esc(m.text)}</pre>`;
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">
-<style>html{color-scheme:light;background:#fff;color:#222;overflow-y:hidden;overflow-x:auto}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;margin:16px 24px;overflow-wrap:anywhere}img{max-width:100%;height:auto}blockquote{margin:0 0 0 .4em;padding-left:1em;border-left:3px solid #ddd;color:#555}a[data-ncmail-warn]{outline:2px solid #dc2626;outline-offset:2px;border-radius:2px}${look ? themedCss(look) : ""}</style>${body}`;
+<style>html{color-scheme:light;background:#fff;color:#222;overflow-y:hidden;overflow-x:auto}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;margin:16px 24px;overflow-wrap:anywhere}img{max-width:100%;height:auto}blockquote{margin:0 0 0 .4em;padding-left:1em;border-left:3px solid #ddd;color:#555}a[data-ncmail-warn]{outline:2px solid #dc2626;outline-offset:2px;border-radius:2px;text-decoration:underline;cursor:not-allowed}a[data-ncmail-warn]::after{content:" [" attr(data-ncmail-link) "]";color:#dc2626;font-weight:600}${look ? themedCss(look) : ""}</style>${body}`;
 }
 
-/** Iframe that grows to its content. Same-origin is safe here: scripts are disabled by the sandbox and the CSP. */
+/** Iframe that grows to its content. Same-origin is safe here: scripts are disabled by the sandbox and the CSP.
+ *  The listeners put on its document below are a convenience only: macOS's web view runs none in a page without scripts.
+ *  What must hold for a link is therefore in the document itself (linkCheck.ts takes the address off a suspect one). */
 function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; recolorWith?: Look; sheet?: boolean; onCannotRecolor?: () => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const dialog = useDialog();
   const toast = useToast();
   const ro = useRef<ResizeObserver | null>(null);
   useEffect(() => () => ro.current?.disconnect(), []);
@@ -101,16 +103,10 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
         ro.current?.disconnect();
         if (d && "ResizeObserver" in window) { ro.current = new ResizeObserver(fit); ro.current.observe(d.documentElement); }
         // keyboard shortcuts keep working while the message body has focus
-        // a link that is not what it says asks first (this runs in the app, so the question is not blocked by the message frame)
-        d?.addEventListener("click", async (e) => {
+        d?.addEventListener("click", (e) => {
           const link = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
           // a Talk conversation on the user's own Nextcloud (a meeting link in the mail): in the Talk app chosen in the desktop app, else Talk on the web
-          if (link && !link.hasAttribute("data-ncmail-warn") && isTalkLink(link.href, ncBaseUrls())) { e.preventDefault(); openTalk(link.href, toast); return; }
-          const a = (e.target as Element | null)?.closest?.("a[data-ncmail-warn]") as HTMLAnchorElement | null;
-          if (!a) return;
-          e.preventDefault();
-          const ok = await dialog.confirm({ title: t("Open this link?"), message: a.getAttribute("data-ncmail-warn"), confirmLabel: t("Open anyway"), danger: true });
-          if (ok) window.open(a.href, "_blank", "noopener,noreferrer");
+          if (link && isTalkLink(link.href, ncBaseUrls())) { e.preventDefault(); openTalk(link.href, toast); }
         });
         // the app's single-key shortcuts work from inside the message too; ⌘/Ctrl/Alt keys stay the browser's (⌘C copies, it does not write a message)
         d?.addEventListener("keydown", (e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) window.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, bubbles: true })); });
@@ -250,7 +246,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       <button className={`thread-card collapsed${inThread ? " in-thread" : ""}${seen ? "" : " unseen"}`} onClick={onToggle}>
         {inThread && <span className="gutter"><Avatar name={item.fromName} address={item.fromAddr} small /></span>}
         <span className="card-main collapsed-main">
-          <span className="msg-from">{item.fromName || item.fromAddr}</span>
+          <span className="msg-from"><bdi>{item.fromName || item.fromAddr}</bdi></span>
           <span className="hint collapsed-date">{item.hasAttachments && <Icon name="paperclip" size={13} />}{fullDate(item.date)}</span>
         </span>
       </button>
@@ -303,7 +299,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       vipMenuItem(vips, p, (message, error) => toast({ message, kind: error ? "error" : "success" })),
     ];
   };
-  const people = (list: { name: string; address: string }[]) => list.map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{fmtAddr(a)}</span></Fragment>);
+  const people = (list: { name: string; address: string }[]) => list.map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}><Who {...a} /></span></Fragment>);
   // in a folder someone shared with you, only what the server allows
   const mayRemove = can(folder, "te"), mayFlag = can(folder, "w"), maySeen = can(folder, "s");
   const archive = sameAcct.find((f) => f.specialUse === "\\Archive");
@@ -436,9 +432,9 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <div className="sender">
             {!inThread && (ncConn ? <WithStatus email={m.fromAddr} conn={ncConn}><Avatar name={m.fromName} address={m.fromAddr} /></WithStatus> : <Avatar name={m.fromName} address={m.fromAddr} />)}
             <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
-              <div><span className="sender-name">{m.fromName || m.fromAddr}</span>{isVip(vips, m.fromAddr) && <> <Icon name="star" size={12} filled className="star-on" title="VIP" /></>} <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
+              <div><span className="sender-name"><bdi>{m.fromName || m.fromAddr}</bdi></span>{isVip(vips, m.fromAddr) && <> <Icon name="star" size={12} filled className="star-on" title="VIP" /></>} <span className="sender-meta"><bdi dir="ltr">&lt;{m.fromAddr}&gt;</bdi></span></div>
               <div className="sender-meta">
-                {fullDate(m.date)} · {tNode("to {people}", { people: m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{a.name || a.address}</span></Fragment>) })}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? " · " + t("cc {count}", { count: m.cc.length }) : ""}
+                {fullDate(m.date)} · {tNode("to {people}", { people: m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}><bdi>{a.name || a.address}</bdi></span></Fragment>) })}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? " · " + t("cc {count}", { count: m.cc.length }) : ""}
                 {" "}<button className="btn link" onClick={(e) => { e.stopPropagation(); setDetails(!details); }}>{details ? t("Hide details") : t("Details")}</button>
                 {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>{t("Add to contacts")}</button></>}
                 {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>{t("Unsubscribe")}</button></>}
@@ -447,17 +443,17 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
               {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}</div>}
               {details && (
                 <div className="sender-meta reader-details">
-                  <div>{t("From:")} {fmtAddr({ name: m.fromName, address: m.fromAddr })}</div>
+                  <div>{t("From:")} <Who name={m.fromName} address={m.fromAddr} /></div>
                   <div>{t("To:")} {people(m.to)}</div>
                   {m.cc.length > 0 && <div>{t("Cc:")} {people(m.cc)}</div>}
                   {m.auth?.present && <div>{t("Sender checks:")} SPF {m.auth.spf || t("n/a")} · DKIM {m.auth.dkim || t("n/a")} · DMARC {m.auth.dmarc || t("n/a")}</div>}
-                  {m.replyTo.length > 0 && <div>{t("Reply-To:")} {m.replyTo.map(fmtAddr).join(", ")}</div>}
+                  {m.replyTo.length > 0 && <div>{t("Reply-To:")} {people(m.replyTo)}</div>}
                 </div>
               )}
             </div>
           </div>
         </div>
-        <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} notes={linkCheck.notes} />
+        <PhishingBanner key={`care-${m.id}`} warnings={m.warnings ?? []} links={linkCheck.issues} notes={linkCheck.notes} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
         {/* a meeting the message proposes (not an invitation, which has its own banner), in mail that came in */}
@@ -469,7 +465,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {m.remoteBlocked && <div className="note warning">{t("Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.")}</div>}
         {m.receiptTo && !receiptDone && prefs.readReceipts === "ask" && (
           <div className="note" role="group" aria-label={t("Read receipt")}>
-            {t("{who} asked to be told when you read this.", { who: m.fromName || m.fromAddr })}{" "}
+            {t("{who} asked to be told when you read this.", { who: isolated(m.fromName || m.fromAddr) })}{" "}
             <button className="btn link" onClick={() => answerReceipt(true)}>{t("Send a read receipt")}</button>{" · "}
             <button className="btn link" onClick={() => answerReceipt(false)}>{t("Don't send")}</button>
           </div>
@@ -507,8 +503,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                 { label: t("Copy file name"), icon: "copy", onClick: () => { navigator.clipboard.writeText(a.filename); toast({ message: t("Copied {text}", { text: a.filename }) }); } },
               ])}>
                 {canPreview(a.contentType)
-                  ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title={t("Preview")} onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>
-                  : <a href={`/api/messages/${m.id}/attachments/${a.idx}`}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>}
+                  ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title={t("Preview")} onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> <bdi dir="ltr">{a.filename}</bdi> <span className="hint">{fmtSize(a.size)}</span></a>
+                  : <a href={`/api/messages/${m.id}/attachments/${a.idx}`}><Icon name="paperclip" size={14} /> <bdi dir="ltr">{a.filename}</bdi> <span className="hint">{fmtSize(a.size)}</span></a>}
                 {!!ncConn && <IconButton icon="cloud" size={14} label={t("Save {name} to Nextcloud…", { name: a.filename })} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })} />}
               </span>
             ))}
@@ -613,7 +609,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
             </div>
             <div className="thread-meta">
               <span className="thread-faces">{people.slice(0, 4).map((p) => <Avatar key={p.address || p.name} name={p.name} address={p.address} small className="tiny" />)}</span>
-              <span className="thread-names" title={people.map((p) => p.name).join(", ")}>{peopleInWords(people)}</span>
+              <span className="thread-names" title={people.map((p) => isolated(p.name)).join(", ")}>{peopleInWords(people)}</span>
               <span className="thread-count">{tn("{count} message", "{count} messages", items.length)}</span>
               <span className="thread-people">{tn("{count} person", "{count} people", people.length)}</span>
             </div>

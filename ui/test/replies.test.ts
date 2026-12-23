@@ -2,7 +2,7 @@
 // would take as your own HTML signature (shown with its pictures loaded, whatever you allowed for that sender).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { forwardAsAttachmentInit, forwardInit, identityOfFolder, replyInit, replyToListInit, senderFor, withoutSignatureMarks } from "../src/replies.ts";
+import { forwardAsAttachmentInit, forwardInit, identityOfFolder, readAll, replyInit, replyToListInit, senderFor, withoutSignatureMarks } from "../src/replies.ts";
 
 test("a forwarded message carries no signature mark", () => {
   // the date is written by the app's settings, kept in the window's storage
@@ -115,6 +115,34 @@ test("a forward keeps the subject's Fwd once and names the original's sender, da
   assert.equal(f.identityId, "i1");
   assert.match(f.html!, /---------- Forwarded message ----------<br>From: Eva &lt;eva@z\.test&gt;<br>Date: .*<br>Subject: Fw: Plans<\/p><p>Hi<\/p><p>Bye<\/p>$/);
   assert.equal(forwardInit(msg(), accounts, "a").subject, "Fwd: Plans");
+});
+
+test("a forward of an encrypted message starts out encrypted, as a reply does", () => {
+  const encrypted = (protocol: string, status = "decrypted") => msg({ security: { encryption: { status, protocol } } });
+  const pgp = { sign: false, encrypt: true, protocol: "pgp" };
+  assert.deepEqual(forwardInit(encrypted("pgp"), accounts, "a").security, pgp);
+  assert.deepEqual(forwardAsAttachmentInit([{ id: "7", subject: "x" }] as any, accounts, "a", encrypted("pgp")).security, pgp);
+  // several at once: one encrypted among them is enough
+  const items = [{ id: "7", subject: "x" }, { id: "8", subject: "y" }] as any;
+  const many = forwardAsAttachmentInit(items, accounts, "a", undefined, undefined, [msg(), encrypted("smime")]);
+  assert.deepEqual(many.security, { sign: false, encrypt: true, protocol: "smime" });
+  assert.equal(many.identityId, undefined);
+  // mail that did not come encrypted asks for nothing
+  assert.equal(forwardInit(msg(), accounts, "a").security, undefined);
+  assert.equal(forwardAsAttachmentInit(items, accounts, "a", undefined, undefined, [msg(), msg()]).security, undefined);
+});
+
+test("messages to forward are all read, a few at a time; one that can't be read is left out", async () => {
+  let now = 0, most = 0;
+  const got = await readAll(Array.from({ length: 10 }, (_, i) => ({ id: String(i) })), async (id) => {
+    most = Math.max(most, ++now);
+    await new Promise((r) => setTimeout(r, 1));
+    now--;
+    if (id === "3") throw new Error("gone");
+    return msg({ id });
+  });
+  assert.deepEqual(got.map((m) => String(m.id)).sort(), ["0", "1", "2", "4", "5", "6", "7", "8", "9"]);
+  assert.equal(most, 4);
 });
 
 test("messages forwarded as attachments go as .eml files, the subject from the one message or the count", () => {

@@ -265,10 +265,11 @@ impl SignatureAsk {
 }
 
 impl Core {
-    /// A message's signature and its sender's card, when there is both (mail from lists left out).
+    /// A message's signature and its sender's card, when there is both (mail from lists left out, and mail that may be
+    /// forged: it says nothing of the contact).
     pub(crate) async fn signature_ask(&self, id: &str) -> Result<Option<SignatureAsk>, Error> {
         let m = self.message(id).await?;
-        if m.unsubscribe.is_some() || super::no_reply_address(&m.item.from_addr) {
+        if m.unsubscribe.is_some() || super::no_reply_address(&m.item.from_addr) || super::may_be_forged(&m) {
             return Ok(None);
         }
         let Some(signature) = signature_block(&m.text) else { return Ok(None) };

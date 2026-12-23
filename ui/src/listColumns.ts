@@ -4,6 +4,8 @@
  * prefs (prefs.ts: `listColumns`, `listShow`); anything stored that does not make sense falls back to the defaults.
  * No React here, so ui/test/listColumns.test.ts can check it (so N_, which only marks a text for the catalogue check, is its own).
  */
+import { isolated } from "./bidi.ts";
+
 const N_ = <T extends string>(text: T): T => text;
 
 /** Folders of your own mail (Sent, Drafts): their rows show who it went to (`To: …`) in place of the sender. */
@@ -12,7 +14,7 @@ export const showsRecipients = (specialUse: string | null | undefined): boolean 
 
 /** A row's recipients as the list shows them: names when known, else addresses, at most `max`; the rest as "+N". "" when none. */
 export function recipientsText(m: { toList?: { name: string; address: string }[]; toMore?: number }, max = 3): string {
-  const all = (m.toList ?? []).map((r) => r.name.trim() || r.address).filter(Boolean);
+  const all = (m.toList ?? []).map((r) => isolated(r.name.trim()) || r.address).filter(Boolean);
   const rest = all.length - Math.min(all.length, max) + (m.toMore ?? 0);
   return all.slice(0, max).join(", ") + (rest > 0 ? ` +${rest}` : "");
 }

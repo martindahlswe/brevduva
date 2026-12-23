@@ -23,7 +23,10 @@ mod pagemove;
 mod pagestore;
 mod quick;
 mod safestorage;
+mod saved;
 mod service;
+#[cfg(target_os = "macos")]
+mod single;
 mod smart;
 mod spotlight;
 mod talkapps;
@@ -1068,7 +1071,11 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview:
                 None => false,
             }
         }
-        DownloadEvent::Finished { url, success, .. } => {
+        DownloadEvent::Finished { url, path, success } => {
+            // (macOS doesn't say where: there the app saves its own downloads itself, service::download)
+            if let Some(file) = path.filter(|_| success && saved::from_mail(url.path())) {
+                saved::mark(&file);
+            }
             eprintln!("[spike] download {}: {url}", if success { "completed" } else { "failed" });
             true
         }
@@ -1816,6 +1823,17 @@ fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
+/// The app was started again while it runs: the link it was started with opens here, else the main window shows.
+fn started_again(app: &AppHandle, argv: &[String]) {
+    let mut front = argv.len() < 2;
+    for a in argv.iter().skip(1) {
+        front |= open_link(app, a);
+    }
+    if front {
+        show(app);
+    }
+}
+
 /// Stops the mail service.
 fn stop_backend(app: &AppHandle) {
     service::stop(app);
@@ -1834,15 +1852,11 @@ fn main() {
     // started with (Windows, Linux) goes to that copy. Checks with a data folder of their own may run beside it (unless
     // they check this: BREVDUVA_SPIKE_SINGLE).
     if std::env::var_os("BREVDUVA_SPIKE_DATA").is_none() || std::env::var_os("BREVDUVA_SPIKE_SINGLE").is_some() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            let mut front = argv.len() < 2;
-            for a in argv.iter().skip(1) {
-                front |= open_link(app, a);
-            }
-            if front {
-                show(app);
-            }
-        }));
+        #[cfg(target_os = "macos")]
+        let one = single::plugin(|app, argv| started_again(app, &argv));
+        #[cfg(not(target_os = "macos"))]
+        let one = tauri_plugin_single_instance::init(|app, argv, _cwd| started_again(app, &argv));
+        builder = builder.plugin(one);
     }
     let app = builder
         .manage(Shared::default())

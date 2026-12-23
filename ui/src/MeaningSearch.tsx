@@ -1,3 +1,4 @@
+import { isolated } from "./bidi.ts";
 import { useEffect, useState } from "react";
 import "./smart.css";
 import { api, type MessageItem } from "./api.ts";
@@ -119,7 +120,7 @@ export function MeaningMatches({ accountId, q, onOpen }: { accountId: string; q:
             <li key={h.id}>
               <button className="meaning-row" onClick={() => onOpen(h)} title={t("Open the message")}>
                 <span className="subj">{h.subject || t("(no subject)")}</span>
-                <span className="hint sm">{[h.fromName || h.fromAddr, h.folderName, fmtMediumDate(new Date(h.date))].filter(Boolean).join(" · ")}</span>
+                <span className="hint sm">{[isolated(h.fromName || h.fromAddr), h.folderName, fmtMediumDate(new Date(h.date))].filter(Boolean).join(" · ")}</span>
               </button>
             </li>
           ))}

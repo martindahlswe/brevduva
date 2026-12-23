@@ -1,6 +1,7 @@
 import { fmtMediumDate, fmtShortDate, fmtTime } from "./format.ts";
 import { N_, fmtNumber, lang, serverText, t } from "./i18n.ts";
 import { ownPath } from "./folderDrag.ts";
+import { parseAnswer, plainAddress } from "./bidi.ts";
 /**
  * Sent with every request the page makes to the app: in the desktop app, a request that changes something and isn't JSON
  * (an upload, a POST with no body) is taken only with it, since a page that isn't the app's can't add it.
@@ -14,7 +15,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const body = await r.json().catch(() => ({}));
     throw new Error(serverText(body.error ?? r.statusText));
   }
-  return r.status === 204 ? (undefined as T) : r.json();
+  return r.status === 204 ? (undefined as T) : parseAnswer(await r.text());
 }
 
 /** Whether the server's live updates (/api/events) are flowing: while they are, nothing needs to poll. */
@@ -175,7 +176,7 @@ export interface UploadedFile { id: string; filename: string; contentType: strin
 /** A whole message attached to a new one ("forward as attachment") looks like an upload whose id names the message. */
 export const messageAttachment = (m: { id: string; subject: string; size?: number }): UploadedFile =>
   ({ id: `msg:${m.id}`, filename: emlName(m.subject), contentType: "message/rfc822", size: m.size ?? 0 });
-export const emlName = (subject: string) => `${(subject || "message").replace(/[\\/:*?"<>|\r\n\t]+/g, "_").trim().slice(0, 80) || "message"}.eml`;
+export const emlName = (subject: string) => `${(plainAddress(subject) || "message").replace(/[\\/:*?"<>|\r\n\t]+/g, "_").trim().slice(0, 80) || "message"}.eml`;
 /** How the send and draft requests refer to an attachment: an upload, or a message fetched from the mail server. */
 export const attachmentRef = (a: { id: string; filename: string }) =>
   a.id.startsWith("msg:") ? { messageId: a.id.slice(4), filename: a.filename } : { uploadId: a.id, filename: a.filename };
@@ -236,7 +237,8 @@ function splitRecipients(s: string): string[] {
 }
 /** "Anna <a@b.c>, d@e.f" -> list of entries; entries that are not an address are flagged invalid. */
 export function parseRecipients(s: string): { raw: string; label: string; address: string; valid: boolean }[] {
-  return splitRecipients(s).map((x) => x.trim()).filter(Boolean).map((raw) => {
+  // (an address copied from a page or an old draft may carry direction characters: what is shown is what is sent to)
+  return splitRecipients(plainAddress(s)).map((x) => x.trim()).filter(Boolean).map((raw) => {
     // one <...> at most: with two, the server would deliver to a different one than the chip shows, so it is not an address
     const m = raw.match(/^([^<>]*)<([^<>]+)>$/);
     const address = (m ? m[2]! : raw).trim(), name = m ? m[1]!.trim().replace(/^"([\s\S]*)"$/, "$1").replace(/\\(.)/g, "$1").trim() : "";

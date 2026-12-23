@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { AccountSummary } from "../../shared/src/index.ts";
 import { Compose, type ComposeInit, type SentInfo } from "../../src/Compose.tsx";
+import { forwardInit } from "../../src/replies.ts";
 import { absent, mockApi, show, writes, type Call, type Routes } from "./helpers.tsx";
 
 const identity = (id: string, email: string, more = {}) => ({ id, accountId: "acc1", name: "Me", email, isDefault: false, signatureHtml: "", signatureText: "", signatureIsHtml: false, replyTo: "", ...more });
@@ -202,4 +203,20 @@ test("a message the server refuses stays open with the reason, and is saved as a
   assert.deepEqual([draft.to, draft.subject, draft.text], [["anna@example.com"], "Hi", "Hello"]);
   assert.equal(c.closed(), 0);
   assert.deepEqual(c.sent, []);
+});
+
+test("a forward of an encrypted message: its first draft is encrypted, and without the recipient's key it is not sent", async () => {
+  const m = { id: "m1", subject: "Plan", fromName: "Bo", fromAddr: "bo@example.com", date: "2026-03-02T09:30:00Z", html: null, text: "Secret", to: [], cc: [], replyTo: [], references: [],
+    security: { encryption: { status: "decrypted", protocol: "pgp", message: "" } } } as any;
+  const none = { pgp: false, smime: false };
+  const c = compose({ ...forwardInit(m, ACCOUNTS, "acc1"), plain: true }, {
+    "/accounts/acc1/security": { from: "me@example.com", sign: { pgp: true, smime: false }, recipients: [{ email: "anna@example.com", ...none }] },
+    "POST /accounts/acc1/drafts": { uid: 5 },
+  });
+  addTo("anna@example.com");
+  await screen.findByText(/No PGP key for anna@example\.com/);
+  assert.ok(sendButton().disabled);
+  await waitFor(() => assert.ok(writes(c.calls).some((x) => x.path === "/accounts/acc1/drafts")), { timeout: 8000 });
+  for (const x of writes(c.calls).filter((x) => x.path === "/accounts/acc1/drafts")) assert.deepEqual(x.body.security, { encrypt: true, protocol: "pgp" });
+  assert.deepEqual(c.sends(), []);
 });
