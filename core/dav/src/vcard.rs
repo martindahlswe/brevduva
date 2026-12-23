@@ -3,11 +3,16 @@
 //! fields, another app's extensions, the UID, the version) is kept as the server had it, so editing here never loses what
 //! another app put there.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::{Entry, HashMap};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
 pub const PRODID: &str = "-//Brevduva//Brevduva//EN";
+
+/// One card at most (a card with a big photo fits): a larger one isn't imported, and one a server has is copied, but
+/// only its ordinary short lines are read for the list ([`summary_of`]).
+pub const MAX_CARD: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Typed {
@@ -162,6 +167,8 @@ fn parse_line(raw: &str) -> Option<Line> {
         name = name[dot + 1..].to_string();
     }
     let mut params: Vec<(String, Vec<String>)> = Vec::new();
+    // where each name is in `params`: a line may repeat one, or have very many
+    let mut at: HashMap<String, usize> = HashMap::new();
     for p in parts {
         // vCard 2.1 and some 3.0 writers leave the TYPE= out: "TEL;WORK;VOICE:..."
         let (k, v) = match p.find('=') {
@@ -173,9 +180,12 @@ fn parse_line(raw: &str) -> Option<Line> {
             .map(|x| x.trim().trim_matches('"').to_string())
             .filter(|x| !x.is_empty())
             .collect();
-        match params.iter_mut().find(|(n, _)| *n == k) {
-            Some((_, list)) => list.extend(vals),
-            None => params.push((k, vals)),
+        match at.get(&k) {
+            Some(&i) => params[i].1.extend(vals),
+            None => {
+                at.insert(k.clone(), params.len());
+                params.push((k, vals));
+            }
         }
     }
     Some(Line { group, name: name.to_uppercase(), params, value: value.to_string(), raw: raw.to_string() })
@@ -534,6 +544,8 @@ pub fn parse_card(text: &str) -> Card {
     let labels = labels_of(&ls);
     let mut c = Card { version: "3.0".into(), ..Card::default() };
     let preferred = preferred_of(&ls, "EMAIL", email_value);
+    // each group and member once, in the order they come
+    let (mut categories, mut members) = (HashSet::new(), HashSet::new());
     for l in &ls {
         match l.name.as_str() {
             "UID" => c.uid = l.value.trim().to_string(),
@@ -593,7 +605,7 @@ pub fn parse_card(text: &str) -> Card {
             }
             "CATEGORIES" => {
                 for g in split_list(&l.value) {
-                    if !c.categories.contains(&g) {
+                    if categories.insert(g.clone()) {
                         c.categories.push(g);
                     }
                 }
@@ -605,7 +617,7 @@ pub fn parse_card(text: &str) -> Card {
             }
             "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => {
                 let m = uid_of(&unesc(&l.value));
-                if !m.is_empty() && !c.members.contains(&m) {
+                if !m.is_empty() && members.insert(m.clone()) {
                     c.members.push(m);
                 }
             }
@@ -662,13 +674,41 @@ pub fn fingerprint(s: &str) -> String {
     sha2::Sha256::digest(s.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
+/// The ordinary lines of a card that is too large to read whole: every line of ordinary length (names, addresses,
+/// numbers, groups), up to a number of them; a photo or anything else that long is left out.
+fn short_lines(text: &str) -> String {
+    const LINE: usize = 2_000;
+    const TOTAL: usize = 256 * 1024;
+    let mut out = String::new();
+    // where the line being read starts in `out`, None while it is one that's left out
+    let mut start = None;
+    for l in text.lines() {
+        if !l.starts_with([' ', '\t']) {
+            start = Some(out.len());
+        }
+        let Some(at) = start else { continue };
+        if out.len() - at + l.len() > LINE {
+            out.truncate(at);
+            start = None;
+            continue;
+        }
+        if out.len() + l.len() > TOTAL {
+            out.truncate(at);
+            break;
+        }
+        out.push_str(l);
+        out.push_str("\r\n");
+    }
+    out
+}
+
 pub fn summary_of(text: &str) -> Summary {
-    let c = parse_card(text);
+    let c = if text.len() > MAX_CARD { parse_card(&short_lines(text)) } else { parse_card(text) };
     // the preferred address first: it's the one "Write to group" uses
-    let mut emails: Vec<String> = Vec::new();
+    let (mut emails, mut seen): (Vec<String>, HashSet<String>) = Default::default();
     for e in std::iter::once(&c.preferred_email).chain(c.emails.iter().map(|e| &e.value)) {
         let e = e.to_lowercase();
-        if e.contains('@') && !emails.contains(&e) {
+        if e.contains('@') && seen.insert(e.clone()) {
             emails.push(e);
         }
     }
@@ -790,15 +830,17 @@ const EDITED: [&str; 12] = ["FN", "N", "NICKNAME", "ORG", "TITLE", "EMAIL", "TEL
 
 /// Group names as they're kept: no control characters or line ends, trimmed, at most 200 characters, each once.
 pub fn clean_groups(names: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    let (mut out, mut seen): (Vec<String>, HashSet<String>) = Default::default();
     for n in names {
         let v: String = n.chars().map(|c| if (c as u32) < 0x20 || c == '\u{7f}' { ' ' } else { c }).collect();
         let v: String = v.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
-        if !v.is_empty() && !out.contains(&v) {
+        if !v.is_empty() && seen.insert(v.clone()) {
             out.push(v);
         }
+        if out.len() == 100 {
+            break;
+        }
     }
-    out.truncate(100);
     out
 }
 
@@ -1153,8 +1195,9 @@ pub fn patch_group_card(
     };
     let remove: HashSet<String> = remove.iter().map(|r| uid_of(r)).collect();
     let mut adding: Vec<String> = Vec::new();
+    let mut there: HashSet<String> = card.members.iter().cloned().collect();
     for a in add.iter().map(|a| uid_of(a)) {
-        if !a.is_empty() && !card.members.contains(&a) && !remove.contains(&a) && !adding.contains(&a) {
+        if !a.is_empty() && !remove.contains(&a) && there.insert(a.clone()) {
             adding.push(a);
         }
     }
@@ -1209,11 +1252,10 @@ pub fn new_group_card(uid: &str, name: &str, members: &[String], now_ms: i64) ->
         format!("N:{};;;;", esc(name)),
         "X-ADDRESSBOOKSERVER-KIND:group".into(),
     ];
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for m in members.iter().map(|m| uid_of(m)).filter(|m| !m.is_empty()) {
-        if !seen.contains(&m) {
+        if seen.insert(m.clone()) {
             out.push(format!("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:{m}"));
-            seen.push(m);
         }
     }
     out.push(rev_now(now_ms));
@@ -1421,28 +1463,37 @@ pub fn merge(cards: &[&str], keep: usize, photo: Option<usize>) -> ContactFields
         std::iter::once(k).chain(parsed.iter().enumerate().filter(|(i, _)| *i != keep).map(|(_, c)| c)).collect();
     let first =
         |f: fn(&Card) -> &String| order.iter().map(|c| f(c)).find(|v| !v.is_empty()).cloned().unwrap_or_default();
-    fn add_typed(out: &mut Vec<Typed>, x: &Typed, key: impl Fn(&str) -> String) {
-        let kx = key(&x.value);
-        match out.iter_mut().find(|y| key(&y.value) == kx) {
-            Some(y) if y.kind.is_empty() => y.kind = x.kind.clone(),
-            Some(_) => {}
-            None => out.push(x.clone()),
+    // `at`: where each value, as compared, is in `out`
+    fn add_typed(out: &mut Vec<Typed>, at: &mut HashMap<String, usize>, x: &Typed, key: impl Fn(&str) -> String) {
+        match at.entry(key(&x.value)) {
+            Entry::Occupied(i) => {
+                let y = &mut out[*i.get()];
+                if y.kind.is_empty() {
+                    y.kind = x.kind.clone();
+                }
+            }
+            Entry::Vacant(v) => {
+                v.insert(out.len());
+                out.push(x.clone());
+            }
         }
     }
+    let (mut email_at, mut phone_at, mut url_at) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let (mut address_keys, mut category_keys) = (HashSet::new(), HashSet::new());
     let (mut emails, mut phones, mut urls, mut addresses, mut categories, mut notes) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::<Address>::new(), Vec::new(), Vec::<String>::new());
     for c in &order {
         for e in &c.emails {
-            add_typed(&mut emails, e, |v| v.trim().to_lowercase());
+            add_typed(&mut emails, &mut email_at, e, |v| v.trim().to_lowercase());
         }
         for p in &c.phones {
-            add_typed(&mut phones, p, |v| {
+            add_typed(&mut phones, &mut phone_at, p, |v| {
                 let k = phone_key(v);
                 if k.is_empty() { v.trim().to_string() } else { k }
             });
         }
         for u in &c.urls {
-            add_typed(&mut urls, u, |v| v.trim().trim_end_matches('/').to_lowercase());
+            add_typed(&mut urls, &mut url_at, u, |v| v.trim().trim_end_matches('/').to_lowercase());
         }
         for a in &c.addresses {
             let key = |a: &Address| {
@@ -1451,12 +1502,12 @@ pub fn merge(cards: &[&str], keep: usize, photo: Option<usize>) -> ContactFields
                     .map(|x| x.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
                     .collect::<Vec<_>>()
             };
-            if !addresses.iter().any(|b| key(b) == key(a)) {
+            if address_keys.insert(key(a)) {
                 addresses.push(a.clone());
             }
         }
         for g in &c.categories {
-            if !categories.contains(g) {
+            if category_keys.insert(g) {
                 categories.push(g.clone());
             }
         }
@@ -1489,6 +1540,64 @@ pub fn merge(cards: &[&str], keep: usize, photo: Option<usize>) -> ContactFields
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reading, changing and merging a card with very many groups, members, addresses or parameters is one pass over
+    /// them: with 60,000 of each, comparing every one with all the others would take minutes.
+    #[test]
+    fn a_card_with_very_long_lists_is_read_in_one_pass() {
+        const N: usize = 60_000;
+        crate::limit_tests::quickly(60, || {
+            let mut t = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u\r\nFN:Kim\r\nKIND:group\r\nCATEGORIES:G0");
+            for i in 0..N {
+                t.push_str(&format!(",G{i}"));
+            }
+            for i in 0..N {
+                t.push_str(&format!("\r\nMEMBER:urn:uuid:m{i}\r\nEMAIL:e{i}@x.test"));
+            }
+            t.push_str("\r\nNOTE");
+            for i in 0..N {
+                t.push_str(&format!(";P{i}=1"));
+            }
+            t.push_str(":Hello\r\nEND:VCARD\r\n");
+            let c = parse_card(&t);
+            assert_eq!((c.categories.len(), c.members.len(), c.emails.len()), (N, N, N));
+            assert_eq!((c.categories[1].as_str(), c.members[1].as_str(), c.note.as_str()), ("G1", "m1", "Hello"));
+            let more: Vec<String> = (N..2 * N).map(|i| format!("m{i}")).collect();
+            let (_, members, _) = patch_group_card(&t, &more, &[], None, 0).unwrap();
+            assert_eq!(members.len(), 2 * N);
+            assert_eq!(merge(&[&t, &t], 0, None).emails.len(), N);
+            let short = t.replace("NOTE;", "X-A;");
+            assert_eq!(summary_of(&short[..MAX_CARD]).name, "Kim");
+        });
+    }
+
+    #[test]
+    fn groups_members_and_addresses_are_kept_once_in_their_order() {
+        let c = "BEGIN:VCARD\r\nVERSION:3.0\r\nCATEGORIES:Work,friends,Work\r\nCATEGORIES:Friends,friends\r\nMEMBER:urn:uuid:b\r\nMEMBER:a\r\nMEMBER:b\r\nEMAIL;TYPE=HOME;PREF=2;TYPE=WORK:B@x.test\r\nEMAIL;PREF=1:a@x.test\r\nEMAIL:b@x.test\r\nEND:VCARD\r\n";
+        let s = summary_of(c);
+        assert_eq!(s.categories, ["Work", "friends", "Friends"]);
+        assert_eq!(s.members, ["b", "a"]);
+        assert_eq!(s.emails, ["a@x.test", "b@x.test"]);
+        assert_eq!(parse_card(c).emails[0].kind, "home");
+    }
+
+    /// A card over the limit still shows its name, addresses and groups; what is very long in it is left out.
+    #[test]
+    fn a_card_too_large_to_read_whole_still_has_its_plain_facts() {
+        let photo = "A".repeat(74) + "\r\n ";
+        let c = format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Kim\r\n  Berg\r\nPHOTO;ENCODING=b;TYPE=JPEG:{}A\r\nEMAIL:kim@x.test\r\nCATEGORIES:Work\r\nNOTE:{}\r\nEND:VCARD\r\n",
+            photo.repeat(MAX_CARD / 74),
+            "n".repeat(5000)
+        );
+        let s = summary_of(&c);
+        assert_eq!((s.name.as_str(), s.uid.as_str(), s.photo.as_str()), ("Kim Berg", "u1", ""));
+        assert_eq!((s.emails, s.categories), (vec!["kim@x.test".to_string()], vec!["Work".to_string()]));
+        // very many short lines: read up to a point
+        let many = format!("BEGIN:VCARD\r\nFN:Kim\r\n{}END:VCARD\r\n", "TEL:1\r\n".repeat(MAX_CARD / 7));
+        let s = summary_of(&many);
+        assert!(s.name == "Kim" && s.phones.len() < 50_000, "{}", s.phones.len());
+    }
 
     #[test]
     fn rev_is_a_utc_time() {

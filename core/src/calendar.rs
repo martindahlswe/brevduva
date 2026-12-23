@@ -367,8 +367,11 @@ impl Core {
                 // a server without calendar-multiget (or that left some out): one at a time
                 let got: HashSet<String> = objs.iter().map(|o| o.url.clone()).collect();
                 for u in batch.iter().filter(|u| !got.contains(*u)) {
-                    if let Some(o) = client::get_object(&c, u).await.map_err(down)? {
-                        objs.push(o);
+                    match client::get_object(&c, u).await {
+                        Ok(o) => objs.extend(o),
+                        // one object too large to read doesn't keep the rest of the calendar from being copied
+                        Err(e) if e.too_large() => {}
+                        Err(e) => return Err(down(e)),
                     }
                 }
             }

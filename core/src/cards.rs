@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::compose::In;
 use crate::contacts::{card_id, dav_refused, inside, list, parse_card_id, refuse};
 use crate::dav::client::{self, Creds};
-use crate::dav::vcard;
+use crate::dav::vcard::{self, MAX_CARD};
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::{Core, Error, Refusal, store};
 
@@ -23,8 +23,6 @@ use crate::{Core, Error, Refusal, store};
 const MAX_MERGE: usize = 10;
 /// Cards one import may hold.
 const MAX_IMPORT: usize = 5000;
-/// One card read in or put back, at most (a card with a big photo fits).
-const MAX_CARD: usize = 1024 * 1024;
 /// Cards written to the server at the same time during an import.
 const AT_ONCE: usize = 4;
 const VCARD: &str = "text/vcard; charset=utf-8";

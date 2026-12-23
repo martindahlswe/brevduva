@@ -31,6 +31,15 @@ pub fn fail(status: u16, message: impl Into<String>) -> DavError {
     DavError { status, message: message.into(), unreachable: false }
 }
 
+const TOO_LARGE: &str = "The server sent more data than this answer can hold.";
+
+impl DavError {
+    /// The answer was larger than this request reads.
+    pub fn too_large(&self) -> bool {
+        self.message == TOO_LARGE
+    }
+}
+
 const MAX_XML: usize = 4 * 1024 * 1024;
 pub const MAX_DATA: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -368,7 +377,7 @@ async fn read_body(mut r: reqwest::Response, max: usize, host: &str) -> Result<S
         match r.chunk().await {
             Ok(Some(c)) => {
                 if buf.len() + c.len() > max {
-                    return Err(fail(502, "The server sent more data than this answer can hold."));
+                    return Err(fail(502, TOO_LARGE));
                 }
                 buf.extend_from_slice(&c);
             }
