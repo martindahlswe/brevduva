@@ -603,7 +603,7 @@ function MailApp() {
           </button>
           {(accounts.length > 1 || scheduled.length > 0 || followUps.length > 0) && (
             <div className="nav-views" aria-label={t("Across all accounts")}>
-              {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">{t("All inboxes")}</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{fmtNumber(unifiedFolder.unseen)}</span>}</button>}
+              {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}${unifiedFolder.unseen > 0 ? " unread" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">{t("All inboxes")}</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{fmtNumber(unifiedFolder.unseen)}</span>}</button>}
               {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name={scheduled.some((o) => o.status === "failed" || o.retry) ? "alert" : "clock"} size={16} /><span className="nav-name">{scheduled.some((o) => o.status === "failed" || o.retry) ? t("Outbox") : t("Scheduled")}</span><span className="nav-count">{fmtNumber(scheduled.length)}</span></button>}
               {followUps.length > 0 && <button className="nav-item" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">{t("Waiting for reply")}</span><span className="nav-count">{fmtNumber(followUps.length)}</span></button>}
             </div>

@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The folder list shows clearly where unread mail is: the folder's name is bold and its number filled. A closed folder
+  with unread mail in its subfolders has an outlined number: point at it to see which they are, or click it to open them.
+
 ### Security
 
 - Adding an account: when you change the email address, the mail servers found for the address before are dropped and

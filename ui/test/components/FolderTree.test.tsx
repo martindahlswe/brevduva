@@ -40,13 +40,37 @@ test("top-level folders show, the standard ones first, subfolders folded away", 
   assert.equal(document.querySelector<HTMLElement>("[aria-label=\"Expand Inbox\"]")!.style.visibility, "hidden");
 });
 
-test("unread counts: a folder's own, and its closed subfolders' in brackets", () => {
+test("unread counts: a folder's own, and its closed subfolders' set apart", () => {
   mockApi();
   tree();
   assert.equal(folderButton("Inbox")!.querySelector(".nav-count")!.textContent, "3");
   // Clients has none of its own; Acme's 2 and 2025's 4 are inside it
   const counts = [...folderButton("Clients")!.querySelectorAll(".nav-count")].map((c) => c.textContent);
-  assert.deepEqual(counts, ["(6)"]);
+  assert.deepEqual(counts, ["6"]);
+  assert.ok(folderButton("Inbox")!.classList.contains("unread"));
+  assert.ok(folderButton("Clients")!.classList.contains("unread-inside") && !folderButton("Clients")!.classList.contains("unread"));
+  assert.ok(!/unread/.test(folderButton("Sent")!.className), "nothing unread, nothing marked");
+});
+
+test("the number for closed subfolders says which they are, and a click opens the way to them without choosing a folder", () => {
+  mockApi();
+  const { selected } = tree();
+  const inside = folderButton("Clients")!.querySelector<HTMLElement>(".nav-count.inside")!;
+  assert.match(inside.title, /Acme: 2\n.*2025: 4$/);
+  fireEvent.click(inside);
+  assert.ok(folderButton("Acme")!.classList.contains("unread") && folderButton("2025")!.classList.contains("unread"));
+  assert.ok(!/unread/.test(folderButton("Beta")!.className) && !/unread/.test(folderButton("Clients")!.className), "only where the mail is");
+  absent(document.querySelector(".nav-count.inside"));
+  assert.deepEqual(selected, []);
+});
+
+test("unread junk and trash are not pointed at, neither there nor from the folder above", () => {
+  mockApi();
+  tree({ folders: [folder("top", "Top"), folder("junk", "Top/Spam", { specialUse: "\\Junk", unseen: 5 }), folder("trash", "Trash", { specialUse: "\\Trash", unseen: 1 })] });
+  assert.equal(folderButton("Trash")!.querySelector(".nav-count")!.textContent, "1");
+  assert.ok(!/unread/.test(folderButton("Trash")!.className));
+  assert.ok(!/unread/.test(folderButton("Top")!.className));
+  absent(folderButton("Top")!.querySelector(".nav-count"));
 });
 
 test("opening a branch shows its subfolders one level deeper, and is remembered for the account", () => {
