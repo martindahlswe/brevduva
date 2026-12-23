@@ -190,9 +190,9 @@ impl Core {
                         Ok(SpotlightItem {
                             id: r.get::<_, i64>(0)?.to_string(),
                             account_id: r.get(1)?,
-                            subject: r.get(2)?,
-                            from_name: r.get(3)?,
-                            from_addr: r.get(4)?,
+                            subject: crate::messages::shown_subject(r.get(2)?),
+                            from_name: crate::messages::shown(r.get(3)?),
+                            from_addr: crate::messages::shown(r.get(4)?),
                             date: r.get(5)?,
                             snippet: r
                                 .get::<_, Option<String>>(6)?

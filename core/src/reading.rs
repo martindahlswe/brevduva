@@ -18,7 +18,7 @@ use crate::mail::body::{self, AttachmentMeta, Body, HEADERS_VERSION};
 use crate::mail::imap::{ImapError, Session};
 use crate::mail::sanitize::{self, SafeHtml};
 use crate::mail::{listunsub, mdn, parts};
-use crate::messages::{Item, LABEL_PREFIX};
+use crate::messages::{Item, LABEL_PREFIX, shown, shown_subject};
 use crate::secure::types::EncryptionStatus;
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Issue, Refusal, blocking, store};
@@ -254,16 +254,16 @@ impl Core {
                         folder_id: r.get(1)?,
                         uid: r.get::<_, i64>(2)? as u32,
                         mirror_uid: r.get(2)?,
-                        subject: r.get(3)?,
-                        from_name: r.get(4)?,
-                        from_addr: r.get(5)?,
+                        subject: shown_subject(r.get(3)?),
+                        from_name: shown(r.get(4)?),
+                        from_addr: shown(r.get(5)?),
                         date: r.get(6)?,
                         flags: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
                         has_attachments: r.get(8)?,
                         size: r.get(9)?,
                         message_id: r.get(10)?,
-                        to: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or(json!([])),
-                        cc: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or(json!([])),
+                        to: shown_list(&r.get::<_, String>(11)?),
+                        cc: shown_list(&r.get::<_, String>(12)?),
                         account_id: r.get(13)?,
                         folder_path: r.get(14)?,
                         folder_special: r.get(15)?,
@@ -1186,6 +1186,18 @@ fn item_of(m: &Msg) -> Item {
 /// What zod calls a value's type in its messages.
 pub(crate) fn js_type(v: &Value) -> &'static str {
     match v {
+/// The addresses of a mirrored message, as they may be shown.
+fn shown_list(kept: &str) -> Value {
+    let mut list: Value = serde_json::from_str(kept).unwrap_or(json!([]));
+    for field in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).flat_map(|o| o.values_mut())
+    {
+        if let Value::String(s) = field {
+            *s = shown(std::mem::take(s));
+        }
+    }
+    list
+}
+
         Value::Null => "null",
         Value::Bool(_) => "boolean",
         Value::Number(_) => "number",

@@ -33,6 +33,7 @@ pub mod sanitize;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scripted;
 pub mod signature;
+pub mod shown;
 pub mod smtp;
 mod special_use;
 mod special_use_names;

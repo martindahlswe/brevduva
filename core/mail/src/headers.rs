@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 use crate::category::{Category, Signals, classify};
+use crate::shown;
 
 /// Indexed header values stay well below what an index entry may hold.
 const MAX_HEADER_BYTES: usize = 1500;
@@ -179,7 +180,10 @@ pub fn to_row(f: Fetched<'_>) -> Row {
     let addrs = |list: Option<mail_parser::AddressList<'_>>| -> Vec<Addr> {
         list.map(|l| {
             l.mailboxes()
-                .map(|m| Addr { name: clean(m.name().unwrap_or("")), address: clean(m.address().unwrap_or("")) })
+                .map(|m| Addr {
+                    name: shown::name(m.name().unwrap_or("")).into_owned(),
+                    address: shown::name(m.address().unwrap_or("")).into_owned(),
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -189,7 +193,7 @@ pub fn to_row(f: Fetched<'_>) -> Row {
     });
     let (subject, from, to, cc, date) = match &parsed {
         Some(m) => (
-            m.subject().unwrap_or("").to_string(),
+            shown::subject(m.subject().unwrap_or("")).into_owned(),
             addrs(m.from()).into_iter().next(),
             addrs(m.to()),
             addrs(m.cc()),
@@ -318,5 +322,31 @@ mod tests {
             header_block: block,
         });
         assert_eq!(r.category, Category::Newsletter);
+    }
+
+    /// Names and subjects are kept without the characters that turn the text after them around; right-to-left names and
+    /// joined letters and emoji stay as they are.
+    #[test]
+    fn names_never_turn_the_text_around() {
+        let row = |name: &str| {
+            let block = format!(
+                "From: \"{name}\" <bo@example.test>\r\nTo: \"{name}\" <me@example.test>\r\nSubject: {name}\r\n\r\n"
+            );
+            to_row(Fetched {
+                uid: 1,
+                flags: vec![],
+                size: 0,
+                has_attachments: false,
+                invite: false,
+                internal_date: Some(0),
+                header_block: block.as_bytes(),
+            })
+        };
+        let r = row("Bank\u{202e}moc\u{2069}\u{200f}");
+        assert_eq!(r.from_name, "Bankmoc");
+        assert!(!format!("{:?}", r.to).contains("202e") && !r.subject.contains(['\u{202e}', '\u{2069}']));
+        for name in ["דוד לוי", "محمد", "می\u{200c}خواهم", "👩\u{200d}💻 Ann"] {
+            assert_eq!(row(name).from_name, name);
+        }
     }
 }

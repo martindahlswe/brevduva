@@ -274,8 +274,8 @@ fn notices(c: &mut rusqlite::Connection, now: i64, clock: (u8, u16)) -> rusqlite
         for (id, subject, name, addr, from_vip) in rows {
             new.push(NewMail {
                 id: id.to_string(),
-                subject,
-                from: if name.is_empty() { addr } else { name },
+                subject: crate::messages::shown_subject(subject),
+                from: crate::messages::shown(if name.is_empty() { addr } else { name }),
                 account: f.account.clone(),
                 account_id: f.account_id.clone(),
                 folder: f.name.clone(),

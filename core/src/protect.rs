@@ -205,6 +205,12 @@ impl Core {
                 };
             }
             Ok(msg)
+        // the names in a certificate or key are its maker's words, as those in a message are
+        if let Some(name) = sig.get_mut("signer").and_then(|s| s.get_mut("name"))
+            && let Some(shown) = name.as_str().map(|n| crate::mail::shown::name(n).into_owned())
+        {
+            *name = json!(shown);
+        }
         })
         .await?
     }

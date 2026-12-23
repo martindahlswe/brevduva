@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{AuthResult, parse_auth};
 use crate::listunsub::{Unsubscribe, parse_list_post, parse_unsubscribe};
 use crate::mdn::{ReceiptRequest, parse_receipt_request};
+use crate::shown;
 
-/// Bumped when the cached headers gain something; older cached bodies are parsed again.
-pub const HEADERS_VERSION: u32 = 8;
+/// Bumped when the cached headers gain something (9: names without invisible direction characters); older cached bodies are parsed again.
+pub const HEADERS_VERSION: u32 = 9;
 
 /// Pictures written into the HTML, in bytes, at most (a small message could name one picture thousands of times).
 const INLINE_BUDGET: usize = 20 * 1024 * 1024;
@@ -159,9 +160,9 @@ fn content_of(part: &MessagePart<'_>) -> Vec<u8> {
     part.decoded().into_owned()
 }
 
-/// The file name mailparser gives: from Content-Disposition or Content-Type, else none.
+/// The file name mailparser gives: from Content-Disposition or Content-Type, else none. As it is shown and saved.
 fn filename_of(part: &MessagePart<'_>) -> Option<String> {
-    part.attachment_name().map(|s| s.to_string()).filter(|s| !s.is_empty())
+    part.attachment_name().map(|s| shown::name(s).into_owned()).filter(|s| !s.is_empty())
 }
 
 /// mailparser names a generic type by the file's extension.
@@ -425,8 +426,8 @@ pub fn parse(raw: &[u8]) -> Body {
         .map(|l| {
             l.mailboxes()
                 .map(|a| Address {
-                    name: a.name().unwrap_or("").to_string(),
-                    address: a.address().unwrap_or("").to_string(),
+                    name: shown::name(a.name().unwrap_or("")).into_owned(),
+                    address: shown::name(a.address().unwrap_or("")).into_owned(),
                 })
                 .collect()
         })
@@ -620,5 +621,30 @@ Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b1--\r\n";
         let b = parse(b"Subject: x\r\n\r\nJust text");
         assert_eq!(b.text, "Just text");
         assert!(b.html.is_none() && b.attachments.is_empty());
+    }
+
+    /// File names are shown without characters that turn the text around or can't be seen, however they were written
+    /// and also in a message inside the message; names in other scripts stay whole.
+    #[test]
+    fn attachment_names_are_shown_as_they_are() {
+        let named = |head: &str| {
+            let raw = format!(
+                "From: a@b.test\r\nReply-To: =?utf-8?q?Bo_=E2=80=AEb?= <bo@b.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+                 --b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\n{head}\r\n\r\ndata\r\n--b--\r\n"
+            );
+            let b = parse(raw.as_bytes());
+            assert!(!serde_json::to_string(&b).unwrap().contains('\u{202e}'));
+            b.attachments[0].filename.clone()
+        };
+        for head in [
+            "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*=UTF-8''bill%E2%80%AEfdp.exe",
+            "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"=?utf-8?q?bill=E2=80=AEfdp.exe?=\"",
+            "Content-Type: application/pdf; name=\"=?utf-8?q?bill=E2=81=A6fdp.exe?=\"",
+            "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*0*=UTF-8''bill%E2%80%AE; filename*1=fdp.exe",
+        ] {
+            assert_eq!(named(head), "billfdp.exe", "{head}");
+        }
+        let hebrew = "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*=UTF-8''%D7%A9%D7%9C%D7%95%D7%9D.pdf";
+        assert_eq!(named(hebrew), "שלום.pdf");
     }
 }
