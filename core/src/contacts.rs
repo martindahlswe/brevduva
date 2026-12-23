@@ -626,9 +626,13 @@ impl Core {
                         .filter(|x| x.1 == a.id && x.2 == "addressbook")
                         .map(|x| json!({ "id": x.0, "name": x.3, "enabled": x.5, "contacts": x.7, "error": if x.5 { x.8.clone() } else { None } }))
                         .collect();
-                    json!({ "id": a.id, "name": a.name, "url": a.base_url, "username": a.username, "useNextcloud": a.use_nextcloud,
-                        "error": unencrypted(&a).then_some(client::SAVED_UNENCRYPTED),
-                        "calendars": calendars, "addressBooks": books })
+                    let mut out = json!({ "id": a.id, "name": a.name, "url": a.base_url, "username": a.username,
+                        "useNextcloud": a.use_nextcloud, "calendars": calendars, "addressBooks": books });
+                    // (only when there is something to say)
+                    if unencrypted(&a) {
+                        out["error"] = json!(client::SAVED_UNENCRYPTED);
+                    }
+                    out
                 })
                 .collect())
         })
