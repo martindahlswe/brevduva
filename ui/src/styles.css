@@ -933,6 +933,7 @@ body.resizing iframe { pointer-events: none; }
 .nav-x { opacity: 0; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--c-muted); cursor: pointer; display: grid; place-items: center; }
 .nav-row:hover .nav-x, .nav-x:focus-visible { opacity: 1; } .nav-x:hover { background: var(--c-press); color: var(--c-danger); }
 .warn-list { margin: 4px 0; padding-left: 18px; display: grid; gap: 2px; }
+.warn-links { margin: 2px 0; padding: 0; list-style: none; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .warn-list code { background: none; padding: 0; font-weight: 600; }
 .menu-filter { margin: 2px 2px 6px; height: 32px; position: sticky; top: 0; z-index: 1; }
 /* items placed directly in the sidebar's column (All inboxes, Scheduled, labels) must not stretch to fill it */

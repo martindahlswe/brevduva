@@ -135,7 +135,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
           }}
           onDragEnd={() => { if (dragged) setDragged(null); }}>
           {c.valid && <ChipLock address={c.address} />}
-          <span>{c.label}</span>
+          <span><bdi>{c.label}</bdi></span>
           <button type="button" aria-label={t("Remove {name}", { name: c.label })} onClick={(e) => { e.stopPropagation(); remove(i); }}><Icon name="x" size={12} /></button>
         </span>
       ))}
@@ -165,7 +165,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
               {s.group ? <span className="suggest-group" aria-hidden><Icon name="users" size={15} /></span> : <Avatar name={s.name} address={s.email} small />}
               {s.group
                 ? <span className="who"><span>{s.name}</span><span>{s.group.book ? t("Group in {book}", { book: s.group.book }) : t("Group")} · {tn("{count} person", "{count} people", s.group.members.length)}</span></span>
-                : <span className="who"><span>{s.name || s.email}</span>{s.name && <span>{s.email}</span>}</span>}
+                : <span className="who"><span><bdi>{s.name || s.email}</bdi></span>{s.name && <span><bdi dir="ltr">{s.email}</bdi></span>}</span>}
             </button>
           ))}
         </div>

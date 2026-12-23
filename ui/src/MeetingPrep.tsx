@@ -1,3 +1,4 @@
+import { isolated } from "./bidi.ts";
 import { useEffect, useRef, useState } from "react";
 import "./smart.css";
 import { api } from "./api.ts";
@@ -32,7 +33,7 @@ export function prepFits(e: CalEvent, now = new Date()): boolean {
 export function sourceLine(s: PrepSource): string {
   const who = s.from.replace(/\s*<[^>]*>\s*$/, "").trim() || s.from;
   const day = /^\d{4}-\d{2}-\d{2}/.test(s.date) ? fmtShortDate(parseDay(s.date.slice(0, 10))) : "";
-  return [who, day].filter(Boolean).join(" · ");
+  return [isolated(who), day].filter(Boolean).join(" · ");
 }
 
 export function MeetingPrep({ event: e, onOpenMessage }: { event: CalEvent; onOpenMessage?: (id: string) => void }) {

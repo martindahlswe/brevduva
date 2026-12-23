@@ -9,6 +9,7 @@
  * (so the app starts with your last view); message bodies live in memory only. Persisting stores message headers
  * (sender, subject) in this browser; General settings can turn it off, which also clears it.
  */
+import { parseAnswer } from "./bidi.ts";
 import { getPref } from "./prefs.ts";
 import { acrossAccounts, smartScope } from "./extras.ts";
 import { serverText } from "./i18n.ts";
@@ -39,7 +40,7 @@ export function peek<T>(path: string): T | undefined {
   if (persistable(path) && persistEnabled()) {
     try {
       const raw = localStorage.getItem(PREFIX + path);
-      if (raw) { const v = JSON.parse(raw); mem.set(path, v); return v as T; }
+      if (raw) { const v = parseAnswer(raw); mem.set(path, v); return v as T; }
     } catch { /* unreadable: treat as a miss */ }
   }
   return undefined;
@@ -76,7 +77,7 @@ export function load<T>(path: string): Promise<T> {
       const body = await r.json().catch(() => ({}));
       throw new Error(serverText(body.error ?? r.statusText));
     }
-    const v = await r.json();
+    const v = parseAnswer(await r.text());
     put(path, v);
     return v as T;
   }).finally(() => { if (inflight.get(path) === p) inflight.delete(path); });

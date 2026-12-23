@@ -10,6 +10,7 @@ import {
   api, bulk, muteThreads, liveEvents, can, isShared, undoMove, fmtDate, fmtSize, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
   type BulkAction, type FilterKey, type Folder, type ListPage, type MessageFull, type MessageItem, type SearchState, type SortKey,
 } from "./api.ts";
+import { isolated } from "./bidi.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Reader } from "./Reader.tsx";
 import { Icon, folderIcon, type IconName } from "./icons.tsx";
@@ -91,7 +92,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   // your own mail (Sent, Drafts): who it went to, in place of the sender
   const toSide = !many && (m.folderId ? look.sentFolders.has(m.folderId) : look.sent);
   const to = toSide ? recipientsText(m) : "";
-  const who = many ? (m.names ?? []).slice(0, 3).join(", ") : !toSide ? m.fromName || m.fromAddr : !to ? t("(no recipients)") : table && look.sent ? to : t("To: {who}", { who: to });
+  const who = many ? (m.names ?? []).slice(0, 3).map(isolated).join(", ") : !toSide ? m.fromName || m.fromAddr : !to ? t("(no recipients)") : table && look.sent ? to : t("To: {who}", { who: to });
   const pic = many ? { name: who, address: who } : toSide ? { name: m.toList?.[0]?.name ?? "", address: m.toList?.[0]?.address ?? "" } : { name: m.fromName, address: m.fromAddr };
   const chips = !table && !look.show.labels ? null : (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; });
   // in the table, a folder or account with a column of its own is not repeated among the labels
@@ -99,7 +100,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   const accountName = m.accountName || look.account;
   const places = <>{folderChip && m.folderName && <span className="folder-chip">{/^inbox$/i.test(m.folderName) ? t("Inbox") : m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title={t("Account")}>{accountName}</span>}</>;
   const unverified = m.unverified && <span className="unverified-tag" title={t("Your mail server could not confirm who sent this message")}>{t("Not verified")}</span>;
-  const from = <span className="msg-from">{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span>{unverified}</span>;
+  const from = <span className="msg-from">{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}><Icon name="thread" size={11} />{m.count}</span>}<span><bdi>{who}</bdi></span>{unverified}</span>;
   const subject = (many ? stripSubject(m.subject) : m.subject) || t("(no subject)");
   return (
     <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}
@@ -205,7 +206,7 @@ function ScreenerList({ senders, activeId, onOpen, onDecide }: {
         <li key={w.address} className={`screener-row${activeId === w.messageId ? " active" : ""}`}>
           <Avatar className="msg-av" name={w.name} address={w.address} />
           <button className={`screener-main${w.unread ? " unseen" : ""}`} onClick={() => onOpen(w)} title={t("Read their newest message")}>
-            <span className="screener-who"><b>{w.name || w.address}</b>{w.name && <span className="hint">{w.address}</span>}</span>
+            <span className="screener-who"><b><bdi>{w.name || w.address}</bdi></b>{w.name && <span className="hint"><bdi dir="ltr">{w.address}</bdi></span>}</span>
             <span className="screener-subject">{w.subject || t("(no subject)")}{w.count > 1 && <span className="hint"> · {tn("{count} message", "{count} messages", w.count)}</span>}</span>
             <span className="screener-date">{fmtDate(w.date)}</span>
           </button>

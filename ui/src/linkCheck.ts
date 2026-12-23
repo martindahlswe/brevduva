@@ -1,3 +1,4 @@
+import { plainAddress } from "./bidi.ts";
 import { t } from "./i18n.ts";
 import { unwrapLink } from "./linkUnwrap.ts";
 
@@ -7,7 +8,8 @@ import { unwrapLink } from "./linkUnwrap.ts";
 // Links rewritten by mail security services are decoded offline from their own text (linkUnwrap.ts).
 
 /** Links that go somewhere other than they say: the usual way phishing hides its destination. */
-export interface LinkIssue { text: string; to: string; reason: string }
+/** `n`: its number, shown beside it in the message and in the banner. `href`: where it goes; the link in the message has lost it. */
+export interface LinkIssue { n: number; text: string; to: string; reason: string; href: string }
 /** A link that goes through a security service whose links cannot be read offline: worth a word, not a warning. */
 export interface LinkNote { service: string }
 /** What the check makes of one link: why it is suspect, the hover text, or the service that hides its address. */
@@ -27,15 +29,18 @@ function shownHost(text: string): string | undefined {
   return bare(shown);
 }
 
+/** Where a link leads, read as the page the mail is shown in reads it; null when it is no address. As it is written first:
+ *  against an https base, an https address without its two slashes ("https:/site") would be read as a path on that base,
+ *  while the page opens the site. */
+function addressOf(href: string): URL | null {
+  for (const base of [undefined, "https://placeholder.invalid"]) { try { return new URL(href, base); } catch { /* not without a base */ } }
+  return null;
+}
+
 /** One link, its href as written and its text as shown. null: not a web link, nothing to say. */
 export function checkLink(href: string, text: string): LinkVerdict | null {
-  let u: URL;
-  // as it is written first: against an https base, an https address without its two slashes ("https:/site") would be read
-  // as a path on that base, while the page the mail is shown in opens the site
-  try { u = new URL(href); } catch {
-    try { u = new URL(href, "https://placeholder.invalid"); } catch { return null; }
-  }
-  if (!/^https?:$/.test(u.protocol) || u.hostname === "placeholder.invalid") return null;
+  const u = addressOf(href);
+  if (!u || !/^https?:$/.test(u.protocol) || u.hostname === "placeholder.invalid") return null;
   const w = unwrapLink(href.trim());
   const via = w.via[w.via.length - 1] ?? "";
   if (w.broken) {
@@ -57,24 +62,32 @@ export function checkLink(href: string, text: string): LinkVerdict | null {
   return null;
 }
 
+/**
+ * The message with its links checked. A suspect link loses its address, so that nothing done to it in the message opens
+ * it (a click with any button, the keyboard, its menu, a drag); it keeps its number, and the banner above the message
+ * opens it after a question.
+ */
 export function analyzeLinks(html: string): { html: string; issues: LinkIssue[]; notes: LinkNote[] } {
   if (!/<a[\s/>]/i.test(html)) return { html, issues: [], notes: [] }; // no links at all: skip parsing the whole body
   const doc = new DOMParser().parseFromString(html, "text/html");
-  const issues: LinkIssue[] = [];
+  const issues = new Map<string, LinkIssue>(); // the same words to the same place are one
   const services = new Set<string>();
   let changed = false;
   for (const a of Array.from(doc.querySelectorAll("a[href]"))) {
     const text = (a.textContent ?? "").trim().replace(/\s+/g, " ");
-    const v = checkLink(a.getAttribute("href")!, text);
+    const written = a.getAttribute("href")!;
+    const v = checkLink(written, text);
     if (!v) continue;
     if (v.opaque) services.add(v.opaque);
     if (v.title) { a.setAttribute("title", v.title); changed = true; }
     if (v.reason) {
       a.setAttribute("data-ncmail-warn", v.reason);
-      issues.push({ text: text.slice(0, 80), to: v.to!, reason: v.reason });
+      const href = addressOf(written)!.href, key = `${text}|${href}`;
+      const issue = issues.get(key) ?? { n: issues.size + 1, text: plainAddress(text).slice(0, 80), to: v.to!, reason: v.reason, href };
+      issues.set(key, issue);
+      a.setAttribute("data-ncmail-link", String(issue.n));
+      a.removeAttribute("href");
     }
   }
-  const seen = new Set<string>();
-  const unique = issues.filter((i) => { const k = `${i.text}|${i.to}`; return seen.has(k) ? false : (seen.add(k), true); }).slice(0, 6);
-  return { html: changed ? doc.body.innerHTML : html, issues: unique, notes: Array.from(services, (service) => ({ service })) };
+  return { html: changed ? doc.body.innerHTML : html, issues: [...issues.values()], notes: Array.from(services, (service) => ({ service })) };
 }

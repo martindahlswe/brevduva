@@ -93,7 +93,7 @@ export function FilterInWords({ accountId, folders, onAdd }: { accountId: string
               {tried.count === 0
                 ? t("Tried on your mail: it would have matched no message in the last year.")
                 : tn("Tried on your mail: it would have matched {count} message in the last year.", "Tried on your mail: it would have matched {count} messages in the last year.", tried.count, { count: tried.capped ? "1000+" : String(tried.count) })}
-              {tried.items.length > 0 && <ul>{tried.items.map((m) => <li key={m.id}><span className="subj">{m.subject || t("(no subject)")}</span> <span className="hint sm">· {m.fromName || m.fromAddr} · {fmtMediumDate(new Date(m.date))}</span></li>)}</ul>}
+              {tried.items.length > 0 && <ul>{tried.items.map((m) => <li key={m.id}><span className="subj">{m.subject || t("(no subject)")}</span> <span className="hint sm">· <bdi>{m.fromName || m.fromAddr}</bdi> · {fmtMediumDate(new Date(m.date))}</span></li>)}</ul>}
               {tried.textOnlyIndexed && <p className="hint sm">{t("A test of the message text could only be tried where “Search inside message text” is on.")}</p>}
             </div>
           )}
