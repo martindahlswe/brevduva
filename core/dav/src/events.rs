@@ -1843,13 +1843,12 @@ pub fn merge(objects: &[String], name: &str) -> String {
     if !name.trim().is_empty() {
         root.update_text("x-wr-calname", name.trim());
     }
-    let mut zones: Vec<Comp> = Vec::new();
+    let (mut zones, mut seen): (Vec<Comp>, std::collections::HashSet<String>) = Default::default();
     let mut events: Vec<Comp> = Vec::new();
     for data in objects {
         let Ok(r) = ical::parse(data) else { continue };
         for z in r.subs("vtimezone") {
-            let id = z.text("tzid");
-            if !zones.iter().any(|x| x.text("tzid") == id) {
+            if seen.insert(z.text("tzid")) {
                 zones.push(z.clone());
             }
         }
@@ -1914,13 +1913,19 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
     for (i, c) in root.comps.iter().enumerate().filter(|(_, c)| c.name == "vtimezone") {
         zones.entry(c.text("tzid")).or_default().push(i);
     }
+    // every object gets its own copy of the zones it names: together no more than MAX_IMPORT_ZONES, seen before a copy
+    // is made
+    let sizes: std::collections::HashMap<usize, usize> =
+        zones.values().flatten().map(|&i| (i, root.comps[i].to_ics().len())).collect();
+    let mut copied = 0;
     let mut out = Vec::new();
     for (uid, list) in groups {
         let mut obj = Comp::new("vcalendar");
         obj.update_text("prodid", PRODID);
         obj.update_text("version", "2.0");
-        if root.has("calscale") {
-            obj.props.extend(root.all("calscale").cloned());
+        if let Some(p) = root.first("calscale") {
+            copied += p.line().len();
+            obj.props.push(p.clone());
         }
         let mut ids = std::collections::HashSet::new();
         for e in &list {
@@ -1929,6 +1934,10 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
         // the zones these events name, in the file's order
         let mut named: Vec<usize> = ids.iter().filter_map(|id| zones.get(id)).flatten().copied().collect();
         named.sort_unstable();
+        copied += named.iter().map(|i| sizes[i]).sum::<usize>();
+        if copied > MAX_IMPORT_ZONES {
+            return refuse(400, "The time zones in this file are too large for its number of events.");
+        }
         obj.comps.extend(named.into_iter().map(|i| root.comps[i].clone()));
         // the series first, as servers expect
         let (masters, rest): (Vec<Comp>, Vec<Comp>) = list.into_iter().partition(is_master);
@@ -1956,6 +1965,9 @@ fn drop_people(c: &mut Comp) {
 pub const MAX_IMPORT: usize = 5000;
 /// VEVENTs one .ics file may hold, changed occurrences included: ten for each event allowed.
 const MAX_IMPORT_VEVENTS: usize = 10 * MAX_IMPORT;
+/// The time zones copied into all the events of one .ics file together, in bytes: 13 KB for each of the most events
+/// allowed, where a zone's whole history is a few KB.
+const MAX_IMPORT_ZONES: usize = 64 * 1024 * 1024;
 
 // ---- free and busy ----
 
@@ -3218,6 +3230,44 @@ mod limit_tests {
         let objs = quickly(20, move || import_objects(&ics, String::new)).unwrap();
         assert_eq!(objs.len(), MAX_IMPORT);
         assert!(objs[0].1.contains("TZID:B") && !objs[0].1.contains("TZID:A\r\n"));
+    }
+
+    /// Every imported event carries the zones it names, so what they come to together has a limit. A full calendar with
+    /// zones that have a long history stays inside it.
+    #[test]
+    fn the_time_zones_copied_into_imported_events_have_a_limit_together() {
+        let zone = |id: &str, rules: usize, comment: usize| {
+            let mut z = format!("BEGIN:VTIMEZONE\r\nTZID:{id}\r\nCOMMENT:{}\r\n", "c".repeat(comment));
+            for y in 0..rules {
+                z.push_str(&format!("BEGIN:STANDARD\r\nDTSTART:{:04}1025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\nEND:STANDARD\r\n", 1970 + y));
+            }
+            z + "END:VTIMEZONE\r\n"
+        };
+        let file = |zones: &str| {
+            let mut ics = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{zones}");
+            for i in 0..MAX_IMPORT {
+                ics.push_str(&format!("BEGIN:VEVENT\r\nUID:u{i}\r\nDTSTART;TZID=A:20250101T090000\r\nDTEND;TZID=B:20250101T100000\r\nEND:VEVENT\r\n"));
+            }
+            ics + "END:VCALENDAR\r\n"
+        };
+        let ordinary = file(&(zone("A", 40, 0) + &zone("B", 40, 0) + &zone("C", 40, 0)));
+        let objs = import_objects(&ordinary, String::new).unwrap();
+        assert_eq!(objs.len(), MAX_IMPORT);
+        assert_eq!(objs[7].1.matches("BEGIN:VTIMEZONE").count(), 2);
+        drop(objs);
+        for large in [file(&(zone("A", 0, 100_000) + &zone("B", 0, 10))), file(&zone("A", 0, 0).repeat(1000))] {
+            let e = import_objects(&large, String::new).unwrap_err();
+            assert_eq!((e.status, e.message.contains("time zones")), (400, true), "{e}");
+        }
+        // so has anything else each event would carry
+        let e = import_objects(&file(&format!("CALSCALE:{}\r\n", "x".repeat(100_000))), String::new).unwrap_err();
+        assert_eq!(e.status, 400);
+        // one event may name a zone that large
+        let one = format!(
+            "BEGIN:VCALENDAR\r\n{}BEGIN:VEVENT\r\nUID:u\r\nDTSTART;TZID=A:20250101T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            zone("A", 0, 100_000)
+        );
+        assert_eq!(import_objects(&one, String::new).unwrap().len(), 1);
     }
 }
 

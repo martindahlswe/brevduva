@@ -333,6 +333,7 @@ export const EXACT: Record<string, string> = {
   "Ask for at most a week at a time.": "Be om högst en vecka åt gången.",
   "Ask for at most about a year at a time.": "Be om högst ungefär ett år åt gången.",
   "There are no events in this file.": "Det finns inga händelser i den här filen.",
+  "The time zones in this file are too large for its number of events.": "Tidszonerna i den här filen är för stora för dess antal händelser.",
   "This is not an iCalendar (.ics) file.": "Det här är inte en iCalendar-fil (.ics).",
   "Add a mail account first: invitations are sent from your email address.": "Lägg till ett e-postkonto först: inbjudningar skickas från din e-postadress.",
   "Choose a calendar for invitations first under Settings > Calendars and contacts > Invitations.": "Välj först en kalender för inbjudningar under Inställningar > Kalendrar och kontakter > Inbjudningar.",

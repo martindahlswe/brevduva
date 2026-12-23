@@ -493,7 +493,7 @@ impl Prop {
         self.value = ts.iter().map(|t| t.clone().to_ical()).collect::<Vec<_>>().join(",");
     }
 
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let mut l = self.name.to_uppercase();
         for (n, v) in &self.params {
             l.push(';');
