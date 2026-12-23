@@ -20,7 +20,7 @@ use crate::dav::client::{self, Creds, DavError};
 use crate::dav::events::{self, Budget, Busy, EventFields, Person};
 use crate::dav::ical::{IcalError, Rules};
 use crate::store::rusqlite::{OptionalExtension, params};
-use crate::{Core, Error, Refusal, store};
+use crate::{Core, Error, Refusal, blocking, store};
 
 const CALENDAR_TYPE: &str = "text/calendar; charset=utf-8";
 /// Objects asked for in one calendar-multiget.
@@ -220,8 +220,27 @@ impl Core {
     // ---- the copy of each calendar ----
 
     pub(crate) async fn store_object(&self, cal_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
+        self.store_object_by(cal_id, url, etag, data, &mut Budget::default()).await
+    }
+
+    /// One of many objects stored in one go, which share what `budget` allows for working out when they happen.
+    pub(crate) async fn store_object_by(
+        &self,
+        cal_id: &str,
+        url: &str,
+        etag: &str,
+        data: &str,
+        budget: &mut Budget,
+    ) -> Result<(), Error> {
+        let (text, mut b) = (data.to_string(), std::mem::take(budget));
+        let bounds;
+        (*budget, bounds) = blocking(move || {
+            let r = events::bounds_by(&text, &mut b);
+            (b, r)
+        })
+        .await?;
         // not readable here: kept, and shown in no range
-        let (start, end) = events::bounds(data).unwrap_or((None, None));
+        let (start, end) = bounds.unwrap_or((None, None));
         let sealed = self.secrets.seal_for("dav", data.as_bytes(), url)?;
         let (c, u, e) = (cal_id.to_string(), url.to_string(), etag.to_string());
         self.read(move |db| {
@@ -267,6 +286,29 @@ impl Core {
             }
         }
         Ok(out)
+    }
+
+    /// The events of a calendar's copy in [from, to), by the address of their object.
+    async fn expanded(
+        &self,
+        cal: &Col,
+        from: i64,
+        to: i64,
+        budget: &mut Budget,
+    ) -> Result<Vec<(String, Vec<events::Occurrence>)>, Error> {
+        let objects = self.cached_objects(&cal.id, from, to).await?;
+        let (rules, mut b) = (Rules::for_calendar(cal.account.use_nextcloud), std::mem::take(budget));
+        let found;
+        (*budget, found) = blocking(move || {
+            // one object the engine can't read doesn't hide the rest
+            let found = objects
+                .into_iter()
+                .filter_map(|(url, data)| Some((url, events::expand_by(&data, from, to, &mut b, rules).ok()?)))
+                .collect();
+            (b, found)
+        })
+        .await?;
+        Ok(found)
     }
 
     /// Brings the copy of one calendar up to date: the server lists every object with its ETag, and only new or changed
@@ -361,19 +403,23 @@ impl Core {
             .filter(|(u, e)| !pending.contains(u) && (e.is_empty() || have.get(u) != Some(e)))
             .map(|(u, _)| u.clone())
             .collect();
+        let mut budget = Budget::default();
         for batch in want.chunks(BATCH) {
             let mut objs = client::multiget(&c, &cal.url, batch).await.unwrap_or_default();
             if objs.len() < batch.len() {
                 // a server without calendar-multiget (or that left some out): one at a time
                 let got: HashSet<String> = objs.iter().map(|o| o.url.clone()).collect();
                 for u in batch.iter().filter(|u| !got.contains(*u)) {
-                    if let Some(o) = client::get_object(&c, u).await.map_err(down)? {
-                        objs.push(o);
+                    match client::get_object(&c, u).await {
+                        Ok(o) => objs.extend(o),
+                        // one object too large to read doesn't keep the rest of the calendar from being copied
+                        Err(e) if e.too_large() => {}
+                        Err(e) => return Err(down(e)),
                     }
                 }
             }
             for o in objs {
-                self.store_object(&cal.id, &o.url, &o.etag, &o.data).await?;
+                self.store_object_by(&cal.id, &o.url, &o.etag, &o.data, &mut budget).await?;
             }
         }
         let there: HashSet<&String> = remote.iter().map(|(u, _)| u).collect();
@@ -740,13 +786,7 @@ impl Core {
         let mut budget = Budget::default();
         let mut list: Vec<(String, Value)> = Vec::new();
         for cal in &cals {
-            for (url, data) in self.cached_objects(&cal.id, from, to).await? {
-                // one object the engine can't read doesn't hide the rest
-                let Ok(found) =
-                    events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud))
-                else {
-                    continue;
-                };
+            for (url, found) in self.expanded(cal, from, to, &mut budget).await? {
                 for e in found {
                     let mut v = serde_json::to_value(&e).unwrap_or_default();
                     if let Value::Object(o) = &mut v {
@@ -909,19 +949,27 @@ impl Core {
         if scope == "following" {
             if !t.rid.is_empty() && events::has_master(&t.data).map_err(ical_refused)? {
                 let uid = store::new_id();
-                let split = events::split(&t.data, &t.rid, &uid).map_err(ical_refused)?;
-                if let Some(before) = split.before {
-                    let after =
-                        events::update_by(&split.after, &t.rid, "series", &f, occurrence_start.as_deref(), &mine)
-                            .map_err(ical_refused)?;
+                let (data, rid, new_uid) = (t.data.clone(), t.rid.clone(), uid.clone());
+                let (g, at, who) = (f.clone(), occurrence_start.clone(), mine.clone());
+                let cut = blocking(move || {
+                    let split = events::split(&data, &rid, &new_uid)?;
+                    let Some(before) = split.before else { return Ok(None) };
+                    let after = events::update_by(&split.after, &rid, "series", &g, at.as_deref(), &who)?;
+                    Ok(Some((before, after)))
+                })
+                .await?
+                .map_err(ical_refused)?;
+                if let Some((before, after)) = cut {
                     return self.split_series(&t, &before, &uid, &after, f.attendees.as_deref()).await;
                 }
             }
             // its first occurrence (or one not of a series): what follows is all of it
             scope = "series".into();
         }
-        let data =
-            events::update_by(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
+        let (was, rid, g) = (t.data.clone(), t.rid.clone(), f.clone());
+        let data = blocking(move || events::update_by(&was, &rid, &scope, &g, occurrence_start.as_deref(), &mine))
+            .await?
+            .map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         let mut out = json!({ "ok": true, "queued": queued });
         if notify {
@@ -1057,7 +1105,8 @@ impl Core {
                 return Ok(Err("the event was deleted".into()));
             };
             let mine = self.mine_for(&cal).await?;
-            return Ok(match events::apply_reply(&o.data, reply_ics, &mine, sender) {
+            let (data, reply, from) = (o.data.clone(), reply_ics.to_string(), sender.to_string());
+            return Ok(match blocking(move || events::apply_reply(&data, &reply, &mine, &from)).await? {
                 Err(e) => Err(e.message),
                 Ok(None) => Err("nothing to change (not someone invited, or an answer to an older version)".into()),
                 Ok(Some(data)) => {
@@ -1133,11 +1182,12 @@ impl Core {
         let t = self.target(id).await?;
         let master = t.rid.is_empty() || events::has_master(&t.data).map_err(ical_refused)?;
         let one = !t.rid.is_empty() && (scope == Some("occurrence") || !master);
+        let (was, rid) = (t.data.clone(), t.rid.clone());
         let data = if one {
-            events::remove_occurrence(&t.data, &t.rid).map_err(ical_refused)?
+            blocking(move || events::remove_occurrence(&was, &rid)).await?.map_err(ical_refused)?
         } else if scope == Some("following") && !t.rid.is_empty() {
             // the series ends before it (from its first occurrence: all of it goes)
-            events::split(&t.data, &t.rid, &store::new_id()).map_err(ical_refused)?.before
+            blocking(move || events::split(&was, &rid, &store::new_id())).await?.map_err(ical_refused)?.before
         } else {
             None
         };
@@ -1453,12 +1503,7 @@ impl Core {
         let mut mine: Vec<Busy> = Vec::new();
         let mut budget = Budget::default();
         for cal in &cals {
-            for (_, data) in self.cached_objects(&cal.id, from, to).await? {
-                let Ok(found) =
-                    events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud))
-                else {
-                    continue;
-                };
+            for (_, found) in self.expanded(cal, from, to, &mut budget).await? {
                 for e in found {
                     if e.all_day || e.transparent || e.status == "CANCELLED" || (!uid.is_empty() && e.uid == uid) {
                         continue;
@@ -1669,7 +1714,9 @@ impl Core {
         if cal.read_only {
             return Err(read_only(&cal));
         }
-        let objects = events::import_objects(&ics.unwrap_or_default(), store::new_id).map_err(ical_refused)?;
+        let objects = blocking(move || events::import_objects(&ics.unwrap_or_default(), store::new_id))
+            .await?
+            .map_err(ical_refused)?;
         if objects.is_empty() {
             return Err(refuse(Refusal::BadInput, "There are no events in this file."));
         }

@@ -27,10 +27,8 @@ impl Line {
 }
 
 fn is_qp_head(prev: &str) -> bool {
-    let head = slice(prev, 0, Some(index_of(prev, ":") + 1)).to_ascii_uppercase();
-    head.contains("ENCODING=QUOTED-PRINTABLE")
-        || head.contains(";QUOTED-PRINTABLE;")
-        || head.contains(";QUOTED-PRINTABLE:")
+    let head = prev.split(':').next().unwrap_or_default().to_ascii_uppercase();
+    head.split(';').skip(1).any(|p| p == "QUOTED-PRINTABLE" || p == "ENCODING=QUOTED-PRINTABLE")
 }
 
 fn raw_lines(text: &str) -> Vec<String> {

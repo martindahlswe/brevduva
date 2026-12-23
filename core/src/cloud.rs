@@ -636,11 +636,11 @@ impl Core {
         Ok(())
     }
 
-    /// The main connection is forgotten because the Nextcloud address under Settings changes or is removed: no other one
-    /// takes its place (the address does).
-    pub(crate) async fn nextcloud_disconnect_main(&self) -> Result<(), Error> {
+    /// The connection at `old`, the Nextcloud address under Settings until now, is forgotten as Disconnect does: no other
+    /// one takes its place (the new address does, which may be that of another connection).
+    pub(crate) async fn nextcloud_disconnect_old_main(&self, old: &str) -> Result<(), Error> {
         lock(&self.cloud.pending).retain(|_, p| !p.main);
-        match self.nc_conns().await?.into_iter().find(|c| c.main) {
+        match self.nc_conns().await?.into_iter().find(|c| c.link.base.trim_end_matches('/') == old) {
             Some(c) => self.drop_conn(&c).await,
             None => Ok(()),
         }
@@ -661,7 +661,11 @@ impl Core {
             })
             .await?
             .into_iter()
-            .filter(|(_, url)| under_link(url, &base))
+            // (not those of another connection whose address lies inside this one's)
+            .filter(|(_, url)| {
+                under_link(url, &base)
+                    && !others.iter().any(|c| under_link(&c.link.base, &base) && under_link(url, &c.link.base))
+            })
             .map(|(id, _)| id)
             .collect();
         let invites: Vec<String> = self
@@ -1768,6 +1772,90 @@ mod tests {
         // nor is a main sign-in kept for an address that is no longer the main one
         assert!(core.save_link("https://old.example.invalid", "me", "pw", true, "").await.unwrap().is_none());
         assert_eq!(core.nc_conns().await.unwrap().len(), 1);
+    }
+
+    /// A Nextcloud on this computer that answers every request, and what it was asked: "METHOD path user:password".
+    async fn answering_nextcloud() -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use base64::Engine;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    if tcp.read_buf(&mut buf).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).into_owned();
+                let login = head
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().starts_with("authorization: basic ").then(|| l[21..].trim()))
+                    .and_then(|l| base64::engine::general_purpose::STANDARD.decode(l).ok())
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                let first: Vec<&str> = head.split(' ').take(2).collect();
+                lock(&log).push(format!("{} {login}", first.join(" ")));
+                let out =
+                    r#"{"installed":true,"maintenance":false,"productname":"Nextcloud","versionstring":"33.0.0"}"#;
+                let _ = tcp
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                            out.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        (base, seen)
+    }
+
+    /// Another address under Settings ends the connection to the Nextcloud there until now (its app password is taken
+    /// back at that Nextcloud), whether the new address is a new one or another connection's; that one stays as it was.
+    #[tokio::test]
+    async fn a_new_nextcloud_address_ends_the_old_main_connection_only() {
+        for to_second in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+            let (old, old_seen) = answering_nextcloud().await;
+            let (second, second_seen) = answering_nextcloud().await;
+            let (new, _) = answering_nextcloud().await;
+            linked(&core, &old).await;
+            other(&core, "n2", &second).await;
+            mail_account(&core, "m").await;
+            core.set_account_nextcloud("m", json!({ "nextcloud": "n2" })).await.unwrap();
+            let bases = [dav_base(&old), dav_base(&second)];
+            core.read(move |c| {
+                for b in &bases {
+                    c.execute("insert into dav_accounts (id, name, base_url, use_nextcloud, created_at) values (?1, 'N', ?1, 1, 0)", [b])?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+            // the same address again, and one that can't be reached, change nothing
+            core.set_nextcloud(&old).await.unwrap();
+            assert!(core.set_nextcloud("http://127.0.0.1:9").await.is_err());
+            assert_eq!(core.nc_link().await.unwrap().map(|l| l.base).as_deref(), Some(old.as_str()));
+            assert!(!lock(&old_seen).iter().any(|l| l.starts_with("DELETE")));
+
+            core.set_nextcloud(if to_second { &second } else { &new }).await.unwrap();
+            let left: Vec<_> =
+                core.nc_conns().await.unwrap().into_iter().map(|c| (c.id, c.main, c.link.password)).collect();
+            assert_eq!(left, [("n2".to_string(), to_second, "other-pw".to_string())]);
+            assert_eq!(nextcloud_accounts(&core).await, [dav_base(&second)]);
+            assert_eq!(base_for(&core, "m").await.as_deref(), Some(second.as_str()));
+            let revoked = |s: &Mutex<Vec<String>>| {
+                lock(s).iter().filter(|l| l.starts_with("DELETE")).cloned().collect::<Vec<_>>()
+            };
+            assert_eq!(revoked(&old_seen), ["DELETE /ocs/v2.php/core/apppassword me:app-pw"]);
+            assert!(revoked(&second_seen).is_empty());
+        }
     }
 
     async fn nextcloud_accounts(core: &Core) -> Vec<String> {

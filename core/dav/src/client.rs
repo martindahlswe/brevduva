@@ -6,6 +6,7 @@
 //! names in its answers (the principal, the homes, collections, objects) are used only on the same origin as the request
 //! they came from: the password is never sent to another server because an answer pointed there.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use base64::Engine;
@@ -31,12 +32,50 @@ pub fn fail(status: u16, message: impl Into<String>) -> DavError {
     DavError { status, message: message.into(), unreachable: false }
 }
 
+const TOO_LARGE: &str = "The server sent more data than this answer can hold.";
+
+impl DavError {
+    /// The answer was larger than this request reads.
+    pub fn too_large(&self) -> bool {
+        self.message == TOO_LARGE
+    }
+}
+
 const MAX_XML: usize = 4 * 1024 * 1024;
 pub const MAX_DATA: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 pub const DATA_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// The address as typed, as a URL: https:// added when left out, no user name or password in it.
+/// A host on this machine or the local network, where plain http is accepted (a server at home, a test instance): an
+/// address that is not used on the internet, a name without a dot (only the local network knows those), or one of the
+/// endings kept for local networks.
+pub fn local_host(h: &str) -> bool {
+    let h = h.to_ascii_lowercase();
+    if let Ok(ip) = h.parse::<Ipv4Addr>() {
+        let [a, b, ..] = ip.octets();
+        // 100.64.0.0/10 is what VPNs between your own computers use (Tailscale)
+        return ip.is_loopback() || ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b));
+    }
+    if let Some(ip) = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+        return ip
+            .parse::<Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local());
+    }
+    !h.is_empty() && !h.contains(['.', ':'])
+        || [".local", ".lan", ".home.arpa", ".internal", ".localhost"].iter().any(|end| h.ends_with(end))
+}
+
+/// Whether signing in at this address would send the password unencrypted over the internet: plain http to a host that
+/// isn't on this machine or the local network.
+pub fn unencrypted(url: &Url) -> bool {
+    url.scheme() != "https" && !local_host(url.host_str().unwrap_or_default())
+}
+
+/// What a saved server with such an address is answered: nothing is sent to it.
+pub const SAVED_UNENCRYPTED: &str = "This server was saved with an http:// address. Over plain http your password would travel unencrypted, so Brevduva does not sign in to it. Disconnect it under Settings and connect it again with its https:// address.";
+
+/// The address as typed, as a URL: https:// added when left out, no user name or password in it, and plain http only on
+/// the local network.
 pub fn dav_url(input: &str) -> Result<String, DavError> {
     let mut s = input.trim().to_string();
     let has_scheme = s.find("://").is_some_and(|i| {
@@ -56,6 +95,12 @@ pub fn dav_url(input: &str) -> Result<String, DavError> {
     }
     if !u.username().is_empty() || u.password().is_some() {
         return Err(fail(400, "Leave the user name and password out of the address."));
+    }
+    if unencrypted(&u) {
+        return Err(fail(
+            400,
+            "Use https:// for a server on the internet: over plain http your password would travel unencrypted.",
+        ));
     }
     u.set_fragment(None);
     Ok(u.to_string())
@@ -283,9 +328,13 @@ fn client() -> reqwest::Client {
         .clone()
 }
 
-/// One request; redirects are followed (for /.well-known) only on the same origin (scheme, host and port).
+/// One request; redirects are followed (for /.well-known) only on the same origin (scheme, host and port). Nothing is
+/// sent over plain http to a server on the internet, wherever the address came from.
 pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response, DavError> {
     let mut u = Url::parse(url).map_err(|_| fail(400, "That is not a web address."))?;
+    if unencrypted(&u) {
+        return Err(fail(502, SAVED_UNENCRYPTED));
+    }
     let http = client();
     for hop in 0.. {
         let mut rb = http
@@ -368,7 +417,7 @@ async fn read_body(mut r: reqwest::Response, max: usize, host: &str) -> Result<S
         match r.chunk().await {
             Ok(Some(c)) => {
                 if buf.len() + c.len() > max {
-                    return Err(fail(502, "The server sent more data than this answer can hold."));
+                    return Err(fail(502, TOO_LARGE));
                 }
                 buf.extend_from_slice(&c);
             }
@@ -1121,6 +1170,103 @@ mod tests {
         // other folds, and bytes that are not UTF-8 at all, are left as they were
         assert_eq!(super::text_of(b"A:b\r\n c"), "A:b\r\n c");
         assert_eq!(super::text_of(b"A:\xe5\r\n x"), "A:\u{fffd}\r\n x");
+    }
+
+    #[test]
+    fn plain_http_is_only_for_the_local_network() {
+        for ok in [
+            "https://dav.example.com/",
+            "dav.example.com",
+            "http://localhost:5232/",
+            "http://127.0.0.1/dav",
+            "http://192.168.1.5:8080/",
+            "http://nas.local/",
+            "http://[::1]:5232/",
+            "http://nas:5232/",
+            "http://nas.home.arpa/",
+            "http://100.101.102.103/",
+            "http://169.254.7.7/",
+            "http://[fd12:3456::7]/",
+            "http://[fe80::1]/",
+        ] {
+            assert!(super::dav_url(ok).is_ok(), "{ok}");
+        }
+        for no in [
+            "http://dav.example.com/",
+            "HTTP://dav.example.com:8080/dav",
+            "http://93.184.215.14/",
+            "http://192.168.1.5.example.com/",
+            "http://10.example.com/",
+            "http://nas.example/",
+            "http://100.128.0.1/",
+            "http://172.32.0.1/",
+            "http://1572395042/", // 93.184.215.34 as one number
+            "http://[2606:2800:220:1::1]/",
+            "http://lan.example.com/",
+        ] {
+            let e = super::dav_url(no).unwrap_err();
+            assert!(e.status == 400 && e.message.starts_with("Use https://"), "{no}: {e}");
+        }
+    }
+
+    /// Whatever address a request is for (one saved earlier, one a server named), nothing goes out over plain http.
+    #[tokio::test]
+    async fn no_request_goes_to_the_internet_over_plain_http() {
+        let c = super::Creds { username: "me".into(), password: "pw".into() };
+        // .invalid is never found: a request tried would say the server couldn't be reached
+        let e = super::request(&c, "http://dav.example.invalid/x", super::Request::new("GET")).await.err().unwrap();
+        assert_eq!((e.message.as_str(), e.unreachable), (super::SAVED_UNENCRYPTED, false));
+        assert!(
+            super::discover(&c, "http://dav.example.invalid/").await.unwrap_err().message.starts_with("Use https://")
+        );
+    }
+
+    /// Addresses a server names in its answers are used only on its own origin, and a redirect elsewhere is not followed.
+    #[tokio::test]
+    async fn the_password_stays_at_the_server_it_was_entered_for() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn server(
+            answer: impl Fn(&str) -> String + Send + 'static,
+        ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+            let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = n.clone();
+            tokio::spawn(async move {
+                while let Ok((mut tcp, _)) = l.accept().await {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut buf = vec![0; 65536];
+                    let got = tcp.read(&mut buf).await.unwrap_or(0);
+                    let _ = tcp.write_all(answer(&String::from_utf8_lossy(&buf[..got])).as_bytes()).await;
+                }
+            });
+            (base, n)
+        }
+        let (other, asked) =
+            server(|_| "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()).await;
+        let c = super::Creds { username: "me".into(), password: "pw".into() };
+        // the principal and the homes of another server
+        for (principal, home) in [
+            (format!("{other}/me/"), "/h/".to_string()),
+            ("/me/".into(), format!("{other}/h/")),
+            ("/me/".into(), "http://dav.example.invalid/h/".into()),
+        ] {
+            let (base, _) = server(move |_| {
+                let body = format!("<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>{principal}</d:href></d:current-user-principal><c:calendar-home-set><d:href>{home}</d:href></c:calendar-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>");
+                format!("HTTP/1.1 207 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            })
+            .await;
+            assert_eq!(super::discover(&c, &base).await.unwrap_err().status, 400);
+        }
+        // a redirect to another server, or to plain http on the internet
+        for to in [format!("{other}/dav/"), "http://dav.example.invalid/dav/".into()] {
+            let (base, _) = server(move |_| {
+                format!("HTTP/1.1 301 X\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            })
+            .await;
+            assert_eq!(super::discover(&c, &base).await.unwrap_err().status, 400);
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]

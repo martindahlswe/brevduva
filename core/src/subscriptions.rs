@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::compose::In;
 use crate::contacts::{Col, refuse, text};
-use crate::dav::events;
+use crate::dav::events::{self, Budget};
 use crate::store::rusqlite::params;
 use crate::{Core, Error, Refusal, store};
 
@@ -81,6 +81,8 @@ async fn fetch(url: &str) -> Result<String, Error> {
     let host = host_of(url);
     let client = reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
+        // a feed's address may be secret: the server it redirects to isn't told it
+        .referer(false)
         .redirect(reqwest::redirect::Policy::custom(|a| {
             let downgrade = a.previous().last().is_some_and(|p| p.scheme() == "https") && a.url().scheme() != "https";
             if a.previous().len() >= 5 || downgrade { a.stop() } else { a.follow() }
@@ -196,11 +198,12 @@ impl Core {
             return Err(refuse(Refusal::Conflict, "You already subscribe to this calendar."));
         }
         let ics = fetch(&url).await?;
-        let objects = objects_of(&url, &ics)?;
+        let (feed, name_of_feed) = (url.clone(), feed_name(&ics));
+        let objects = crate::blocking(move || objects_of(&feed, &ics)).await??;
         let name = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
-            .or_else(|| feed_name(&ics))
+            .or(name_of_feed)
             .unwrap_or_else(|| host_of(&url));
         let (account, collection, now) = (store::new_id(), store::new_id(), store::now_ms());
         let color = COLORS[(count as usize) % COLORS.len()].to_string();
@@ -289,7 +292,8 @@ impl Core {
             return Ok(());
         }
         let ics = fetch(&cal.url).await?;
-        let objects = objects_of(&cal.url, &ics)?;
+        let feed = cal.url.clone();
+        let objects = crate::blocking(move || objects_of(&feed, &ics)).await??;
         self.keep_feed(&cal.id, objects).await
     }
 
@@ -304,10 +308,11 @@ impl Core {
             })
             .await?;
         let mut there = std::collections::HashSet::new();
+        let mut budget = Budget::default();
         for (url, etag, data) in &objects {
             there.insert(url.clone());
             if have.get(url) != Some(etag) {
-                self.store_object(cal_id, url, etag, data).await?;
+                self.store_object_by(cal_id, url, etag, data, &mut budget).await?;
             }
         }
         let gone: Vec<String> = have.into_keys().filter(|u| !there.contains(u)).collect();
@@ -354,6 +359,34 @@ mod tests {
         assert_eq!(o, objects_of("https://example.com/h.ics", FEED).unwrap(), "the same feed gives the same objects");
         assert_eq!(feed_name(FEED).as_deref(), Some("Helgdagar"));
         assert!(objects_of("https://example.com/h.ics", "<html>nope</html>").is_err());
+    }
+
+    /// A feed that moved is read where it is now, and that server isn't told the address it came from.
+    #[tokio::test]
+    async fn a_redirect_does_not_pass_the_feeds_address_on() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (from, to) = (
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        );
+        let url = format!("http://{}/secret-token/h.ics", from.local_addr().unwrap());
+        let next = format!("http://{}/h.ics", to.local_addr().unwrap());
+        let serve = |l: tokio::net::TcpListener, answer: String| {
+            tokio::spawn(async move {
+                let (mut tcp, _) = l.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    assert!(tcp.read_buf(&mut head).await.unwrap() > 0);
+                }
+                tcp.write_all(answer.as_bytes()).await.unwrap();
+                String::from_utf8_lossy(&head).into_owned()
+            })
+        };
+        serve(from, format!("HTTP/1.1 302 X\r\nLocation: {next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        let head =
+            serve(to, format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}", FEED.len()));
+        assert_eq!(fetch(&url).await.unwrap(), FEED);
+        assert!(!head.await.unwrap().contains("secret-token"));
     }
 
     /// A subscribed calendar is listed with the calendars (read-only), not with the connections, and goes with Remove.

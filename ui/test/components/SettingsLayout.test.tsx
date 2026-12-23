@@ -223,3 +223,16 @@ test("the mail server name, folded away, opens to say it couldn't be loaded", as
   assert.ok(within(foldOf("Mail server name")).getByText(/Couldn't load this: No answer/));
   assert.ok(within(foldOf("Mail server name")).getByRole("button", { name: "Try again" }));
 });
+
+// ---------------------------------------------------------------- Calendars and contacts
+
+test("a calendar server that isn't signed in to says why, and can be disconnected", async () => {
+  const error = "This server was saved with an http:// address. Over plain http your password would travel unencrypted, so Brevduva does not sign in to it. Disconnect it under Settings and connect it again with its https:// address.";
+  const server = (id: string, name: string, error: string | null) => ({ id, name, url: `https://${id}.example.com/`, username: "anna", useNextcloud: false, error, calendars: [], addressBooks: [] });
+  mockApi({ ...BASE, "GET /dav/accounts": [server("a", "Old server", error), server("b", "Good server", null)] });
+  show(<ShowSettings start={{ kind: "dav" }} />);
+  const card = (await screen.findByRole("heading", { name: "Old server" })).closest("section")!;
+  assert.equal(within(card).getByRole("alert").textContent, error);
+  assert.ok(within(card).getByRole("button", { name: "Disconnect…" }));
+  absent(within(screen.getByRole("heading", { name: "Good server" }).closest("section")!).queryByRole("alert"));
+});
