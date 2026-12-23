@@ -216,9 +216,29 @@ async fn submission_address(domain: &str) -> Option<String> {
 
 // ------------------------------------------------------------------ the rows for found keys
 
-/// Where a stored key came from, ranked: imported or made here first, then a provider's directory, then Autocrypt.
-pub(crate) const ORIGIN_RANK: &str =
-    "case json_extract(k.info, '$.origin') when 'wkd' then 1 when 'autocrypt' then 2 else 0 end";
+/// Where a stored key came from for the address in the query's parameter `address` ("?1"), ranked: imported or made
+/// here first, then a provider's directory, then Autocrypt.
+pub(crate) fn origin_rank(address: &str) -> String {
+    format!(
+        "case when {} then 2 when json_extract(k.info, '$.origin') = 'wkd' then 1 else 0 end",
+        from_mail_sql(address)
+    )
+}
+
+/// Whether nothing but their mail says that key `k` is this address's: a key kept from mail, or one a provider's
+/// directory has for another of its addresses only (`info.fromMail` names those that came with mail).
+fn from_mail_sql(address: &str) -> String {
+    format!(
+        "(coalesce(json_extract(k.info, '$.origin'), '') = 'autocrypt'
+          or exists (select 1 from json_each(k.info, '$.fromMail') where value = {address}))"
+    )
+}
+
+/// The addresses of a key that only came with mail, though the key itself was found in a provider's directory.
+pub(crate) fn from_mail(info: &Value) -> Vec<String> {
+    let list = info.get("fromMail").and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
 
 fn peer_of(info: &Value) -> PeerState {
     let n = |k: &str| info.get(k).and_then(Value::as_i64).unwrap_or(0);
@@ -363,16 +383,17 @@ impl Core {
     }
 
     /// Stores a key found for someone (one address). A key already stored by other means stays as it is; one found
-    /// the same way before gets this address added to its others.
+    /// the same way before gets this address added to its others. One that came with their mail and is then found in
+    /// their provider's directory counts as found there, for that address: its others stay ones from mail.
     async fn save_found_key(&self, account_id: &str, k: &ParsedKey, origin: &str) -> Result<(), Error> {
         let (a, k, origin, now) = (account_id.to_string(), k.clone(), origin.to_string(), now_ms());
         self.read(move |c| {
             let tx = c.transaction()?;
-            let found: Option<(String, Option<String>, String)> = tx
+            let found: Option<(String, Option<String>, String, String)> = tx
                 .query_row(
-                    "select id, json_extract(info, '$.origin'), emails from crypto_keys where account_id = ?1 and kind = ?2 and fingerprint = ?3",
+                    "select id, json_extract(info, '$.origin'), emails, info from crypto_keys where account_id = ?1 and kind = ?2 and fingerprint = ?3",
                     params![a, k.kind.as_str(), k.fingerprint],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
             let emails = serde_json::to_string(&k.emails).unwrap_or_else(|_| "[]".into());
@@ -387,7 +408,27 @@ impl Core {
                         ],
                     )?;
                 }
-                Some((id, o, had)) if o.as_deref() == Some(origin.as_str()) => {
+                // found in a directory before, and now with mail: that only adds an address, one from mail
+                Some((id, Some(o), had, info)) if o == "wkd" && origin == "autocrypt" => {
+                    let mut all: Vec<String> = serde_json::from_str(&had).unwrap_or_default();
+                    let mut info: Value = serde_json::from_str(&info).unwrap_or_else(|_| json!({}));
+                    let mut mail = from_mail(&info);
+                    for e in &k.emails {
+                        if !all.contains(e) {
+                            all.push(e.clone());
+                            mail.push(e.clone());
+                        }
+                    }
+                    if k.emails.iter().any(|e| mail.contains(e)) {
+                        set_peer(&mut info, &peer_of(&k.info));
+                        info["fromMail"] = json!(mail);
+                        tx.execute(
+                            "update crypto_keys set emails = ?2, info = ?3 where id = ?1 and json_extract(info, '$.revoked') is not 1",
+                            params![id, json!(all).to_string(), info.to_string()],
+                        )?;
+                    }
+                }
+                Some((id, Some(o), had, old)) if o == origin || (o == "autocrypt" && origin == "wkd") => {
                     // the key found for another of its addresses keeps those too (an alias doesn't take the key away)
                     let mut all: Vec<String> = serde_json::from_str(&had).unwrap_or_default();
                     for e in &k.emails {
@@ -395,10 +436,20 @@ impl Core {
                             all.push(e.clone());
                         }
                     }
+                    let mut info = k.info.clone();
+                    if origin == "wkd" {
+                        let old: Value = serde_json::from_str(&old).unwrap_or(Value::Null);
+                        let mut mail = if o == "autocrypt" { all.clone() } else { from_mail(&old) };
+                        mail.retain(|e| !k.emails.contains(e));
+                        if !mail.is_empty() {
+                            set_peer(&mut info, &peer_of(&old));
+                            info["fromMail"] = json!(mail);
+                        }
+                    }
                     let emails = serde_json::to_string(&all).unwrap_or_else(|_| "[]".into());
                     tx.execute(
                         "update crypto_keys set emails = ?2, name = ?3, public_data = ?4, info = ?5, can_sign = ?6, can_encrypt = ?7, not_before = ?8, not_after = ?9 where id = ?1 and json_extract(info, '$.revoked') is not 1",
-                        params![id, emails, k.name, k.public_data, k.info.to_string(), k.can_sign, k.can_encrypt, k.not_before, k.not_after],
+                        params![id, emails, k.name, k.public_data, info.to_string(), k.can_sign, k.can_encrypt, k.not_before, k.not_after],
                     )?;
                 }
                 Some(_) => {}
@@ -413,8 +464,11 @@ impl Core {
         let (a, addr) = (account_id.to_string(), addr.to_string());
         self.read(move |c| {
             c.query_row(
-                "select id, fingerprint, info from crypto_keys k where account_id = ?1 and kind = 'pgp' and json_extract(info, '$.origin') = 'autocrypt'
-                   and exists (select 1 from json_each(k.emails) where value = ?2) order by created_at desc limit 1",
+                &format!(
+                    "select id, fingerprint, info from crypto_keys k where account_id = ?1 and kind = 'pgp' and {}
+                       and exists (select 1 from json_each(k.emails) where value = ?2) order by created_at desc limit 1",
+                    from_mail_sql("?2")
+                ),
                 params![a, addr],
                 |r| Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or(Value::Null))),
             )
@@ -462,6 +516,8 @@ impl Core {
                     }
                     None => false,
                 };
+                // (a key that is of no use, revoked say, isn't asked for again and again)
+                let saved = saved && core.pgp_reach(&a).await.is_ok_and(|(r, _)| r == Reach::Key);
                 let mut l = lookups().lock().unwrap_or_else(|p| p.into_inner());
                 if saved {
                     l.remove(&a);
@@ -475,12 +531,14 @@ impl Core {
     /// How `addr` can be reached with OpenPGP, and where its key came from.
     pub(crate) async fn pgp_reach(&self, addr: &str) -> Result<(Reach, Option<String>), Error> {
         let a = addr.to_lowercase();
+        let address = a.clone();
         let rows: Vec<(Option<i64>, Option<i64>, String)> = self
             .read(move |c| {
                 c.prepare(&format!(
                     "select not_before, not_after, info from crypto_keys k where k.kind = 'pgp' and k.can_encrypt
                        and exists (select 1 from json_each(k.emails) where value = ?1)
-                     order by k.has_private desc, k.from_message, {ORIGIN_RANK}, k.created_at desc, k.rowid desc"
+                     order by k.has_private desc, k.from_message, {}, k.created_at desc, k.rowid desc",
+                    origin_rank("?1")
                 ))?
                 .query_map([a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect()
@@ -493,7 +551,10 @@ impl Core {
             return Ok((Reach::None, None));
         };
         let info: Value = serde_json::from_str(&info).unwrap_or(Value::Null);
-        let origin = info.get("origin").and_then(Value::as_str).map(str::to_string);
+        let origin = match from_mail(&info).contains(&address) {
+            true => Some("autocrypt".to_string()),
+            false => info.get("origin").and_then(Value::as_str).map(str::to_string),
+        };
         let reach = match origin.as_deref() {
             Some("autocrypt") if !autocrypt::encouraged(&peer_of(&info)) => Reach::Stale,
             Some("autocrypt") => Reach::Unverified,
@@ -522,6 +583,16 @@ impl Core {
         if let Err(e) = self.autocrypt_from(account_id, folder_special, raw).await {
             crate::note!("autocrypt: {e}");
         }
+    }
+
+    /// Whether the account's receiving server says that a message with these headers may be forged.
+    async fn failed_checks(&self, account_id: &str, head: &str, from: &str) -> Result<bool, Error> {
+        use crate::mail::{auth, headers};
+        let block = mime::latin1_bytes(head);
+        let results = headers::raw_headers(&block, "Authentication-Results");
+        let spf = headers::raw_header(&block, "Received-SPF");
+        let a = auth::parse_auth(&results, spf.as_deref(), &self.trusted_authserv_ids(account_id).await?);
+        Ok(!auth::auth_warnings(&a, from.rsplit('@').next().unwrap_or_default()).is_empty())
     }
 
     async fn autocrypt_from(&self, account_id: &str, folder_special: Option<&str>, raw: &[u8]) -> Result<(), Error> {
@@ -565,6 +636,11 @@ impl Core {
             })
             .await?;
         if own {
+            return Ok(());
+        }
+        // mail that failed the receiving server's checks is not from who it says: its key isn't theirs, nor does it
+        // tell whether they still use the one they had
+        if self.failed_checks(account_id, &head, &from).await? {
             return Ok(());
         }
         let now = now_ms();
@@ -1271,6 +1347,85 @@ mod tests {
         core.note_autocrypt(&other, None, &m).await;
         for a in [&account, &other] {
             assert_eq!(core.keys(a).await.unwrap()["contacts"].as_array().unwrap().len(), 1, "{a}");
+        }
+    }
+
+    fn lookup_running(addr: &str) {
+        lookups().lock().unwrap().insert(addr.into(), Lookup::Pending);
+    }
+
+    fn found_in_directory(g: &pgp::Generated, addr: &str) -> ParsedKey {
+        let data = pgp::autocrypt_keydata(&g.key.public_data, addr).unwrap();
+        let mut k = pgp::public_key_for(&data, addr, true).unwrap();
+        set_origin(&mut k, "wkd");
+        k
+    }
+
+    fn key_header(g: &pgp::Generated, addr: &str) -> String {
+        autocrypt::emit(addr, true, &pgp::autocrypt_keydata(&g.key.public_data, addr).unwrap())
+    }
+
+    /// A key that only came with mail doesn't stop the search for one in the provider's directory; found there too, it
+    /// counts as found, for the address it was found for and no other.
+    #[tokio::test]
+    async fn a_key_from_mail_is_still_looked_up() {
+        let (core, account, _dir) = core_with_account().await;
+        let (one, two) = ("one@lookup.example.net", "two@lookup.example.net");
+        let g = pgp::pgp_generate("Bob", &[one.into(), two.into()], "bobs passphrase").unwrap();
+        for (addr, day) in [(one, 1), (two, 2)] {
+            let date = format!("Wed, 0{day} May 2024 10:00:00 +0000");
+            core.note_autocrypt(&account, None, &message(addr, &date, Some(&key_header(&g, addr)))).await;
+            assert_eq!(core.pgp_reach(addr).await.unwrap().0, Reach::Unverified);
+        }
+        lookup_running(one);
+        let s = core.security(&account, None, Some(one)).await.unwrap();
+        assert_eq!(
+            (&s["looking"], &s["recipients"][0]["looking"], &s["suggest"]),
+            (&json!(true), &json!(true), &Value::Null)
+        );
+        core.save_found_key(&account, &found_in_directory(&g, one), "wkd").await.unwrap();
+        assert_eq!(core.pgp_reach(one).await.unwrap(), (Reach::Key, Some("wkd".into())));
+        assert_eq!(core.pgp_reach(two).await.unwrap(), (Reach::Unverified, Some("autocrypt".into())));
+        let s = core.security(&account, None, Some(one)).await.unwrap();
+        assert_eq!((&s["looking"], &s["suggest"]), (&json!(false), &json!("pgp")), "found: nothing more to look for");
+        // mail from the other address changes nothing about either
+        core.note_autocrypt(
+            &account,
+            None,
+            &message(two, "Fri, 03 May 2024 10:00:00 +0000", Some(&key_header(&g, two))),
+        )
+        .await;
+        assert_eq!(core.pgp_reach(one).await.unwrap().0, Reach::Key);
+        assert_eq!(core.pgp_reach(two).await.unwrap().0, Reach::Unverified);
+        // nor does its key vouch for the other address's signatures
+        assert_eq!(core.known_keys().await.unwrap()[0].emails, [one]);
+        core.save_found_key(&account, &found_in_directory(&g, two), "wkd").await.unwrap();
+        assert_eq!(core.pgp_reach(two).await.unwrap().0, Reach::Key);
+        assert_eq!(core.pgp_reach(one).await.unwrap().0, Reach::Key);
+        lookups().lock().unwrap().remove(one);
+    }
+
+    /// No key is kept from mail that the account's receiving server says may be forged; from mail that passed, or that
+    /// nothing is known about, it is.
+    #[tokio::test]
+    async fn no_key_is_kept_from_mail_that_failed_the_checks() {
+        let (core, account, _dir) = core_with_account().await;
+        core.set_authserv(&account, json!({ "ids": "mx.example.com" })).await.unwrap();
+        for (n, (results, kept)) in [
+            ("Authentication-Results: mx.example.com; dmarc=fail header.from=example.net\r\n", false),
+            ("Authentication-Results: mx.example.com; dmarc=pass header.from=example.net\r\n", true),
+            ("Authentication-Results: elsewhere.test; dmarc=fail header.from=example.net\r\n", true),
+            ("", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let addr = format!("bob{n}@example.net");
+            let g = pgp::pgp_generate("Bob", std::slice::from_ref(&addr), "bobs passphrase").unwrap();
+            let mut raw = results.as_bytes().to_vec();
+            raw.extend(message(&addr, "Wed, 01 May 2024 10:00:00 +0000", Some(&key_header(&g, &addr))));
+            core.note_autocrypt(&account, None, &raw).await;
+            assert_eq!(core.pgp_reach(&addr).await.unwrap().0 != Reach::None, kept, "{results}");
         }
     }
 }
