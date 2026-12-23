@@ -18,6 +18,31 @@ All notable changes to Brevduva are documented here. The format follows
 - The check of links in a mail reads every web address the way it is opened, however it is written.
 - Address fields: a complete address you type is added as you typed it when you press Enter or Tab. Use the arrow keys
   or click to choose a suggestion instead.
+- Forwarding an encrypted message starts out encrypted, as a reply does. Answers to encrypted mail with a hidden
+  subject keep the subject hidden.
+- Signed mail shows exactly the part that was signed. With several layers of encryption or signatures, the least good
+  result is shown.
+- Encryption keys that only came with mail are also looked up in the provider's directory, when looking up keys is on.
+- Links that don't go where they say open only from the warning above the message, after a question.
+- Names, addresses and file names always show in the right order, whatever characters they contain.
+- Files saved from mail are marked as downloaded, so macOS and Windows ask before opening a program.
+- Sender checks count only when they surely come from your own mail server. In a new or nearly empty account, senders
+  can show as not checked until enough mail has arrived. Settings says when that is so, and you can enter the server's
+  name there.
+- Smart features leave out, or warn about, mail whose sender may be forged, and handle messages with very long unbroken
+  text.
+- Mail whose formatting would take unreasonably much memory is shown as plain text.
+- A folder with messages that the server describes wrongly is synced all the same.
+- Invitations: your answer is read the same way everywhere, however the invitation is written.
+- Calendar and contacts servers on the internet must use https, as Nextcloud already had to. Servers on your own network
+  can still use http, Nextcloud too, now also under a short name such as `nas` or a VPN address. A server on the
+  internet saved with http stays in Settings with a message: disconnect it and add it again with https. Changes to its
+  calendars and contacts that weren't sent yet are lost then.
+- Events with extremely demanding repeat rules or time zones no longer slow the app down, and calendars with unusually
+  large time zones are refused with a clear message.
+- One very large contact card no longer keeps the rest of the address book from being copied.
+- Changing the Nextcloud address signs out of the old Nextcloud.
+- On macOS, Brevduva always starts, even if another program is in the way of its start signal.
 
 ## [1.7.2] - 2026-12-22
 

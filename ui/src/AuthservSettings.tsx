@@ -37,6 +37,9 @@ export function AuthservSettings({ account }: { account: AccountSummary }) {
         {t("The name your own mail server writes when it checks a sender (SPF, DKIM and DMARC). Only results with this name are believed when the app decides whether a sender is who they say, for example before loading images by themselves, updating an invitation or offering one-click unsubscribe. A wrong name would let senders vouch for themselves, so only enter the name your mail provider gives.")}
       </p>
       {st && st.environment.length > 0 && <p className="hint">{t("Set on this computer by the BREVDUVA_AUTHSERV_ID environment variable ({names}), which decides over this setting.", { names: st.environment.join(", ") })}</p>}
+      {st && st.host && st.trusted.length === 0 && (
+        <p className="hint">{t("Not confirmed yet: recent mail in your Inbox doesn't show that your mail server writes the name {host}. Until it does, senders show as not checked, and only failed checks give a warning. If your mail provider gives another name, enter it here.", { host: st.host })}</p>
+      )}
       <Field label={t("Mail server name")} hint={st ? t("Leave it empty to use the incoming mail server's name ({host}). Separate several names with commas.", { host: st.host }) : undefined}>
         <input className="w-medium" placeholder={st?.host || "mx.example.com"} value={text} disabled={busy || !st} spellCheck={false} autoComplete="off"
           aria-invalid={!valid || undefined} onChange={(e) => setText(e.target.value)} />

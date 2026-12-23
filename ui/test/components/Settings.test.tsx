@@ -127,6 +127,17 @@ test("Account and servers: the name and a server changed together bring up one s
   assert.equal(screen.getAllByRole("group", { name: "Unsaved changes" }).length, 1);
 });
 
+test("Account and servers: a mail server name that mail hasn't confirmed yet is said to be so", async () => {
+  mockApi(accountRoutes);
+  const { unmount } = show(<ShowSettings start={{ kind: "account", id: "acc1", tab: "account" }} />);
+  await screen.findByText(/Not confirmed yet: .* writes the name imap\.example\.com/);
+  unmount();
+  mockApi({ "GET /accounts/acc1/authserv": { ids: [], host: "imap.example.com", environment: [], suggestion: null, trusted: ["imap.example.com"] } });
+  show(<ShowSettings start={{ kind: "account", id: "acc1", tab: "account" }} />);
+  await screen.findByText(/Leave it empty to use the incoming mail server's name \(imap/);
+  assert.equal(screen.queryByText(/Not confirmed yet/), null);
+});
+
 test("Account and servers: a mail server name typed and not saved is asked about before leaving the page", async () => {
   mockApi(accountRoutes);
   show(<ShowSettings start={{ kind: "account", id: "acc1", tab: "account" }} />);
