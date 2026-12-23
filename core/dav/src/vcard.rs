@@ -397,8 +397,7 @@ fn join_soft_breaks(t: &str) -> std::borrow::Cow<'_, str> {
         let l = raw.strip_suffix('\r').unwrap_or(raw);
         // a folded line goes on with the property it belongs to
         if !soft && !l.starts_with([' ', '\t']) {
-            let head = l.split(':').next().unwrap_or("");
-            qp = head.to_ascii_uppercase().contains("QUOTED-PRINTABLE");
+            qp = parse_line(l).is_some_and(|l| is_qp(&l));
         }
         soft = qp && l.ends_with('=');
         if soft {
