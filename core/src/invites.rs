@@ -637,6 +637,10 @@ impl Core {
         if organized_by(&parsed.events, mine) {
             return Ok(skipped("you organized this", uid));
         }
+        let t = text.to_string();
+        if crate::blocking(move || events::too_costly(&t)).await? {
+            return Ok(skipped(TOO_COSTLY, uid));
+        }
         let cancel = method == "CANCEL";
         let seq = parsed.events.iter().map(|e| e.sequence).fold(0, i64::max).min(1_000_000);
         // only some occurrences of a series (RECURRENCE-ID): put into the stored series, not in its place
@@ -715,7 +719,9 @@ impl Core {
         let obj = match &tagged {
             // a single occurrence that is no newer than what is stored: nothing to merge
             Some((existing, _)) if !rid.is_empty() => {
-                match events::merge_occurrences(existing, &obj, cancel, force).map_err(crate::calendar::ical_refused)? {
+                let was = existing.clone();
+                let merged = crate::blocking(move || events::merge_occurrences(&was, &obj, cancel, force)).await?;
+                match merged.map_err(crate::calendar::ical_refused)? {
                     Some(o) => o,
                     None => return Ok(skipped("your calendar already has this version", uid)),
                 }
@@ -1380,7 +1386,8 @@ impl Core {
             return Ok(Value::Null);
         };
         let e = &parsed.events[0];
-        let (start_at, end_at) = ics::moments(text);
+        let t = text.clone();
+        let (start_at, end_at) = crate::blocking(move || ics::moments(&t)).await?;
         let seq = parsed.events.iter().map(|e| e.sequence).fold(0, i64::max);
         let link = self.get_link(&m.account_id).await?;
         let (acc, uid, rid) = (m.account_id.clone(), e.uid.clone(), occurrence_key(&parsed.events));
@@ -1558,6 +1565,7 @@ impl Core {
 
 const NOT_SCHEDULING: &str =
     "not sent as an invitation (a calendar file, or a mismatched method); use Add to calendar to add it";
+const TOO_COSTLY: &str = "its repeat rules and time zones take too long to work out";
 const UNCONFIRMED_SENDER: &str = "the sender is not confirmed by your mail server; use Add to calendar to add it";
 const OTHER_ORGANIZER: &str = "the event in your calendar has another organizer; use Add to calendar to replace it";
 const OTHER_ORGANIZER_ANSWER: &str = "The event in your calendar has another organizer than this invitation, so it is not answered from here. Answer it in the calendar instead.";
@@ -2331,6 +2339,62 @@ mod importing {
              --b\r\nContent-Type: text/calendar; charset=utf-8; method={method}\r\n\r\n{ics}--b--\r\n"
         )
         .into_bytes()
+    }
+
+    /// An invitation in a time zone described by `parts` parts with this rule.
+    fn in_zone(uid: &str, parts: usize, rule: &str) -> String {
+        let part = format!(
+            "BEGIN:STANDARD\r\nDTSTART:20230201T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nRRULE:{rule}\r\nEND:STANDARD\r\n"
+        );
+        invitation("REQUEST", uid, 0, "")
+            .replace(
+                "BEGIN:VEVENT",
+                &format!("BEGIN:VTIMEZONE\r\nTZID:X\r\n{}END:VTIMEZONE\r\nBEGIN:VEVENT", part.repeat(parts)),
+            )
+            .replace("DTSTART:20261215T090000Z", "DTSTART;TZID=X:20261215T090000")
+            .replace("DTEND:20261215T100000Z", "DTEND;TZID=X:20261215T100000")
+    }
+    const COSTLY: &str = "FREQ=MONTHLY;INTERVAL=48;BYDAY=5MO";
+    const OCTOBER: &str = "FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10";
+
+    #[tokio::test]
+    async fn an_invitation_that_takes_too_long_to_work_out_is_not_added() {
+        let (dav, objects) = fake_caldav().await;
+        let (_dir, core) = core_with_calendar(dav, 1).await;
+        let bo = "bo@example.test";
+        for how in [How::Auto, How::Button] {
+            let r = import(&core, &in_zone("costly@example.test", 5, COSTLY), how, bo, true, true).await;
+            assert_eq!(said(&r), ("skipped", TOO_COSTLY.into()));
+        }
+        assert!(objects.lock().unwrap().is_empty());
+        let r = import(&core, &in_zone("plain@example.test", 5, OCTOBER), How::Auto, bo, true, true).await;
+        assert_eq!(said(&r), ("added", String::new()));
+    }
+
+    /// The banner still shows what such an invitation says, and the app goes on with other things meanwhile: here on
+    /// one thread, which a timer shares with it.
+    #[tokio::test]
+    async fn the_banner_of_a_costly_invitation_shows_its_plain_facts_and_blocks_nothing() {
+        let k = crate::testkit::kit().await;
+        k.imap.deliver("INBOX", &mail_with(&in_zone("costly@example.test", 5, COSTLY), "REQUEST"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        let id = k.number("select id from messages").await.to_string();
+        let core = k.core.clone();
+        let (begun, mut last) = (std::time::Instant::now(), std::time::Instant::now());
+        let mut longest = std::time::Duration::ZERO;
+        let mut asked = tokio::spawn(async move { core.message_invite(&id).await.unwrap() });
+        let v = loop {
+            tokio::select! {
+                v = &mut asked => break v.unwrap(),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(2)) => {}
+            }
+            longest = longest.max(last.elapsed());
+            last = std::time::Instant::now();
+        };
+        longest = longest.max(last.elapsed());
+        assert!(longest * 2 < begun.elapsed(), "held up for {longest:?} of {:?}", begun.elapsed());
+        let shown = v.to_string();
+        assert!(shown.contains("Planning") && shown.contains("bo@example.test"), "{shown}");
     }
 
     async fn queue_message(core: &Core) {

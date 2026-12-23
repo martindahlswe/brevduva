@@ -482,7 +482,8 @@ pub fn moments(text: &str) -> (Option<i64>, Option<i64>) {
         let d = ev.first("duration")?.duration().ok()?;
         Some(start? + d.to_seconds() * 1000)
     });
-    (start, end)
+    // (or what takes too long to work out)
+    if zones.check().is_err() { (None, None) } else { (start, end) }
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::events::PRODID;
+use crate::events::{Budget, PRODID};
 use crate::ical::{self, Comp, R, Time, Zones, refuse};
 
 /// A task as the Tasks view shows it.
@@ -97,9 +97,22 @@ fn todo_of(c: &Comp, z: &Zones) -> Todo {
 
 /// The tasks in one object (a repeating task once: its series, not each time).
 pub fn todos(data: &str) -> R<Vec<Todo>> {
+    todos_by(data, &mut Budget::default())
+}
+
+/// [`todos`] of one of many objects, which share what is left of `budget`. Tasks whose time zones take too long to work
+/// out are given without their times.
+pub fn todos_by(data: &str, budget: &mut Budget) -> R<Vec<Todo>> {
     let root = ical::parse(data)?;
-    let z = Zones::of(&root);
-    Ok(root.subs("vtodo").filter(|c| !c.has("recurrence-id")).map(|c| todo_of(c, &z)).collect())
+    let z = budget.zones(&root);
+    let mut list: Vec<Todo> = root.subs("vtodo").filter(|c| !c.has("recurrence-id")).map(|c| todo_of(c, &z)).collect();
+    budget.charge(&z);
+    if z.check().is_err() {
+        for t in &mut list {
+            (t.due, t.completed, t.created) = (None, None, None);
+        }
+    }
+    Ok(list)
 }
 
 fn stamp(c: &mut Comp) {
@@ -211,6 +224,9 @@ pub fn update_todo(data: &str, uid: &str, f: &TodoFields) -> R<String> {
         return refuse(404, "That task could not be found in its task list.");
     };
     apply(c, f, &z)?;
+    if f.due.is_some() {
+        z.check()?;
+    }
     stamp(c);
     Ok(root.to_ics())
 }

@@ -81,10 +81,16 @@ pub struct EventFields {
 /// A daily event over decades; past this a series is not expanded further.
 const MAX_STEPS: usize = 20_000;
 
-/// How much expanding one request may do, over all the objects it reads: steps through series, and time.
+/// The work ([`ical::Work`]) one request may do over all the objects it reads. Past it each object still gets
+/// SMALL_WORK, enough for an ordinary event with its time zone, so a few costly objects don't hide the rest.
+const REQUEST_WORK: u64 = 20 * ical::limits::MAX_OBJECT_WORK;
+const SMALL_WORK: u64 = 60_000;
+
+/// How much expanding one request may do, over all the objects it reads: steps through series, work, and time.
 pub struct Budget {
     steps: i64,
     until: Instant,
+    work: u64,
 }
 
 impl Default for Budget {
@@ -95,7 +101,19 @@ impl Default for Budget {
 
 impl Budget {
     pub fn new(steps: i64, ms: u64) -> Budget {
-        Budget { steps, until: Instant::now() + StdDuration::from_millis(ms) }
+        Budget { steps, until: Instant::now() + StdDuration::from_millis(ms), work: REQUEST_WORK }
+    }
+    /// The same work left, with steps and time afresh (for the next object, where each has its own).
+    pub fn renew(&mut self, steps: i64, ms: u64) {
+        *self = Budget { work: self.work, ..Budget::new(steps, ms) };
+    }
+    /// The zones of an object, which may take what is left here.
+    pub fn zones(&self, root: &Comp) -> Zones {
+        Zones::counted(root, ical::Work::up_to(self.work.clamp(SMALL_WORK, ical::limits::MAX_OBJECT_WORK)))
+    }
+    /// What an object read with these zones took.
+    pub fn charge(&mut self, z: &Zones) {
+        self.work = self.work.saturating_sub(z.work().done());
     }
     fn spend(&mut self) -> bool {
         self.steps -= 1;
@@ -405,9 +423,47 @@ pub fn expand(data: &str, from: i64, to: i64, budget: &mut Budget) -> R<Vec<Occu
 /// As [`expand`], reading repeat rules by `rules`: Nextcloud's server's for a calendar on a Nextcloud connection.
 pub fn expand_by(data: &str, from: i64, to: i64, budget: &mut Budget, rules: ical::Rules) -> R<Vec<Occurrence>> {
     let root = ical::parse(data)?;
-    let z = Zones::of(&root);
-    let all = vevents(&root);
+    let z = budget.zones(&root);
     let mut out = Vec::new();
+    let r = expand_in(&root, &z, from, to, budget, rules, &mut out);
+    budget.charge(&z);
+    if z.work().spent() {
+        // what was found before that stands
+        eprintln!("brevduva: a calendar object's repeat rules and time zones take too long to show it all");
+        return Ok(out);
+    }
+    r.map(|()| out)
+}
+
+/// The repeat rules and time zones of this object take more work than an object may, so its times can't be worked out.
+pub fn too_costly(data: &str) -> bool {
+    let Ok(root) = ical::parse(data) else { return false };
+    let z = Zones::of(&root);
+    let Ok((start, _)) = bounds_in(&root, &z) else { return z.work().spent() };
+    // the first year of it, as a calendar shows it
+    let from = start.unwrap_or(0);
+    let _ =
+        expand_in(&root, &z, from, from + 366 * DAY_MS, &mut Budget::default(), ical::Rules::Standard, &mut Vec::new());
+    z.work().spent()
+}
+
+/// The events overlapping [from, to) put into `out`, each only when it was worked out within what the object may take.
+fn expand_in(
+    root: &Comp,
+    z: &Zones,
+    from: i64,
+    to: i64,
+    budget: &mut Budget,
+    rules: ical::Rules,
+    out: &mut Vec<Occurrence>,
+) -> R<()> {
+    let all = vevents(root);
+    let mut add = |o: Occurrence| -> R<()> {
+        z.check()?;
+        z.work().spend((o.description.len() + o.location.len() + o.title.len()) as u64 / 64 + o.attendees.len() as u64);
+        out.push(o);
+        Ok(())
+    };
     let overlaps = |s: i64, e: i64| s < to && (e > from || (e == s && s >= from));
     let masters: Vec<usize> = all.iter().copied().filter(|&i| is_master(&root.comps[i])).collect();
     let exceptions: Vec<usize> = all.iter().copied().filter(|&i| !is_master(&root.comps[i])).collect();
@@ -429,12 +485,12 @@ pub fn expand_by(data: &str, from: i64, to: i64, budget: &mut Budget, rules: ica
         }
         // only the series' own changes: another series in the object may have changed an occurrence at the same time
         let mut rel = Related { by_id: Default::default(), ranges: Vec::new() };
-        relate(&root, &own, &z, &mut rel)?;
-        let Some(start) = start_of(m, &z)? else { return no_start() };
-        let end = end_of(m, &z)?;
+        relate(root, &own, z, &mut rel)?;
+        let Some(start) = start_of(m, z)? else { return no_start() };
+        let end = end_of(m, z)?;
         if !repeats(m)? {
             if overlaps(when(&start), when(&end)) {
-                out.push(occurrence(m, &start, &end, String::new(), false, Some(m))?);
+                add(occurrence(m, &start, &end, String::new(), false, Some(m))?)?;
             }
             continue;
         }
@@ -443,31 +499,31 @@ pub fn expand_by(data: &str, from: i64, to: i64, budget: &mut Budget, rules: ica
             // the slots skipped: only changed occurrences moved from there into the range are shown
             for &xi in &own {
                 let x = &root.comps[xi];
-                let Some(mut rid) = rid_of(x, &z)? else { continue };
+                let Some(mut rid) = rid_of(x, z)? else { continue };
                 if when(&rid) < when(&first) {
-                    let Some(xs) = start_of(x, &z)? else { return no_start() };
-                    let xe = end_of(x, &z)?;
+                    let Some(xs) = start_of(x, z)? else { return no_start() };
+                    let xe = end_of(x, z)?;
                     if overlaps(when(&xs), when(&xe)) {
-                        out.push(occurrence(x, &xs, &xe, rid.to_string(), true, Some(m))?);
+                        add(occurrence(x, &xs, &xe, rid.to_string(), true, Some(m))?)?;
                     }
                 }
             }
         }
-        let mut it = RecurExpansion::with_rules(m, &z, &first, rules)?;
+        let mut it = RecurExpansion::with_rules(m, z, &first, rules)?;
         let mut n = 0;
         let mut next = it.next()?;
         while let Some(mut nx) = next {
             if n >= MAX_STEPS || !budget.spend() {
                 break;
             }
-            let d = details(&root, mi, &rel, &nx, &z)?;
+            let d = details(root, mi, &rel, &nx, z)?;
             let s = when(&d.start);
             // a moved occurrence may start later than its slot: stop only when both are past
             if s >= to && when(&nx) >= to {
                 break;
             }
             if overlaps(s, when(&d.end)) {
-                out.push(occurrence(&root.comps[d.item], &d.start, &d.end, nx.to_string(), true, Some(m))?);
+                add(occurrence(&root.comps[d.item], &d.start, &d.end, nx.to_string(), true, Some(m))?)?;
             }
             n += 1;
             next = it.next()?;
@@ -479,14 +535,14 @@ pub fn expand_by(data: &str, from: i64, to: i64, budget: &mut Budget, rules: ica
         if master_uids.contains(&x.text("uid")) {
             continue;
         }
-        let Some(start) = start_of(x, &z)? else { return no_start() };
-        let end = end_of(x, &z)?;
+        let Some(start) = start_of(x, z)? else { return no_start() };
+        let end = end_of(x, z)?;
         if overlaps(when(&start), when(&end)) {
-            let rid = rid_of(x, &z)?.map(|mut r| r.to_string()).unwrap_or_default();
-            out.push(occurrence(x, &start, &end, rid, false, None)?);
+            let rid = rid_of(x, z)?.map(|mut r| r.to_string()).unwrap_or_default();
+            add(occurrence(x, &start, &end, rid, false, None)?)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 // ---- changing ----
@@ -971,16 +1027,19 @@ fn slot(root: &Comp, mi: usize, rid: &str, z: &Zones) -> R<(Time, Details)> {
     let mut n = 0;
     let mut next = it.next()?;
     while let Some(mut nx) = next {
-        if n >= MAX_STEPS || !budget.spend() {
+        // two days past the time asked for (written on a clock at most a day from UTC) it is not there
+        if n >= MAX_STEPS || !budget.spend() || approx.is_some_and(|a| when(&nx) > a + 2 * DAY_MS) {
             break;
         }
         if nx.to_string() == rid {
             let d = details(root, mi, &rel, &nx, z)?;
+            z.check()?;
             return Ok((nx, d));
         }
         n += 1;
         next = it.next()?;
     }
+    z.check()?;
     gone()
 }
 
@@ -1037,22 +1096,36 @@ pub fn update_by(
 ) -> R<String> {
     let mut root = ical::parse(data)?;
     let z = Zones::of(&root);
-    let zone = zone_for(&mut root, f, &z)?;
+    update_in(&mut root, &z, rid, scope, f, occurrence_start, mine)?;
+    z.check()?;
+    Ok(root.to_ics())
+}
+
+fn update_in(
+    root: &mut Comp,
+    z: &Zones,
+    rid: &str,
+    scope: &str,
+    f: &EventFields,
+    occurrence_start: Option<&str>,
+    mine: &[String],
+) -> R<()> {
+    let zone = zone_for(root, f, z)?;
     let zone = zone.as_ref();
-    let Some(mi) = master_of(&root) else {
-        let i = lone(&root, rid, &z)?;
-        apply(&mut root.comps[i], f, &z, zone)?;
+    let Some(mi) = master_of(root) else {
+        let i = lone(root, rid, z)?;
+        apply(&mut root.comps[i], f, z, zone)?;
         stamp_by(&mut root.comps[i], mine);
-        return Ok(root.to_ics());
+        return Ok(());
     };
     let recurring = repeats(&root.comps[mi])?;
     if rid.is_empty() || !recurring || scope == "series" {
         let times = f.start.is_some() && f.end.is_some();
         // a series written in another zone: its occurrences keep their wall-clock times, in the new zone
         let old = root.comps[mi].clone();
-        let old_start = start_of(&old, &z)?;
+        let old_start = start_of(&old, z)?;
         let rezone =
-            recurring && old_start.as_ref().is_some_and(|s| !s.clone().is_date()) && zone_changed(&old, f, &z, zone)?;
+            recurring && old_start.as_ref().is_some_and(|s| !s.clone().is_date()) && zone_changed(&old, f, z, zone)?;
         match occurrence_start.filter(|o| !o.is_empty()) {
             Some(occ) if !rid.is_empty() && recurring && times => {
                 // move the series by as much as this occurrence moved, and give it the new length; it keeps its time zone
@@ -1066,8 +1139,8 @@ pub fn update_by(
                 let Some(ms) = old_start.clone() else { return no_start() };
                 // the occurrence it is changed from, when it was changed on its own before: it goes where it is put, as
                 // the rest go by as much (it would otherwise stay behind, keeping its own time)
-                let own = match slot(&root, mi, rid, &z) {
-                    Ok((t, _)) => exception_for(&root, mi, &t, &z)?,
+                let own = match slot(root, mi, rid, z) {
+                    Ok((t, _)) => exception_for(root, mi, &t, z)?,
                     Err(_) => None,
                 };
                 let s0 = match zone {
@@ -1081,11 +1154,11 @@ pub fn update_by(
                 };
                 let out = |ms: i64| if all_day { js_slice(&iso(ms), 0, 10) } else { iso(ms) };
                 let g = EventFields { start: Some(out(s0)), end: Some(out(s0 + length)), ..f.clone() };
-                apply(&mut root.comps[mi], &g, &z, zone)?;
+                apply(&mut root.comps[mi], &g, z, zone)?;
                 if rezone {
-                    rezone_slots(&mut root, mi, &old, &z)?;
+                    rezone_slots(root, mi, &old, z)?;
                 } else if delta != 0 {
-                    shift_slots(&mut root, mi, delta, &z)?;
+                    shift_slots(root, mi, delta, z)?;
                 }
                 if let Some(xi) = own.filter(|_| !rezone) {
                     let h = EventFields {
@@ -1094,19 +1167,20 @@ pub fn update_by(
                         all_day: f.all_day,
                         ..Default::default()
                     };
-                    apply(&mut root.comps[xi], &h, &z, None)?;
+                    apply(&mut root.comps[xi], &h, z, None)?;
                     stamp_by(&mut root.comps[xi], mine);
                 }
             }
             _ => {
-                apply(&mut root.comps[mi], f, &z, zone)?;
+                apply(&mut root.comps[mi], f, z, zone)?;
                 if rezone {
-                    rezone_slots(&mut root, mi, &old, &z)?;
+                    rezone_slots(root, mi, &old, z)?;
                 }
             }
         }
-        let z2 = Zones::of(&root);
+        let z2 = Zones::of(root);
         set_repeat(&mut root.comps[mi], f.repeat.as_deref(), f.rrule.as_deref(), &z2)?;
+        z2.check()?;
         stamp_by(&mut root.comps[mi], mine);
         // the people and the reminder of the series are those of its changed occurrences too
         if f.attendees.is_some() || f.reminder.is_some() {
@@ -1117,17 +1191,17 @@ pub fn update_by(
                 reminder: f.reminder,
                 ..Default::default()
             };
-            for i in vevents(&root) {
+            for i in vevents(root) {
                 if i != mi && root.comps[i].text("uid") == uid {
-                    apply(&mut root.comps[i], &g, &z, None)?;
+                    apply(&mut root.comps[i], &g, z, None)?;
                     stamp_by(&mut root.comps[i], mine);
                 }
             }
         }
-        return Ok(root.to_ics());
+        return Ok(());
     }
-    let (time, d) = slot(&root, mi, rid, &z)?;
-    let xi = match exception_for(&root, mi, &time, &z)? {
+    let (time, d) = slot(root, mi, rid, z)?;
+    let xi = match exception_for(root, mi, &time, z)? {
         Some(i) => i,
         None => {
             let m = &root.comps[mi];
@@ -1146,9 +1220,9 @@ pub fn update_by(
             root.comps.len() - 1
         }
     };
-    apply(&mut root.comps[xi], f, &z, zone)?;
+    apply(&mut root.comps[xi], f, z, zone)?;
     stamp_by(&mut root.comps[xi], mine);
-    Ok(root.to_ics())
+    Ok(())
 }
 
 /// The series moved: the occurrences changed or left out on their own (RECURRENCE-ID, EXDATE) name slots by their old
@@ -1210,6 +1284,7 @@ fn slots_until(m: &Comp, z: &Zones, until: i64) -> R<std::collections::HashSet<i
         }
         out.insert(w);
     }
+    z.check()?;
     Ok(out)
 }
 
@@ -1285,6 +1360,7 @@ pub fn remove_occurrence(data: &str, rid: &str) -> R<Option<String>> {
     let z = Zones::of(&root);
     let Some(mut mi) = master_of(&root) else {
         let i = lone(&root, rid, &z)?;
+        z.check()?;
         root.comps.remove(i);
         return Ok(if vevents(&root).is_empty() { None } else { Some(root.to_ics()) });
     };
@@ -1296,6 +1372,7 @@ pub fn remove_occurrence(data: &str, rid: &str) -> R<Option<String>> {
         }
     }
     root.comps[mi].add_time("exdate", &portable(&time));
+    z.check()?;
     stamp(&mut root.comps[mi], true);
     Ok(Some(root.to_ics()))
 }
@@ -1372,6 +1449,7 @@ pub fn merge_occurrences(stored: &str, incoming: &str, cancel: bool, force: bool
         }
         merged = true;
     }
+    z.check()?;
     Ok(merged.then(|| root.to_ics()))
 }
 
@@ -1484,6 +1562,7 @@ pub fn split(data: &str, rid: &str, new_uid: &str) -> R<Split> {
         x.update_text("uid", new_uid);
         new_root.comps.push(x);
     }
+    z.check()?;
     let after = new_root.to_ics();
     if !first.is_some_and(|f| when(&f) < at) {
         return Ok(Split { before: None, after });
@@ -1524,6 +1603,7 @@ pub fn split(data: &str, rid: &str, new_uid: &str) -> R<Split> {
         om.remove_all(name);
         om.props.extend(dates(m, name, false)?);
     }
+    z.check()?;
     stamp(&mut om, true);
     old.comps[mi] = om;
     let mut gone: Vec<usize> = later;
@@ -1752,6 +1832,8 @@ pub fn apply_reply(data: &str, reply_ics: &str, mine: &[String], from: &str) -> 
             changed = true;
         }
     }
+    z.check()?;
+    za.check()?;
     Ok(changed.then(|| root.to_ics()))
 }
 
@@ -1774,13 +1856,24 @@ pub fn invitation_text(data: &str) -> R<String> {
 /// When the events of a calendar object can happen (ms): from the earliest start to the latest end, with the end None for
 /// a series that repeats without end (or by a count, which is not worked out here).
 pub fn bounds(data: &str) -> R<(Option<i64>, Option<i64>)> {
+    bounds_by(data, &mut Budget::default())
+}
+
+/// [`bounds`] of one of many objects, which share what is left of `budget`.
+pub fn bounds_by(data: &str, budget: &mut Budget) -> R<(Option<i64>, Option<i64>)> {
     let root = ical::parse(data)?;
-    let z = Zones::of(&root);
+    let z = budget.zones(&root);
+    let r = bounds_in(&root, &z);
+    budget.charge(&z);
+    r
+}
+
+fn bounds_in(root: &Comp, z: &Zones) -> R<(Option<i64>, Option<i64>)> {
     let (mut start, mut end, mut open): (Option<i64>, Option<i64>, bool) = (None, None, false);
-    for i in vevents(&root) {
+    for i in vevents(root) {
         let c = &root.comps[i];
-        let Some(st) = start_of(c, &z)? else { return no_start() };
-        let (s, e) = (when(&st), when(&end_of(c, &z)?));
+        let Some(st) = start_of(c, z)? else { return no_start() };
+        let (s, e) = (when(&st), when(&end_of(c, z)?));
         if start.is_none_or(|x| s < x) {
             start = Some(s);
         }
@@ -1795,7 +1888,7 @@ pub fn bounds(data: &str) -> R<(Option<i64>, Option<i64>)> {
                 }
             }
             for p in c.all("rdate") {
-                for t in p.times(&z, &c.name)? {
+                for t in p.times(z, &c.name)? {
                     let at = when(&t);
                     if start.is_none_or(|x| at < x) {
                         start = Some(at);
@@ -1816,6 +1909,7 @@ pub fn bounds(data: &str) -> R<(Option<i64>, Option<i64>)> {
             end = Some(e);
         }
     }
+    z.check()?;
     Ok((start, if open { None } else { end }))
 }
 
@@ -3127,6 +3221,84 @@ mod limit_tests {
             let _ = bounds(&data);
             expand(&data, from, to, &mut Budget::default())
         })
+    }
+
+    /// An object with one event in the time zone X, described by `parts` copies of a STANDARD part with this rule.
+    fn in_zone(parts: usize, start: &str, rule: &str, lines: &str) -> String {
+        let part = format!(
+            "BEGIN:STANDARD\r\nDTSTART:{start}\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:{rule}\r\nEND:STANDARD\r\n"
+        );
+        object(lines).replace("DTSTART:20240101T090000Z", "DTSTART;TZID=X:20240101T090000").replace(
+            "BEGIN:VEVENT",
+            &format!("BEGIN:VTIMEZONE\r\nTZID:X\r\n{}END:VTIMEZONE\r\nBEGIN:VEVENT", part.repeat(parts)),
+        )
+    }
+    const COSTLY: &str = "FREQ=MONTHLY;INTERVAL=48;BYDAY=5MO";
+    const OCTOBER: &str = "FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10";
+
+    #[test]
+    fn one_object_has_one_work_limit_for_all_its_zones_and_rules() {
+        quickly(60, || {
+            let most = ical::limits::MAX_OBJECT_WORK;
+            let work = |data: &str| {
+                let root = ical::parse(data).unwrap();
+                let z = Zones::of(&root);
+                let r = bounds_in(&root, &z);
+                (r.is_ok(), z.work().done())
+            };
+            // the work stops at the limit however many parts the zone has
+            for parts in [5, 200] {
+                let data = in_zone(parts, "20230201T000000", COSTLY, "");
+                let (ok, done) = work(&data);
+                assert!(!ok && done > most && done < most + most / 10, "{parts} parts: {done}");
+                assert!(too_costly(&data));
+                assert_eq!(bounds(&data).unwrap_err().status, 400);
+                assert_eq!(crate::invite::ics::moments(&data), (None, None));
+                assert!(expand(&data, 0, 1_800_000_000_000, &mut Budget::default()).unwrap().is_empty());
+                assert!(split(&data, "2024-01-01T09:00:00", "y").is_err());
+            }
+            // and however many events with rules of their own there are (a Sunday 29 February comes every 28 years)
+            let one = object("RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=29;BYDAY=SU\r\n");
+            assert!(!too_costly(&one));
+            let ev = &one[one.find("BEGIN:VEVENT").unwrap()..one.find("END:VCALENDAR").unwrap()];
+            assert!(too_costly(&one.replace(ev, &ev.repeat(200))));
+            // a zone without any change is worked out once, not at every time read
+            let none = in_zone(1, "20230201T000000", "FREQ=NONE", "RRULE:FREQ=DAILY;COUNT=300\r\n");
+            assert!(!too_costly(&none));
+        });
+    }
+
+    #[test]
+    fn ordinary_long_series_and_old_time_zones_stay_well_within_the_limit() {
+        // zones as Exchange writes them, from 1601, and twenty years of a daily event counted from its start
+        let data = in_zone(2, "16010101T030000", OCTOBER, "DURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=7300\r\n");
+        assert!(!too_costly(&data));
+        let (from, to) = (js_date_parse("2043-01-01").unwrap(), js_date_parse("2043-02-01").unwrap());
+        let mut b = Budget::default();
+        assert_eq!(quickly(20, move || expand(&data, from, to, &mut b)).unwrap().len(), 31);
+    }
+
+    #[test]
+    fn costly_objects_do_not_hide_the_ordinary_ones_after_them() {
+        quickly(60, || {
+            // a request that has used up its work
+            let mut b = Budget { work: 0, ..Budget::default() };
+            let (from, to) = (js_date_parse("2025-01-01").unwrap(), js_date_parse("2025-01-08").unwrap());
+            for _ in 0..20 {
+                let data = in_zone(5, "20230201T000000", COSTLY, "RRULE:FREQ=DAILY\r\n");
+                let root = ical::parse(&data).unwrap();
+                let z = b.zones(&root);
+                assert!(bounds_in(&root, &z).is_err() && z.work().done() < 2 * SMALL_WORK, "{}", z.work().done());
+                assert!(expand(&data, from, to, &mut b).unwrap().is_empty());
+            }
+            let ordinary = in_zone(2, "16010101T030000", OCTOBER, "RRULE:FREQ=DAILY\r\n");
+            assert_eq!(expand(&ordinary, from, to, &mut b).unwrap().len(), 7);
+            assert!(bounds_by(&ordinary, &mut b).is_ok());
+            // what an object takes is taken from the request's
+            let mut b = Budget::default();
+            let _ = bounds_by(&in_zone(5, "20230201T000000", COSTLY, ""), &mut b);
+            assert!(b.work <= REQUEST_WORK - ical::limits::MAX_OBJECT_WORK);
+        });
     }
 
     #[test]
