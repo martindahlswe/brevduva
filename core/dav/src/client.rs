@@ -6,6 +6,7 @@
 //! names in its answers (the principal, the homes, collections, objects) are used only on the same origin as the request
 //! they came from: the password is never sent to another server because an answer pointed there.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use base64::Engine;
@@ -45,21 +46,23 @@ pub const MAX_DATA: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 pub const DATA_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// A host on this machine or the local network, where plain http is accepted (a server at home, a test instance).
+/// A host on this machine or the local network, where plain http is accepted (a server at home, a test instance): an
+/// address that is not used on the internet, a name without a dot (only the local network knows those), or one of the
+/// endings kept for local networks.
 pub fn local_host(h: &str) -> bool {
     let h = h.to_ascii_lowercase();
-    let octets: Vec<u8> = h.split('.').filter_map(|p| p.parse().ok()).collect();
-    let ip4 = octets.len() == 4 && h.split('.').count() == 4;
-    h == "localhost"
-        || h == "[::1]"
-        || (ip4
-            && (octets[0] == 127
-                || octets[0] == 10
-                || (octets[0] == 192 && octets[1] == 168)
-                || (octets[0] == 172 && (16..=31).contains(&octets[1]))))
-        || h.ends_with(".local")
-        || h.ends_with(".lan")
-        || h.ends_with(".home.arpa")
+    if let Ok(ip) = h.parse::<Ipv4Addr>() {
+        let [a, b, ..] = ip.octets();
+        // 100.64.0.0/10 is what VPNs between your own computers use (Tailscale)
+        return ip.is_loopback() || ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b));
+    }
+    if let Some(ip) = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+        return ip
+            .parse::<Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local());
+    }
+    !h.is_empty() && !h.contains(['.', ':'])
+        || [".local", ".lan", ".home.arpa", ".internal", ".localhost"].iter().any(|end| h.ends_with(end))
 }
 
 /// Whether signing in at this address would send the password unencrypted over the internet: plain http to a host that
@@ -1179,6 +1182,12 @@ mod tests {
             "http://192.168.1.5:8080/",
             "http://nas.local/",
             "http://[::1]:5232/",
+            "http://nas:5232/",
+            "http://nas.home.arpa/",
+            "http://100.101.102.103/",
+            "http://169.254.7.7/",
+            "http://[fd12:3456::7]/",
+            "http://[fe80::1]/",
         ] {
             assert!(super::dav_url(ok).is_ok(), "{ok}");
         }
@@ -1188,6 +1197,12 @@ mod tests {
             "http://93.184.215.14/",
             "http://192.168.1.5.example.com/",
             "http://10.example.com/",
+            "http://nas.example/",
+            "http://100.128.0.1/",
+            "http://172.32.0.1/",
+            "http://1572395042/", // 93.184.215.34 as one number
+            "http://[2606:2800:220:1::1]/",
+            "http://lan.example.com/",
         ] {
             let e = super::dav_url(no).unwrap_err();
             assert!(e.status == 400 && e.message.starts_with("Use https://"), "{no}: {e}");
