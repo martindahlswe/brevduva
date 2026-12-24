@@ -6,6 +6,13 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-24
+
+### Fixed
+
+- The number of unread messages in the folder list is easier to read: dark on light grey (light on grey in dark mode)
+  instead of on the strong accent colour. The number for unread mail in subfolders has a thin grey outline.
+
 ## [1.8.0] - 2026-12-23
 
 ### Changed
@@ -1483,7 +1490,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.1
 [1.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.0
 [1.7.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.2
 [1.7.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.1
