@@ -21,7 +21,6 @@ All notable changes to Brevduva are documented here. The format follows
   above it with the same name. It stays in place while the folders scroll.
 - Buttons, switches and chosen tabs share one softer look: a light wash of the accent colour. The main button in a view
   (New message, Send, Save) is a little stronger and has a thin edge in the accent colour.
-- Save, Send and Add are grey until there is something to save, send or add, and then take on their colour.
 - The message list is quieter: labels are a soft tint of their colour, the number of messages in a conversation is a plain
   number after the names, and the checkbox takes the place of the sender's picture instead of lying on it.
 - With messages selected, the bar above the list stays on one line; the actions used less are under "…".
@@ -31,7 +30,7 @@ All notable changes to Brevduva are documented here. The format follows
 - An invitation shows its title, time, place, people and answer under each other, with the buttons last.
 - The window for writing is calmer: From, To, Subject and the text are lines under each other instead of boxes, and the
   line you write in turns blue. A plain-text message says so on one line.
-- Save, Send and Save draft are grey until there is something to save or send, and then stand out.
+- Save, Send, Add and Save draft are grey until there is something to save, send or add, and then stand out.
 - The calendar shows weekends in a soft tint, an event over several days as one bar, and only the start of an event where
   the end doesn't fit. A place that is a link is short, with a Join button.
 - Tasks stand under Overdue, Today, This week, Later and No date. Completed ones are shown and hidden below the list.
