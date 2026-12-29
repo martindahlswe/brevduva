@@ -56,3 +56,13 @@ test("the main button's edge stands out from the page at 2:1 or more, so it is f
 test("a main button with nothing to do is grey in every theme", () => {
   assert.match(styles, /^html:root \.btn\.primary:disabled \{ background: var\(--c-hover\);/m);
 });
+
+test("a label's text reads at 4.5:1 on its chip whatever colour the person picked", () => {
+  const m = styles.match(/\.label-chip\.tinted \{ background: color-mix\(in srgb, var\(--label\) (\d+)%, var\(--c-bg\)\); color: color-mix\(in srgb, var\(--label\) (\d+)%, var\(--c-text\)\)/);
+  assert.ok(m);
+  const steps = ["00", "55", "aa", "ff"];
+  const colours = steps.flatMap((r) => steps.flatMap((g) => steps.map((b) => rgb(`#${r}${g}${b}`))));
+  let worst = Infinity;
+  for (const g of grounds()) for (const c of colours) worst = Math.min(worst, contrast(mix(c, rgb(g.text), Number(m[2]) / 100), mix(c, rgb(g.bg), Number(m[1]) / 100)));
+  assert.ok(worst >= 4.5, worst.toFixed(2));
+});

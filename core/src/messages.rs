@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::rusqlite::{self, params_from_iter, types::Value};
+use crate::store::rusqlite::{self, OptionalExtension, params_from_iter, types::Value};
 use crate::{Core, Error, Refusal, blocking, store};
 
 pub(crate) const LABEL_PREFIX: &str = "$ncl_";
@@ -25,7 +25,8 @@ pub struct Item {
     pub answered: bool,
     pub has_attachments: bool,
     pub size: i64,
-    /// The start of the message's text, from the local text index (asked for with `preview=1`; none without the index).
+    /// The start of the message's text, from what this computer keeps of it (asked for with `preview=1`; empty when nothing
+    /// is kept, as for signed and encrypted mail).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -333,6 +334,23 @@ impl Core {
     }
 }
 
+/// What a preview needs of a kept body ([`crate::reading::Cached`]).
+#[derive(Deserialize)]
+struct KeptText {
+    #[serde(default)]
+    text: String,
+    html: Option<String>,
+}
+
+impl KeptText {
+    fn preview(&self) -> String {
+        match &self.html {
+            Some(h) if self.text.trim().is_empty() => preview_of(&crate::mail::body::html_to_text(h)),
+            _ => preview_of(&self.text),
+        }
+    }
+}
+
 /// How much of a message's text a list row shows at most.
 const PREVIEW_CHARS: usize = 200;
 
@@ -385,29 +403,46 @@ pub(crate) fn preview_of(text: &str) -> String {
 }
 
 impl Core {
-    /// Each row's [`Item::preview`], from the text index where it has the message (left empty otherwise).
-    async fn add_previews(&self, items: &mut [Item]) -> Result<(), Error> {
+    /// Each row's [`Item::preview`]: from the text index where it has the message, else from the copy kept for reading
+    /// offline (left empty without either; signed and encrypted mail is in neither).
+    async fn add_previews<'a>(&self, items: impl IntoIterator<Item = &'a mut Item>) -> Result<(), Error> {
+        let items: Vec<&mut Item> = items.into_iter().collect();
         let ids: Vec<i64> = items.iter().filter_map(|i| i.id.parse().ok()).collect();
-        let store = self.store.clone();
+        let (store, secrets) = (self.store.clone(), self.secrets.clone());
         let texts = blocking(move || {
-            store.with(|c| -> rusqlite::Result<std::collections::HashMap<i64, String>> {
+            let (mut texts, kept) = store.with(|c| -> rusqlite::Result<_> {
                 // the first part is enough: quotes and signatures come after what the preview shows
                 let mut q = c.prepare("select substr(text, 1, 2000) from message_text where rowid = ?1")?;
+                let mut kept = c.prepare("select sealed from message_bodies where message_id = ?1 and v = ?2")?;
                 let mut out = std::collections::HashMap::new();
+                let mut sealed: Vec<(i64, String)> = Vec::new();
                 for id in ids {
                     if let Some(t) = q.query_row([id], |r| r.get::<_, String>(0)).map(Some).or_else(|e| match e {
                         rusqlite::Error::QueryReturnedNoRows => Ok(None),
                         e => Err(e),
                     })? {
                         out.insert(id, preview_of(&t));
+                    } else if let Some(s) = kept
+                        .query_row(rusqlite::params![id, crate::mail::body::HEADERS_VERSION], |r| r.get(0))
+                        .optional()?
+                    {
+                        sealed.push((id, s));
                     }
                 }
-                Ok(out)
-            })
+                Ok((out, sealed))
+            })?;
+            // opened outside the database's lock: a page of long messages takes a moment
+            for (id, sealed) in kept {
+                let kept = secrets.open_bound(&sealed, &crate::reading::bound(id)).ok();
+                if let Some(k) = kept.and_then(|j| serde_json::from_str::<KeptText>(&j).ok()) {
+                    texts.insert(id, k.preview());
+                }
+            }
+            Ok::<_, rusqlite::Error>(texts)
         })
         .await?
         .map_err(|e| Error::Store(store::StoreError::from(e)))?;
-        for it in items.iter_mut() {
+        for it in items {
             it.preview = Some(it.id.parse::<i64>().ok().and_then(|id| texts.get(&id).cloned()).unwrap_or_default());
         }
         Ok(())
@@ -513,14 +548,15 @@ impl Core {
         Ok(())
     }
 
-    /// One conversation, oldest first, across the account of `folder_id` (so your own replies in Sent are part of it).
+    /// One conversation, oldest first, across the account of `folder_id` (so your own replies in Sent are part of it). Each
+    /// message carries the start of its text, which its row shows while it is closed.
     pub async fn thread(&self, thread_id: &str, folder_id: Option<&str>) -> Result<Vec<ThreadMessage>, Error> {
         let Ok(tid) = thread_id.parse::<i64>() else {
             return Err(Error::Refused(Refusal::BadInput, "Invalid conversation".into()));
         };
         let fid = folder_id.and_then(|f| f.parse::<i64>().ok());
         let store = self.store.clone();
-        blocking(move || {
+        let mut list = blocking(move || {
             store.with(|c| -> rusqlite::Result<Vec<ThreadMessage>> {
                 let mut q = c.prepare(&format!(
                     "select {LIST_COLS}, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
@@ -536,7 +572,11 @@ impl Core {
             })
         })
         .await?
-        .map_err(|e| Error::Store(store::StoreError::from(e)))
+        .map_err(|e| Error::Store(store::StoreError::from(e)))?;
+        if !list.is_empty() {
+            self.add_previews(list.iter_mut().map(|m| &mut m.item)).await?;
+        }
+        Ok(list)
     }
 }
 
@@ -611,5 +651,49 @@ mod tests {
             serde_json::json!([{ "name": "Anna Berg", "address": "anna@x.se" }, { "name": "", "address": "bo@x.se" }])
         );
         assert!(items[1].get("toMore").is_none());
+    }
+    /// Without the text index, a row's first words come from the copy kept for reading offline; a message with neither has
+    /// an empty preview, so nothing is fetched for it. The conversation carries them too.
+    #[tokio::test]
+    async fn previews_come_from_the_kept_copy_without_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.store.with(|c| {
+            c.execute_batch(
+                r#"insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                                       smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                   values ('a1', 'Work', 'me@example.com', 'h', 993, 'tls', 'u', 'x', 'h', 465, 'tls', 'u', 'x', 0);
+                   insert into folders (id, account_id, path, name, special_use) values (13, 'a1', 'INBOX', 'INBOX', '\Inbox');
+                   insert into messages (id, folder_id, uid, subject, from_name, from_addr, date, thread_id)
+                     values (1, 13, 1, 'Lunch', 'Ann', 'ann@example.com', 1000, 1),
+                            (2, 13, 2, 'Re: Lunch', 'Bo', 'bo@example.com', 2000, 1),
+                            (3, 13, 3, 'Re: Lunch', 'Cy', 'cy@example.com', 3000, 1),
+                            (4, 13, 4, 'Re: Lunch', 'Di', 'di@example.com', 4000, 1);
+                   insert into message_text (rowid, text) values (3, 'From the index.');"#,
+            )
+            .unwrap();
+        });
+        let plain = b"From: a@example.com\r\nSubject: Lunch\r\n\r\nShall we say noon?\r\n-- \r\nAnn\r\n";
+        let html = b"From: b@example.com\r\nSubject: Re: Lunch\r\nContent-Type: text/html\r\n\r\n<p>Noon is <b>fine</b>.</p>\r\n";
+        for (id, raw) in [(1, &plain[..]), (2, &html[..])] {
+            let body = crate::mail::body::parse(raw);
+            core.store_body(id, crate::reading::Cached { body, safe: None }).await.unwrap();
+        }
+        let want = [("1", "Shall we say noon?"), ("2", "Noon is fine."), ("3", "From the index."), ("4", "")];
+        let page = core
+            .messages(
+                "13",
+                ListQuery { preview: Some("1".into()), sort: Some("date_asc".into()), ..Default::default() },
+            )
+            .await
+            .unwrap();
+        let rows: Vec<_> = page.items.iter().map(|i| (i.id.as_str(), i.preview.as_deref().unwrap())).collect();
+        assert_eq!(rows, want);
+        let thread = core.thread("1", Some("13")).await.unwrap();
+        let cards: Vec<_> = thread.iter().map(|m| (m.item.id.as_str(), m.item.preview.as_deref().unwrap())).collect();
+        assert_eq!(cards, want);
+        // not asked for: left out
+        let page = core.messages("13", ListQuery::default()).await.unwrap();
+        assert!(page.items.iter().all(|i| i.preview.is_none()));
     }
 }

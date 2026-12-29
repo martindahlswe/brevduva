@@ -86,6 +86,13 @@ export const fmtDayShort = (d: Date) => dayFirst(dtf({ weekday: "short", day: "n
 export const fmtFullDate = (d: Date) => dtf({ dateStyle: "full" }).format(d);
 /** "7 Dec 2026, 14:00" or "Dec 7, 2026, 2:00 PM". */
 export const fmtDateTime = (d: Date) => joinComma(dtf({ day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }), d);
+const thisYear = (d: Date, now: Date) => d.getFullYear() === now.getFullYear();
+/** "7 Dec, 14:00"; in another year than now with it: "7 Dec 2025, 14:00". */
+export const fmtStamp = (d: Date, now = new Date()) =>
+  thisYear(d, now) ? joinComma(dtf({ day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }), d) : fmtDateTime(d);
+/** An event within one day: "Thursday 31 December, 13:00–14:00", with the year when it is another one than now. */
+export const fmtDayTimes = (a: Date, b: Date | null, now = new Date()) =>
+  `${thisYear(a, now) ? dtf({ weekday: "long", day: "numeric", month: "long" }).format(a) : fmtLongDay(a)}, ${b && +b !== +a ? fmtTimeRange(a, b) : fmtTime(a)}`;
 /** "7–13 December 2026", "30 Nov – 6 Dec 2026" or the month-first forms. */
 export const fmtDayRange = (a: Date, b: Date) => {
   const f = dtf({ day: "numeric", month: "long", year: "numeric" });

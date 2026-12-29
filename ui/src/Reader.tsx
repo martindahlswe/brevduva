@@ -24,14 +24,14 @@ import { WithStatus } from "./PersonStatus.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
-import { labelChipStyle, useLabels } from "./labels.ts";
+import { labelChip, useLabels } from "./labels.ts";
 import { noLabelsYet, settingsPath } from "./wording.ts";
 import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
 import { recolor, themedCss, useLook, type Look } from "./messageLook.ts";
 import { isTalkLink, messageInTalk, openTalk } from "./talk.ts";
 import { AttachmentPreview, MakeFilter, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
-import { fmtDateTime } from "./format.ts";
+import { fmtDateTime, fmtStamp } from "./format.ts";
 import { usePref } from "./prefs.ts";
 import { inThreadOrder } from "./mailList.ts";
 import { unsubscribeFrom } from "./unsubscribe.ts";
@@ -130,6 +130,7 @@ interface Common {
   onMute?: (muted: boolean) => Promise<void>;
 }
 
+const shortDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : fmtStamp(d); };
 const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fmtDateTime(d); };
 
 /** One message: collapsed summary row, or expanded with toolbar, body and attachments. */
@@ -247,7 +248,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {inThread && <span className="gutter"><Avatar name={item.fromName} address={item.fromAddr} small /></span>}
         <span className="card-main collapsed-main">
           <span className="msg-from"><bdi>{item.fromName || item.fromAddr}</bdi></span>
-          <span className="hint collapsed-date">{item.hasAttachments && <Icon name="paperclip" size={13} />}{fullDate(item.date)}</span>
+          <span className="collapsed-text">{item.preview}</span>
+          <span className="hint collapsed-date" title={fullDate(item.date)}>{item.hasAttachments && <Icon name="paperclip" size={13} />}{shortDate(item.date)}</span>
         </span>
       </button>
     );
@@ -440,7 +442,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                 {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>{t("Unsubscribe")}</button></>}
               </div>
               {m.forwardedFrom && <ForwardedLine from={m.forwardedFrom} replyFrom={senderFor(m, c.accounts, folder.accountId, folder).identity?.email} />}
-              {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}</div>}
+              {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} {...labelChip(l)}>{l?.name ?? slug}</span>; })}</div>}
               {details && (
                 <div className="sender-meta reader-details">
                   <div>{t("From:")} <Who name={m.fromName} address={m.fromAddr} /></div>
@@ -455,7 +457,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         </div>
         <PhishingBanner key={`care-${m.id}`} warnings={m.warnings ?? []} links={linkCheck.issues} notes={linkCheck.notes} />
         <SecurityBanner message={m} accountId={folder.accountId} />
-        {m.hasInvite && <InviteBanner messageId={m.id} />}
+        {m.hasInvite && <InviteBanner messageId={m.id} from={m.fromAddr} />}
         {/* a meeting the message proposes (not an invitation, which has its own banner), in mail that came in */}
         {primary && smartReady && !m.hasInvite && !OWN_FOLDERS.has(folder.specialUse ?? "") && <EventHint key={m.id} messageId={m.id} />}
         {/* someone in your contacts with new details in their signature */}

@@ -40,3 +40,5 @@
 /* macOS, KDE and GNOME keep the filled main button of their desktops, and so Send's arrow is filled like it */
 html:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn { background: var(--c-primary); color: var(--c-primary-text); border-color: transparent; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 35%, transparent); }
 html:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn:is(:hover, :active) { background: color-mix(in srgb, var(--c-primary) 88%, black); }
+/* and rows without lines between them, as their lists have */
+:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .msg-row::after { display: none; }

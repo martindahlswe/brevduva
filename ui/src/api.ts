@@ -46,7 +46,7 @@ export interface MessageItem {
   seen: boolean; flagged: boolean; answered: boolean; hasAttachments: boolean; labels?: string[]; accountId?: string; accountName?: string;
   /** Bytes on the mail server */
   size?: number;
-  /** The start of the message's text, when asked for (`preview=1`) and the account's text index has it */
+  /** The start of the message's text, when asked for (`preview=1`; a conversation's messages always) and this computer keeps the text */
   preview?: string;
   /** Conversation mode only */
   threadId?: string | null; count?: number; unseenCount?: number; names?: string[];

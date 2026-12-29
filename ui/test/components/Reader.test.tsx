@@ -354,3 +354,41 @@ test("Forward and Forward as attachment of an encrypted message start out encryp
   fireEvent.click(await screen.findByRole("menuitem", { name: "Forward as attachment" }));
   assert.deepEqual(seen.composed.map((c) => c.security), Array(2).fill({ sign: false, encrypt: true, protocol: "pgp" }));
 });
+
+test("a closed message in a conversation shows its first words", async () => {
+  const a = message({ subject: "Lunch", fromName: "Anna Berg", preview: "Shall we say noon?" }), b = message({ subject: "Re: Lunch", fromName: "Bo", fromAddr: "bo@example.com" });
+  mockApi({ "/threads/t9": [{ ...a, folderName: "Inbox" }, { ...b, folderName: "Inbox" }], [`/messages/${b.id}`]: b, "/prefs": {} });
+  show(<Reader selection={{ messageId: b.id, threadId: "t9", item: b }} folder={INBOX} folders={FOLDERS} accounts={ACCOUNTS} onEmpty={() => {}} onBack={() => {}}
+    onChanged={() => {}} onRemoved={() => {}} onCompose={() => {}} act={async () => {}} />);
+  await loaded();
+  const card = document.querySelector(".thread-card.collapsed")!;
+  assert.equal(card.querySelector(".msg-from")!.textContent, "Anna Berg");
+  assert.equal(card.querySelector(".collapsed-text")!.textContent, "Shall we say noon?");
+});
+
+const INVITE = { method: "REQUEST", summary: "Planning", start: "2026-12-31T12:00:00Z", end: "2026-12-31T13:00:00Z", startAt: Date.UTC(2026, 11, 31, 12), endAt: Date.UTC(2026, 11, 31, 13), allDay: false,
+  location: "Room 4", status: "CONFIRMED", organizer: { email: "anna@example.com", name: "Anna Berg" }, attendees: 2, linked: true, calendarName: "Home", imported: "tentative", answer: "", calendarAppUrl: null, inApp: true,
+  invited: [{ email: "anna@example.com", name: "Anna Berg", answer: "accepted", organizer: true }, { email: "bo@example.com", name: "", answer: "", organizer: false }] };
+
+test("an invitation: its title, when, where and who, where it stands, and the answers", async () => {
+  const m = message({ hasInvite: true });
+  const { calls } = open(m, INBOX, { [`/messages/${m.id}/invite`]: INVITE, [`/messages/${m.id}/invite/answer`]: {} });
+  const card = await screen.findByRole("group", { name: "Invitation" });
+  assert.equal(card.querySelector("b")!.textContent, "Planning");
+  // the organizer sent it, so is not named again
+  assert.match(card.textContent!, /Room 4 · 2 people/);
+  assert.match(card.textContent!, /In your calendar Home, not answered yet\./);
+  fireEvent.click(within(card).getByRole("button", { name: "2 people" }));
+  assert.match(card.querySelector(".invite-people")!.textContent!, /Anna Berg \(organizer\)bo@example\.com/);
+  fireEvent.click(within(card).getByRole("button", { name: "Going" }));
+  await waitFor(() => assert.deepEqual(writes(calls).map((c) => [c.path, c.body]), [[`/messages/${m.id}/invite/answer`, { answer: "accepted" }]]));
+});
+
+test("an invitation passed on by someone else says who it is from", async () => {
+  const m = message({ hasInvite: true });
+  open(m, INBOX, { [`/messages/${m.id}/invite`]: { ...INVITE, organizer: { email: "cy@example.com", name: "Cy" }, status: "CANCELLED" } });
+  const card = await screen.findByRole("group", { name: "Invitation" });
+  assert.equal(card.querySelector("b")!.textContent, "Cancelled: Planning");
+  assert.match(card.textContent!, /from Cy/);
+  absent(within(card).queryByRole("button", { name: "Going" }));
+});

@@ -331,7 +331,7 @@ function MessageListSettings() {
         </div>
       </Field>
       {layout === "preview" && (
-        <Field group label={t("Preview text")} hint={tNode("Taken from the account's text index ({sync} in the account's settings). Without it the rows show no preview.", { sync: <b>{t("Sync and search")}</b> })}>
+        <Field group label={t("Preview text")} hint={tNode("The first words of messages kept on this computer ({sync} in the account's settings). Signed and encrypted mail has none.", { sync: <b>{t("Sync and search")}</b> })}>
           <div className="seg w-auto">
             <button className={lines === 1 ? "on" : ""} aria-pressed={lines === 1} onClick={() => setLines(1)}>{tn("{count} line", "{count} lines", 1)}</button>
             <button className={lines === 2 ? "on" : ""} aria-pressed={lines === 2} onClick={() => setLines(2)}>{tn("{count} line", "{count} lines", 2)}</button>

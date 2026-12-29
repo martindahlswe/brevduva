@@ -83,7 +83,7 @@ const sv: Catalogue = {
   "Message list": "Meddelandelista",
   "Layout": "Layout",
   "Preview text": "Förhandsvisningstext",
-  "Taken from the account's text index ({sync} in the account's settings). Without it the rows show no preview.": "Hämtas från kontots textindex ({sync} i kontots inställningar). Utan det visar raderna ingen förhandsvisning.",
+  "The first words of messages kept on this computer ({sync} in the account's settings). Signed and encrypted mail has none.": "De första orden i meddelanden som sparas på den här datorn ({sync} i kontots inställningar). Signerad och krypterad post har ingen.",
   "{count} lines": { one: "{count} rad", other: "{count} rader" },
   "Reading pane": "Läsfönster",
   "Off opens a message over the list; Back or Esc returns to it.": "Av öppnar meddelandet över listan; Tillbaka eller Esc går tillbaka till den.",

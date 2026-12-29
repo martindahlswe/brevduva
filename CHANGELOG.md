@@ -22,6 +22,13 @@ All notable changes to Brevduva are documented here. The format follows
 - Buttons, switches and chosen tabs share one softer look: a light wash of the accent colour. The main button in a view
   (New message, Send, Save) is a little stronger and has a thin edge in the accent colour.
 - Save, Send and Add are grey until there is something to save, send or add, and then take on their colour.
+- The message list is quieter: labels are a soft tint of their colour, the number of messages in a conversation is a plain
+  number after the names, and the checkbox takes the place of the sender's picture instead of lying on it.
+- With messages selected, the bar above the list stays on one line; the actions used less are under "…".
+- The first words of each message, in the list with previews and in closed messages of a conversation, no longer need the
+  text index: they come from the messages kept on this computer. Signed and encrypted mail shows none.
+- In a conversation, closed messages are one quiet line each, so the open one stands out.
+- An invitation shows its title, time, place, people and answer under each other, with the buttons last.
 - In dark mode the chosen tab (Mail, Calendar…) is lighter than the others instead of darker.
 
 ### Fixed
