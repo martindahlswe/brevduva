@@ -584,7 +584,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     const r = await bulk(body);
     recheckPending();
     const n = r.affected;
-    const msg = bulkDoneText(action, n, { target, undo: !!r.undo, when: () => whenLabel(new Date(String(body.until))) });
+    const msg = bulkDoneText(action, n, { target, forever: r.forever, when: () => whenLabel(new Date(String(body.until))) });
     if (msg) {
       const undo = r.undo ? () => undoMove(r.undo!).then(() => { onFolderUpdate(); setReloadTick((t) => t + 1); clearLastUndo(); }).catch((e) => toast({ message: e.message, kind: "error" })) : undefined;
       toast({ message: msg, action: undo ? { label: t("Undo"), run: undo } : undefined });

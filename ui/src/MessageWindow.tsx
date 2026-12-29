@@ -1,24 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
-import { api, bulk, folderPath, type BulkAction, type Folder, type MessageFull } from "./api.ts";
+import { api, bulk, type BulkAction, type Folder, type MessageFull } from "./api.ts";
 import { load as cload } from "./cache.ts";
 import { Reader } from "./Reader.tsx";
+import { oneDoneText } from "./mailList.ts";
 import { whenLabel } from "./schedule.tsx";
 import { useToast } from "./ui.tsx";
 import type { ComposeInit } from "./Compose.tsx";
 import { openWindow, tellChanged, tellDone } from "./popout.ts";
 import { t } from "./i18n.ts";
-
-/** What an action did, in words (as the list says it). */
-function said(action: BulkAction, target: Folder | undefined, undo: string | null, extra: Record<string, unknown>) {
-  if (action === "move") return target?.specialUse === "\\Archive" ? t("Archived") : target ? t("Moved to {folder}", { folder: folderPath(target) }) : t("Moved to the folder");
-  if (action === "copy") return target ? t("Copied to {folder}", { folder: folderPath(target) }) : t("Copied to the folder");
-  if (action === "delete") return undo ? t("Moved to Trash") : t("Deleted forever");
-  if (action === "spam") return t("Reported as spam");
-  if (action === "notspam") return t("Moved to Inbox");
-  if (action === "snooze") return t("Snoozed until {when}", { when: whenLabel(new Date(String(extra.until))) });
-  return "";
-}
 
 /**
  * A message in a window of its own (popout.ts openMessageWindow: "Open in new window", or a double-click in the list).
@@ -58,7 +48,7 @@ export function MessageWindow({ id }: { id: string }) {
   const act = useCallback(async (action: BulkAction, ids: string[], target?: Folder, extra: Record<string, unknown> = {}) => {
     try {
       const r = await bulk({ action, messageIds: ids, targetFolderId: target?.id, ...extra });
-      const text = said(action, target, r.undo, extra);
+      const text = oneDoneText(action, { target, forever: r.forever, when: () => whenLabel(new Date(String(extra.until))) });
       if (["move", "delete", "spam", "notspam", "snooze"].includes(action)) tellDone(text, r.undo);
       else { tellChanged(); if (text) toast({ message: text }); }
     } catch (e: any) { toast({ message: e.message, kind: "error" }); throw e; }

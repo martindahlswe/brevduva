@@ -138,13 +138,24 @@ export function byAccount(rows: MessageItem[]): Map<string, MessageItem[]> {
   return out;
 }
 
-/** What a finished bulk action says: "Archived 3 messages", "Moved 1 message to Trash"; `when`: a snooze's time in words. */
-export function bulkDoneText(action: BulkAction, n: number, o: { target?: Folder; undo: boolean; when: () => string }): string {
+/** What a finished bulk action says: "Archived 3 messages", "Moved 1 message to Trash"; `forever`: deleted for good; `when`: a snooze's time in words. */
+export function bulkDoneText(action: BulkAction, n: number, o: { target?: Folder; forever?: boolean; when: () => string }): string {
   return action === "move" ? (o.target?.specialUse === "\\Archive" ? tn("Archived {count} message", "Archived {count} messages", n) : tn("Moved {count} message to {folder}", "Moved {count} messages to {folder}", n, { folder: o.target ? folderPath(o.target) : "" }))
     : action === "copy" ? tn("Copied {count} message to {folder}", "Copied {count} messages to {folder}", n, { folder: o.target ? folderPath(o.target) : "" })
-    : action === "delete" ? (o.undo ? tn("Moved {count} message to Trash", "Moved {count} messages to Trash", n) : tn("Deleted {count} message forever", "Deleted {count} messages forever", n))
+    : action === "delete" ? (o.forever ? tn("Deleted {count} message forever", "Deleted {count} messages forever", n) : tn("Moved {count} message to Trash", "Moved {count} messages to Trash", n))
     : action === "spam" ? tn("Reported {count} message as spam", "Reported {count} messages as spam", n) : action === "notspam" ? tn("Moved {count} message to Inbox", "Moved {count} messages to Inbox", n)
     : action === "snooze" ? tn("Snoozed {count} message until {when}", "Snoozed {count} messages until {when}", n, { when: o.when() }) : "";
+}
+
+/** The same for one message in a window of its own, which has no number to say: "Archived", "Moved to Trash". */
+export function oneDoneText(action: BulkAction, o: { target?: Folder; forever?: boolean; when: () => string }): string {
+  if (action === "move") return o.target?.specialUse === "\\Archive" ? t("Archived") : o.target ? t("Moved to {folder}", { folder: folderPath(o.target) }) : t("Moved to the folder");
+  if (action === "copy") return o.target ? t("Copied to {folder}", { folder: folderPath(o.target) }) : t("Copied to the folder");
+  if (action === "delete") return o.forever ? t("Deleted forever") : t("Moved to Trash");
+  if (action === "spam") return t("Reported as spam");
+  if (action === "notspam") return t("Moved to Inbox");
+  if (action === "snooze") return t("Snoozed until {when}", { when: o.when() });
+  return "";
 }
 
 /** A folder's name in the list's heading: "Inbox" for every Inbox, All inboxes by its own name. */

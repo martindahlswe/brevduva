@@ -204,8 +204,9 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
 }
 
 export type BulkAction = "read" | "unread" | "star" | "unstar" | "move" | "copy" | "delete" | "spam" | "notspam" | "snooze" | "label" | "unlabel";
+/** `forever`: the messages were deleted for good, not moved to Trash. A missing `undo` doesn't mean that: offline there is none. */
 export const bulk = (body: Record<string, unknown>) =>
-  api<{ affected: number; undo: string | null }>("/messages/bulk", { method: "POST", body: JSON.stringify(body) });
+  api<{ affected: number; undo: string | null; forever?: boolean }>("/messages/bulk", { method: "POST", body: JSON.stringify(body) });
 /** Mute (or unmute) the conversations of these messages; muting archives them. `undo` moves them back (with undoMove). */
 export const muteThreads = (messageIds: string[], muted: boolean) =>
   api<{ muted: boolean; threads: number; archived: number; undo: string | null }>("/threads/mute", { method: "POST", body: JSON.stringify({ messageIds, muted }) });
