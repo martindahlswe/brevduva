@@ -160,8 +160,8 @@ test("GNOME, dark: grey text reads at 4.5:1 on the lighter cards in Settings and
   for (const bg of [rgb(card), rgb(grey), mix(rgb("#ffffff"), rgb(card), 0.1)]) assert.ok(contrast(rgb(muted), bg) >= 4.5, contrast(rgb(muted), bg).toFixed(2));
 });
 
-test("KDE and GNOME: tick boxes keep their full size", () => {
-  for (const theme of ["kde", "gnome"]) assert.match(readFileSync(new URL(`themes/${theme}.css`, src), "utf8"), /input:is\(\[type="checkbox"\], \[type="radio"\]\) \{ height: 16px;/);
+test("macOS, KDE and GNOME: tick boxes keep their own size, not that of a field", () => {
+  for (const theme of ["macos", "kde", "gnome"]) assert.match(readFileSync(new URL(`themes/${theme}.css`, src), "utf8"), /input:is\(\[type="checkbox"\], \[type="radio"\]\) \{ height: 16px;/);
 });
 
 test("Denim and Sapphire: New message, the open folder, red text and label colours stand out on the blue sidebar", () => {
@@ -197,25 +197,50 @@ test("Quartz: the sidebar is lighter than the header, and the open folder and al
   for (const [name, text, on] of [["text on the open folder", get(nav, "main-text"), open], ["grey text", get(nav, "text-maxcontrast"), bg], ["red text", get(page, "error"), bg]] as const) assert.ok(contrast(text, on) >= 4.5, name);
 });
 
-test("Indigo and Onyx: menus, dialogs and the writing window are lighter than the page, and all text in them reads at 4.5:1", () => {
-  const css = readFileSync(new URL("themes/colours.css", src), "utf8");
-  const [, where = "", rule = ""] = css.match(/:root:is\(\[data-ncmail-theme="indigo"\], \[data-ncmail-theme="onyx"\]\) :is\((\.menu-pop[^{]*)\) \{([^}]*)\}/) ?? [];
-  const get = (from: string, n: string) => rgb(from.match(new RegExp(`--color-${n}: (#[0-9a-f]{6})`))![1]!);
+/** The rules for menus and windows on a dark page (themes/windows.css): for the themes that are always dark, and for those that follow the system. */
+function windowRules() {
+  const css = readFileSync(new URL("themes/windows.css", src), "utf8");
+  const part = (from: string) => { const i = css.indexOf(from); assert.ok(i > 0, from); return css.slice(i); };
+  const always = part("/* ---- always dark ---- */").split("/* ---- following the system ---- */")[0]!, system = part("/* ---- following the system ---- */");
+  return { css, always, system };
+}
+
+test("the rules for menus and windows on a dark page are the same for the themes that are always dark and those that follow the system", () => {
+  const { always, system } = windowRules();
+  assert.match(system, /@media \(prefers-color-scheme: dark\) \{/);
+  const A = ':root:is([data-ncmail-theme="dark"], [data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"])', B = ':root:is(:not([data-ncmail-theme]), [data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"])';
+  const lines = (t: string, root: string) => t.split("\n").map((l) => l.trim().replace(root, "ROOT")).filter((l) => l && !l.startsWith("/*") && !l.startsWith("@media"));
+  const one = lines(always, A), two = lines(system, B);
+  assert.ok(one.length > 15 && one.filter((l) => l.startsWith("ROOT")).length === 4);
+  assert.deepEqual(two.slice(0, one.length), one);
+});
+
+test("in dark mode, menus, dialogs and the writing window are lighter than the page, and all text in them reads at 4.5:1", () => {
+  const { css, always } = windowRules();
+  const [, where = "", rule = ""] = always.match(/ :is\((\.menu-pop[^{]*)\) \{([^}]*)\}/) ?? [];
   const part = (n: string) => { const m = rule.match(new RegExp(`--${n}: color-mix\\(in srgb, var\\(--[a-z-]+\\) (\\d+)%`)); assert.ok(m, n); return Number(m[1]) / 100; };
-  const red = rgb(css.match(/"indigo"\], :root\[data-ncmail-theme="onyx"\] \{[^}]*--color-error: (#[0-9a-f]{6})/)![1]!);
-  for (const theme of ["indigo", "onyx"]) {
-    const page = css.match(new RegExp(`:root\\[data-ncmail-theme="${theme}"\\] \\{([^}]*--color-primary-element:[^}]*)\\}`))?.[1] ?? "", nav = css.match(new RegExp(`"${theme}"\\] :is\\(\\.nav, \\.settings-nav\\) \\{([^}]*)\\}`))?.[1] ?? "";
-    const win = rgb(css.match(new RegExp(`"${theme}"\\] \\{ --window: (#[0-9a-f]{6})`))![1]!), bg = get(page, "main-background"), text = get(page, "main-text"), grey = get(page, "text-maxcontrast"), blue = get(page, "primary-element");
+  const read = (f: string) => readFileSync(new URL(f, src), "utf8"), colours = read("themes/colours.css");
+  const own = (theme: string) => colours.match(new RegExp(`:root\\[data-ncmail-theme="${theme}"\\] \\{([^}]*--color-primary-element:[^}]*)\\}`))?.[1] ?? "";
+  const night = (theme: string) => read(`themes/${theme}.css`).match(/@media \(prefers-color-scheme: dark\) \{\s*:root\[data-ncmail-theme="[a-z]+"\] \{([^}]*)\}/)?.[1] ?? "";
+  const both = colours.match(/"indigo"\], :root\[data-ncmail-theme="onyx"\] \{([^}]*)\}/)?.[1] ?? "";
+  // with a system accent, every one a Mac, Plasma or GNOME offers
+  const accents = { macos: ["#0a84ff", "#007aff", "#a550a7", "#f74f9e", "#ff5257", "#f7821b", "#ffc600", "#62ba46", "#8c8c8c"], kde: ["#3daee9", "#e93a9a", "#e93d58", "#e9643a", "#ef973c", "#e8cb2d", "#b6e521", "#3dd425", "#00d3b8", "#b875dc", "#926ee4"], gnome: ["#3584e4", "#2190a4", "#3a944a", "#c88800", "#ed5b00", "#e62d42", "#d56199", "#9141ac", "#6f8396"] } as Record<string, string[]>;
+  for (const [theme, page] of [["dark", own("dark")], ["indigo", own("indigo") + both], ["onyx", own("onyx") + both], ["macos", night("macos")], ["kde", night("kde")], ["gnome", night("gnome")]] as const) {
+    const get = (n: string) => { const m = page.match(new RegExp(`--color-${n}: (#[0-9a-f]{6})`)); assert.ok(m, `${theme}: ${n}`); return rgb(m[1]!); };
+    const mine = css.match(new RegExp(`:root\\[data-ncmail-theme="${theme}"\\][^{]*\\{ (--window: [^}]*)\\}`))?.[1] ?? "";
+    const win = rgb(mine.match(/--window: (#[0-9a-f]{6})/)![1]!), bg = get("main-background"), text = get("main-text"), red = get("error");
+    const grey = mine.match(/--window-muted: (#[0-9a-f]{6})/) ? rgb(mine.match(/--window-muted: (#[0-9a-f]{6})/)![1]!) : get("text-maxcontrast");
+    const amount = Number(mine.match(/--window-share: (\d+)%/)?.[1] ?? page.match(/--btn-share: (\d+)%/)?.[1] ?? 72) / 100;
     assert.ok(contrast(win, bg) >= 1.13, `${theme}: lighter than the page`);
-    for (const [name, a, b, least] of [
-      ["text", text, win, 4.5], ["grey text", grey, win, 4.5], ["grey text on the row pointed at", grey, mix(text, win, part("c-hover")), 4.5], ["links", blue, win, 4.5],
-      ["the main button", mix(blue, text, share("btn-main-text", "primary")), mix(blue, win, part("btn-main")), 4.5],
+    const pairs: [string, ReturnType<typeof rgb>, ReturnType<typeof rgb>, number][] = [
+      ["text", text, win, 4.5], ["grey text", grey, win, 4.5], ["grey text on the row pointed at", grey, mix(text, win, part("c-hover")), 4.5],
       ["a red button", mix(red, text, share("btn-danger-text", "danger")), mix(red, win, part("btn-danger")), 4.5], ["a field's edge", mix(text, win, part("c-field-border")), win, 3],
-    ] as const) assert.ok(contrast(a, b) >= least, `${theme}, ${name}: ${contrast(a, b).toFixed(2)}`);
-    const own = css.match(new RegExp(`"${theme}"\\] \\.nav \\{ --open-wash: (\\d+)%; --own-least: (\\.\\d+); \\}`)), side = get(nav, "main-background"), shown = mix(get(nav, "main-text"), side, 0.03);
-    assert.ok(own);
-    assert.ok(contrast(mix(get(nav, "primary-element"), side, Number(own[1]) / 100), shown) >= 1.4, `${theme}: the open folder`);
-    assert.ok((Number(own[2]) ** 3 + 0.05) / (light(shown) + 0.05) >= 4, `${theme}: a label's colour`);
+    ];
+    for (const blue of accents[theme]?.map(rgb) ?? [get("primary-element")]) {
+      const ink = mix(blue, text, amount); // the main button's text; links have it too in the desktop looks (themes/shared.css)
+      pairs.push([`the main button, ${blue}`, ink, mix(blue, win, part("btn-main")), 4.5], [`links, ${blue}`, accents[theme] ? ink : blue, win, 4.5]);
+    }
+    for (const [name, a, b, least] of pairs) assert.ok(contrast(a, b) >= least, `${theme}, ${name}: ${contrast(a, b).toFixed(2)}`);
   }
   // every colour worked out from the page's colour is worked out again in the window, so none of the page's is left there
   const root = styles.match(/:root, \.header, \.nav, \.settings-nav \{([\s\S]*?)\n\}/)![1]!;
@@ -225,6 +250,18 @@ test("Indigo and Onyx: menus, dialogs and the writing window are lighter than th
   // whatever floats over the page has the page's --shadow-md or --shadow-lg; Settings is a page of its own
   for (const c of [".menu-pop", ".cols-menu", ".search-tips", ".suggest", ".preview", ".ctx-panel", ".crash-notice"]) assert.ok(where.includes(c), c);
   assert.ok(where.includes(".modal:not(.settings-modal)"));
+});
+
+test("Indigo and Onyx: the open folder and label colours stand out in the sidebar", () => {
+  const css = readFileSync(new URL("themes/colours.css", src), "utf8");
+  for (const theme of ["indigo", "onyx"]) {
+    const nav = css.match(new RegExp(`"${theme}"\\] :is\\(\\.nav, \\.settings-nav\\) \\{([^}]*)\\}`))?.[1] ?? "";
+    const get = (n: string) => rgb(nav.match(new RegExp(`--color-${n}: (#[0-9a-f]{6})`))![1]!);
+    const own = css.match(new RegExp(`"${theme}"\\] \\.nav \\{ --open-wash: (\\d+)%; --own-least: (\\.\\d+); \\}`)), side = get("main-background"), shown = mix(get("main-text"), side, 0.03);
+    assert.ok(own);
+    assert.ok(contrast(mix(get("primary-element"), side, Number(own[1]) / 100), shown) >= 1.4, `${theme}: the open folder`);
+    assert.ok((Number(own[2]) ** 3 + 0.05) / (light(shown) + 0.05) >= 4, `${theme}: a label's colour`);
+  }
 });
 
 test("Onyx is plainly darker than Dark, so the two are not the same theme twice", () => {

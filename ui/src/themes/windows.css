@@ -1,0 +1,63 @@
+/* =====================================================================================================
+   What lies on top of a dark page. Menus, dialogs and the window you write in are lighter than the page and have a light
+   edge, and the page behind a dialog is darker, so it is plain what lies on top. The tokens that are worked out from the
+   page's colour are worked out again from the window's (--window). Settings keeps the page's colour: it is a page of its
+   own. An empty tick box is drawn as in the message list, as the system fills its own with a brownish black (Settings has
+   switches).
+   The rules are written twice, as CSS cannot share them: for the themes that are always dark, and for those that follow
+   the system's dark mode. Keep the two alike (a test compares them).
+   ===================================================================================================== */
+
+/* ---- each theme's own: the window's colour; grey text and the accent in the main button's text and in links
+   (--window-muted, --window-share) where the page's would be too dark on it ---- */
+:root[data-ncmail-theme="dark"], :root:not([data-ncmail-theme]) { --window: #24272c; }
+:root[data-ncmail-theme="macos"] { --window: #2a2a2c; --window-muted: #acacb1; --window-share: 60%; }
+:root[data-ncmail-theme="kde"] { --window: #23272a; }
+:root[data-ncmail-theme="gnome"] { --window: #2c2c30; --window-muted: #acacb0; }
+:root[data-ncmail-theme="indigo"] { --window: #1b2539; }
+:root[data-ncmail-theme="onyx"] { --window: #212329; }
+
+/* ---- always dark ---- */
+:root:is([data-ncmail-theme="dark"], [data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) {
+  --shadow-md: 0 6px 20px rgb(0 0 0 / .45), 0 0 0 1px rgb(255 255 255 / .17);
+  --shadow-lg: 0 16px 48px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .17);
+}
+:root:is([data-ncmail-theme="dark"], [data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) :is(.menu-pop, .cols-menu, .search-tips, .modal:not(.settings-modal), .suggest, .preview, .ctx-panel, .crash-notice) {
+  --color-main-background: var(--window); --c-bg: var(--window); --c-muted: var(--window-muted, var(--color-text-maxcontrast));
+  --c-border: color-mix(in srgb, var(--c-text) 13%, var(--c-bg)); --c-border-strong: color-mix(in srgb, var(--c-text) 24%, var(--c-bg));
+  --c-field-border: color-mix(in srgb, var(--c-text) 48%, var(--c-bg)); --c-surface: color-mix(in srgb, var(--c-text) 3%, var(--c-bg));
+  --c-raised: color-mix(in srgb, var(--c-text) var(--lift), var(--c-bg));
+  --c-hover: color-mix(in srgb, var(--c-text) 8%, var(--c-bg)); --c-press: color-mix(in srgb, var(--c-text) 12%, var(--c-bg));
+  --c-accent-soft: color-mix(in srgb, var(--c-primary) 14%, var(--c-bg)); --c-accent-border: color-mix(in srgb, var(--c-primary) 35%, var(--c-bg));
+  --c-chosen: color-mix(in srgb, var(--c-primary) 17%, var(--c-bg));
+  --btn-soft: color-mix(in srgb, var(--c-primary) 10%, var(--c-bg)); --btn-danger: color-mix(in srgb, var(--c-danger) 9%, var(--c-bg));
+  --btn-main: color-mix(in srgb, var(--c-primary) 21%, var(--c-bg)); --btn-main-edge: color-mix(in srgb, var(--c-primary) 62%, var(--c-bg));
+  --btn-main-text: color-mix(in srgb, var(--c-primary) var(--window-share, var(--btn-share, 72%)), var(--c-text));
+}
+:root:is([data-ncmail-theme="dark"], [data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) .modal-backdrop:not(.float-backdrop) { background: rgb(3 5 10 / .55); }
+:root:is([data-ncmail-theme="dark"], [data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) input[type="checkbox"]:not(:checked, :indeterminate, .settings-panel *) { -webkit-appearance: none; appearance: none; border: 1.5px solid var(--c-field-border); border-radius: 4px; background: transparent; }
+
+/* ---- following the system ---- */
+@media (prefers-color-scheme: dark) {
+  :root:is(:not([data-ncmail-theme]), [data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) {
+    --shadow-md: 0 6px 20px rgb(0 0 0 / .45), 0 0 0 1px rgb(255 255 255 / .17);
+    --shadow-lg: 0 16px 48px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .17);
+  }
+  :root:is(:not([data-ncmail-theme]), [data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) :is(.menu-pop, .cols-menu, .search-tips, .modal:not(.settings-modal), .suggest, .preview, .ctx-panel, .crash-notice) {
+    --color-main-background: var(--window); --c-bg: var(--window); --c-muted: var(--window-muted, var(--color-text-maxcontrast));
+    --c-border: color-mix(in srgb, var(--c-text) 13%, var(--c-bg)); --c-border-strong: color-mix(in srgb, var(--c-text) 24%, var(--c-bg));
+    --c-field-border: color-mix(in srgb, var(--c-text) 48%, var(--c-bg)); --c-surface: color-mix(in srgb, var(--c-text) 3%, var(--c-bg));
+    --c-raised: color-mix(in srgb, var(--c-text) var(--lift), var(--c-bg));
+    --c-hover: color-mix(in srgb, var(--c-text) 8%, var(--c-bg)); --c-press: color-mix(in srgb, var(--c-text) 12%, var(--c-bg));
+    --c-accent-soft: color-mix(in srgb, var(--c-primary) 14%, var(--c-bg)); --c-accent-border: color-mix(in srgb, var(--c-primary) 35%, var(--c-bg));
+    --c-chosen: color-mix(in srgb, var(--c-primary) 17%, var(--c-bg));
+    --btn-soft: color-mix(in srgb, var(--c-primary) 10%, var(--c-bg)); --btn-danger: color-mix(in srgb, var(--c-danger) 9%, var(--c-bg));
+    --btn-main: color-mix(in srgb, var(--c-primary) 21%, var(--c-bg)); --btn-main-edge: color-mix(in srgb, var(--c-primary) 62%, var(--c-bg));
+    --btn-main-text: color-mix(in srgb, var(--c-primary) var(--window-share, var(--btn-share, 72%)), var(--c-text));
+  }
+  :root:is(:not([data-ncmail-theme]), [data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .modal-backdrop:not(.float-backdrop) { background: rgb(3 5 10 / .55); }
+  :root:is(:not([data-ncmail-theme]), [data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) input[type="checkbox"]:not(:checked, :indeterminate, .settings-panel *) { -webkit-appearance: none; appearance: none; border: 1.5px solid var(--c-field-border); border-radius: 4px; background: transparent; }
+  /* macOS gives menus and sheets a shadow of its own, whose hairline hardly shows here */
+  :root[data-ncmail-theme="macos"] :is(.menu-pop, .ctx-panel) { box-shadow: var(--shadow-md); }
+  :root[data-ncmail-theme="macos"] .modal:not(.settings-modal, .compose-solo) { box-shadow: var(--shadow-lg); }
+}

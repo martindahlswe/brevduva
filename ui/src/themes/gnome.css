@@ -27,9 +27,6 @@
     --gn-window: #222226; --gn-sidebar: #2e2e32;
     --gn-line: rgb(255 255 255 / .1); --gn-fill: rgb(255 255 255 / .1); --gn-fill-hover: rgb(255 255 255 / .15); --gn-select: rgb(255 255 255 / .1);
     --gn-card-shadow: 0 0 0 1px rgb(0 0 6 / .09), 0 1px 3px 1px rgb(0 0 6 / .3);
-    /* menus and windows have the page's colour, so a thin light edge parts them from it */
-    --shadow-md: 0 6px 20px rgb(0 0 0 / .4), 0 0 0 1px rgb(255 255 255 / .16);
-    --shadow-lg: 0 16px 48px rgb(0 0 0 / .5), 0 0 0 1px rgb(255 255 255 / .16);
   }
 }
 /* the accent alone hardly shows as an edge on the light sidebar */

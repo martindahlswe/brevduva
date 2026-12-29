@@ -84,7 +84,7 @@ html:root[data-ncmail-theme="macos"] .split-btn:has(> .btn.primary:disabled) > .
 :root[data-ncmail-theme="macos"] :is(input, select, textarea) { border: 0; border-radius: 6px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-field-border) 80%, transparent), inset 0 .5px 1px rgb(0 0 0 / .06); }
 :root[data-ncmail-theme="macos"] :is(input, select) { height: 26px; }
 :root[data-ncmail-theme="macos"] :is(input, select, textarea):focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-focus) 85%, transparent); }
-:root[data-ncmail-theme="macos"] input:is([type="checkbox"], [type="radio"]) { box-shadow: none; }
+:root[data-ncmail-theme="macos"] input:is([type="checkbox"], [type="radio"]) { height: 16px; box-shadow: none; }
 :root[data-ncmail-theme="macos"] .search input { height: 28px; border-radius: 7px; background: var(--mac-field); box-shadow: none; }
 :root[data-ncmail-theme="macos"] .seg { padding: 2px; border-radius: 7px; background: var(--mac-field); }
 :root[data-ncmail-theme="macos"] .seg button { height: 22px; border-radius: 5px; font-size: 12px; font-weight: 400; color: var(--c-text); }

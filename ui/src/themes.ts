@@ -7,6 +7,7 @@ import "./themes/shared.css";
 import "./themes/macos.css";
 import "./themes/kde.css";
 import "./themes/gnome.css";
+import "./themes/windows.css";
 
 /**
  * The colour themes offered under Settings > Appearance (their CSS is in themes/). "Automatic" is the
