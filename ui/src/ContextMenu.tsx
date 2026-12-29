@@ -135,7 +135,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
   const across = (d: number) => { const row = shown[hi]?.row?.filter((x) => !x.disabled); if (!row?.length) return; setCol((c) => (c + d + row.length) % row.length); };
 
   return (
-    <div ref={ref} className={`ctx-panel${root ? "" : " ctx-sub"}${flip ? " flip" : ""}`} role="menu" tabIndex={-1}
+    <div ref={ref} className={`ctx-panel${items.some((i) => i.checked) ? " has-check" : ""}${root ? "" : " ctx-sub"}${flip ? " flip" : ""}`} role="menu" tabIndex={-1}
       style={root ? { left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? "visible" : "hidden" } : { left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? "visible" : "hidden" }}
       onKeyDown={(e) => {
         const typing = e.target instanceof HTMLInputElement;
@@ -156,7 +156,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
         }
       }}>
       {filter && <input className="menu-filter" autoFocus={!root} placeholder={t("Type to filter…")} aria-label={t("Filter the list")} value={q} onChange={(e) => { setQ(e.target.value); setHi(-1); }} />}
-      {needle && shown.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>Nothing matches “{q}”</div>}
+      {needle && shown.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>{t("Nothing matches “{query}”", { query: q })}</div>}
       {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.row ? (
         <div key={i} className="ctx-iconrow" role="group" aria-label={it.label} onMouseEnter={() => { setHi(i); openChild(-1, false); }}>
           {it.row.filter((r) => !r.disabled).map((r, j) => (

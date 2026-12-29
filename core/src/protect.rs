@@ -936,8 +936,7 @@ mod tests {
         assert_eq!(subject_outside(&sent(mail("Re: Quarterly figures", true, false)).await), "Re: Quarterly figures");
 
         // the copies in Sent: hidden on the server, shown when read here
-        k.core.sync_account("a").await.unwrap();
-        let copies = k.mirror("Sent").await;
+        let copies = k.mirror_of("Sent", 5).await;
         assert_eq!(copies.iter().filter(|m| m.1 == "...").count(), 3, "{copies:?}");
         let fid = k.folder("Sent").await;
         let id: i64 = k
@@ -950,8 +949,7 @@ mod tests {
         // a draft: hidden on the server, whole again when opened
         let saved = k.core.save_draft("a", mail("Re: Quarterly figures", true, true)).await.unwrap();
         assert_eq!(saved["encrypted"], true);
-        k.core.sync_account("a").await.unwrap();
-        assert_eq!(k.mirror("Drafts").await[0].1, "...");
+        assert_eq!(k.mirror_of("Drafts", 1).await[0].1, "...");
         let fid = k.folder("Drafts").await;
         let id: i64 = k
             .with(move |c| c.query_row("select max(id) from messages where folder_id = ?1", [fid], |r| r.get(0)))

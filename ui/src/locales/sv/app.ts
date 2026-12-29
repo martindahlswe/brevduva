@@ -25,6 +25,7 @@ const sv: Catalogue = {
   "Scheduled": "Schemalagt",
   "Waiting for reply": "Väntar på svar",
   "Account": "Konto",
+  "Account: {name}": "Konto: {name}",
   "Labels": "Etiketter",
   "Show messages": "Visa meddelanden",
   "Edit labels…": "Redigera etiketter…",

@@ -168,7 +168,7 @@ function AccountCard({ account: a, host, onChanged }: { account: DavAccount; hos
         <div key={b.id}>
           <label className="check-row dav-row">
             <input type="checkbox" checked={b.enabled} disabled={busy} onChange={(e) => patch(b.id, { enabled: e.target.checked })} />
-            <span className="grow">{b.name}</span><span className="hint sm">{b.enabled ? tn("{count} contact", "{count} contacts", b.contacts) : t("not used")}</span>
+            <span>{b.name}<span className="hint"> · {b.enabled ? tn("{count} contact", "{count} contacts", b.contacts) : t("not used")}</span></span>
           </label>
           {b.error && <div className="note error">{t("Could not be read: {error}", { error: serverText(b.error) })}</div>}
         </div>

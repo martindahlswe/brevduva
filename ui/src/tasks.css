@@ -1,12 +1,11 @@
 /* Tasks (Tasks.tsx): the task lists in the sidebar, the tasks, and one task's details beside them. Colours come from the
    same tokens as the rest of the app, so themes apply here too. */
 
-.task-list-item { display: flex; align-items: center; gap: 2px; padding-left: 8px; }
+.task-list-item { display: flex; align-items: center; gap: 2px; }
 .task-list-item .nav-item { flex: 1; min-width: 0; }
 .task-list-check { display: grid; place-items: center; width: 28px; height: 28px; flex: none; cursor: pointer; border-radius: var(--r); }
 .task-list-check:hover { background: var(--c-hover); }
 .task-list-check input { margin: 0; }
-.task-show-done { margin: 10px 8px 6px; padding-left: 8px; gap: 2px; align-items: center; font-size: 13px; }
 
 .task-main-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .task-empty-pane { flex: 1; display: grid; place-items: center; padding: 24px; }
@@ -36,7 +35,8 @@
 .task-due.late { color: var(--c-danger, #dc2626); font-weight: 550; }
 .task-list-name .dot { margin: 0; width: 8px; height: 8px; }
 .task-note-hint { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
-.task-section { margin: 14px 8px 4px; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--c-muted); }
+.task-section { margin: 18px 8px 4px; font-size: 12.5px; font-weight: 600; }
+.task-section:first-child { margin-top: 8px; } .task-section.late { color: var(--c-danger); } .task-section .btn.link { margin-left: 6px; font-size: 12.5px; font-weight: 400; }
 .task-more { margin: 10px 8px; }
 .task-empty { padding: 16px 10px; }
 .task-rows > .empty-state { margin-top: 24px; }
@@ -50,7 +50,6 @@
 .task-due-row { gap: 10px; align-items: end; flex-wrap: wrap; }
 .task-due-row .field { flex: 1; min-width: 110px; }
 .task-detail-foot { display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.task-detail-foot .dot { display: inline-block; width: 8px; height: 8px; margin: 0 2px 0 0; }
 
 @media (max-width: 760px) {
   .task-split.with-detail { grid-template-columns: minmax(0, 1fr); }

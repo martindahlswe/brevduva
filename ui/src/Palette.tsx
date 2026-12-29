@@ -143,7 +143,7 @@ export function Palette({ onClose, folders, labels, saved, accountId, onFolder, 
               {it.color ? <span className="dot" style={{ background: it.color }} /> : <Icon name={it.icon} size={16} />}
               <span className="palette-title"><Highlight text={it.title} at={indices} />{it.detail && <span className="hint"> · {it.detail}</span>}</span>
               {keysOf(it)}
-              <span className="palette-kind">{recent.includes(it.key) && !query ? t("Recent") : t(it.kind)}</span>
+              {recent.includes(it.key) && !query ? <span className="palette-kind">{t("Recent")}</span> : !it.command && <span className="palette-kind">{t(it.kind)}</span>}
             </li>
           ))}
           {!shown.length && <li className="palette-empty hint" role="presentation">{t("Nothing to do here yet. Open a message to act on it.")}</li>}

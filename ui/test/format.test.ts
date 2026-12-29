@@ -85,3 +85,23 @@ test("a change of style is seen at once (nothing formatted earlier is kept)", ()
   assert.equal(f.fmtTime(mon), "2:05 PM");
   setLangOverride(null);
 });
+
+test("a year is written only when it is another one than now", () => {
+  setLangOverride("en");
+  setPref("dateStyle", "24h");
+  const plain = (s: string) => s.replace(/[\u2009\u202f\u00a0]/g, " ");
+  const now = new Date(2026, 5, 1), next = new Date(2027, 0, 5);
+  assert.equal(plain(f.fmtStamp(mon, now)), "7 Dec, 14:05");
+  assert.equal(plain(f.fmtStamp(mon, next)), "7 Dec 2026, 14:05");
+  assert.equal(plain(f.fmtDayTimes(mon, later, now)), "Monday 7 December, 14:05–15:30");
+  assert.equal(plain(f.fmtDayTimes(mon, null, now)), "Monday 7 December, 14:05");
+  assert.equal(plain(f.fmtDayTimes(mon, mon, next)), "Monday, 7 December 2026, 14:05");
+  setLangOverride(null);
+});
+
+test("days in two different years are written short", () => {
+  setLangOverride("en");
+  setPref("dateStyle", "24h");
+  assert.equal(f.fmtDayRange(new Date(2026, 11, 28), new Date(2027, 0, 3)).replace(/[\u2009\u202f\u00a0]/g, " "), "28 Dec 2026 – 3 Jan 2027");
+  setLangOverride(null);
+});

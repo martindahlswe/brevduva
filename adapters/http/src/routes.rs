@@ -379,11 +379,13 @@ pub(crate) async fn data_key_notice_seen(State(app): Shared) -> Response {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InFolder {
     folder_id: Option<String>,
+    /// `1`: each message carries the start of its text, as in a folder's list.
+    preview: Option<String>,
 }
 
 /// One conversation, oldest first.
 pub(crate) async fn thread(State(app): Shared, Path(id): Path<String>, Query(q): Query<InFolder>) -> Response {
-    answer(app.core.thread(&id, q.folder_id.as_deref()).await)
+    answer(app.core.thread(&id, q.folder_id.as_deref(), q.preview.as_deref() == Some("1")).await)
 }
 
 #[derive(Deserialize)]

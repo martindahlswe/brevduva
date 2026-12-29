@@ -182,6 +182,9 @@ test("the keys of Apple Mail and Outlook beside Gmail's: what each means, here a
     const is = (keys: string, id: string) => assert.deepEqual(lookup(map, ids, keys.split(" ")), { exact: [id], prefix: false }, `${keys} (mac: ${mac})`);
     is("Mod+Shift+f", "forward");
     is("Mod+Backspace", "delete");
+    is("Backspace", "delete");
+    is("Shift+Backspace", "deleteForever");
+    is("Shift+Delete", "deleteForever");
     is("Mod+Shift+u", "toggleRead");
     is("Mod+Shift+l", "star");
     is("Mod+Shift+j", "spam");

@@ -192,7 +192,7 @@ export function IdentityEditor({ account, onChanged }: { account: AccountSummary
   return (
     <div className="stack">
       <section className="card">
-        <h3>{t("Sender addresses")}</h3>
+        <h3 className="same">{t("Sender addresses")}</h3>
         <p className="hint">
           {tNode("You can send mail from each of these. The {default} is preselected when you write a new message; you can pick another in the From line of the composer.", { default: <b>{t("default")}</b> })}{" "}
           {t("Each address has its own name, signature and optional Reply-To address.")}

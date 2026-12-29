@@ -193,7 +193,7 @@ test("searching: nothing found says so; an account's card opens on an account, f
   assert.ok(screen.getByText("No settings match “zzzz”."));
   fireEvent.change(box, { target: { value: "dkim" } });
   fireEvent.keyDown(box, { key: "Enter" });
-  await heading("Work · Account and servers");
+  await heading("Account and servers Work");
   await waitFor(() => { const fold = foldOf("Mail server name"); assert.equal(fold.open, true); assert.ok(fold.classList.contains("search-found")); });
 });
 

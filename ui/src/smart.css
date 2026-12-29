@@ -17,9 +17,11 @@
 .search-tips.smart-ask { padding: 10px 14px; display: grid; gap: 6px; justify-items: start; }
 .smart-ask code { overflow-wrap: anywhere; }
 @media (max-width: 560px) { .smart-panel { margin: 8px 12px 0; } }
-.smart-ask-btn { position: absolute; right: 34px; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--c-muted); cursor: pointer; }
+/* always at the field's right edge; the ✕ of a search stands to its left */
+.smart-ask-btn { position: absolute; right: 6px; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--c-muted); cursor: pointer; }
 .smart-ask-btn:hover { background: var(--c-press); }
 .smart-ask-btn.on { background: var(--c-accent-soft); color: var(--c-primary); }
+.search:has(.smart-ask-btn) .search-clear { right: 34px; }
 .search:has(.smart-ask-btn) input { padding-right: 64px; }
 
 /* writing help in the composer (WritingHelp.tsx), and a message translated */

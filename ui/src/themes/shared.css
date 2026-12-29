@@ -24,7 +24,7 @@
 :root[data-ncmail-theme] :is(.task-add, .palette-field, .rcpt, .con-groups-input) input,
 :root[data-ncmail-theme] :is(.task-add, .palette-field, .rcpt, .con-groups-input) input:is(:hover, :focus) {
   border: 0; border-radius: 0; background: none; box-shadow: none; outline: none; }
-:root[data-ncmail-theme] .task-add input { height: auto; padding: 9px 0; }
+:root[data-ncmail-theme] .task-add input { height: 34px; padding: 0; }
 :root[data-ncmail-theme] .palette-field input { height: 52px; padding: 0; font-size: 16px; }
 :root[data-ncmail-theme] .rcpt input { height: 28px; padding: 0 4px; }
 :root[data-ncmail-theme] .con-groups-input input { height: auto; padding: 3px 4px; }
@@ -33,6 +33,14 @@
    toolbar's row of them then wraps) */
 :root[data-ncmail-theme] .btn.icon { padding: 0; }
 :root[data-ncmail-theme] .btn.icon.sm { height: 28px; }
+:root[data-ncmail-theme] .split-btn > .menu > .btn.icon { height: auto; } /* Send's arrow is as tall as Send */
+:root[data-ncmail-theme] .split-btn > .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; } /* and joined to it */
 
 /* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
 .header, .nav, .settings-nav { color: var(--c-text); }
+
+/* the three desktop looks: links, today's date and the tags in the accent colour take the main button's text colour, which reads with every accent a person can pick */
+:where(:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"])) a, :root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) :is(.btn.link:where(:not(.toast *)), .con-field a, .cal-fact a, .mini-day.today:not(.on), .tg-day.today, .agenda-day h2.today, .yv-day.today, .palette-title mark, .chip.on, .con-chip) { color: var(--btn-main-text); }
+
+/* rows without lines in the three desktop looks between them, as their lists have */
+:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .msg-row::after { display: none; }

@@ -1,5 +1,5 @@
 import { Resizer } from "./Resizer.tsx";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hintFor } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
@@ -7,7 +7,8 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
-import { clockOf, dueDay, dueFrom, dueLabel as dueLabelOf, priorityName, stepTo, taskWords, tasksShown } from "./extras.ts";
+import { TASK_GROUPS, clockOf, dueDay, dueFrom, dueLabel, dueUnder, stepTo, taskGroup, taskWords, tasksShown } from "./extras.ts";
+import { addDays, sow } from "./calendarDates.ts";
 import "./tasks.css";
 import { N_, fmtNumber, serverText, t, tn } from "./i18n.ts";
 import { TimePicker } from "./TimePicker.tsx";
@@ -24,7 +25,7 @@ export interface Task {
 }
 interface Answer { tasks: Task[]; errors: { listId: string; error: string; syncedAt: string | null }[]; pending: number; failed: string[] }
 
-const dueLabel = (due: string) => dueLabelOf(due, new Date(), { date: fmtShortDate, time: fmtTime });
+const DUE = { date: fmtShortDate, time: fmtTime };
 
 const PRIORITIES: [number, string][] = [[0, N_("None")], [1, N_("High")], [5, N_("Medium")], [9, N_("Low")]];
 
@@ -154,8 +155,14 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
     return () => { window.removeEventListener("keydown", h); window.removeEventListener("keyup", up); window.removeEventListener("brevduva:new", add); };
   }, []);
 
+  // open tasks stand under when they are due; tasks without dates need no headings
+  const now = new Date(), weekEnd = addDays(sow(now), 7);
+  const groupOf = (tk: Task) => taskGroup(tk.due, now, weekEnd);
+  const grouped = open.some((tk) => tk.due);
+  const showDoneToo = (on: boolean) => { setShowDone(on); localStorage.setItem("ncmail.tasks.done", on ? "1" : "0"); };
   const row = (tk: Task) => {
-    const due = tk.due ? dueLabel(tk.due) : null;
+    const late = !!tk.due && !tk.done && groupOf(tk) === "late";
+    const due = !tk.due ? null : tk.done ? dueLabel(tk.due, now, DUE).text : dueUnder(groupOf(tk), tk.due, now, DUE);
     return (
       <div key={tk.id} data-id={tk.id} className={`task-row${tk.done ? " done" : ""}${openId === tk.id ? " active" : ""}`} role="listitem">
         <input type="checkbox" className="task-check" checked={tk.done} disabled={tk.readOnly} aria-label={tk.done ? t("Mark as not done") : t("Mark as done")}
@@ -163,9 +170,9 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
         <button className="task-main" onClick={() => { setCurId(tk.id); setOpenId(openId === tk.id ? null : tk.id); }} onFocus={() => setCurId(tk.id)} aria-expanded={openId === tk.id}>
           <span className="task-title">{tk.priority > 0 && tk.priority <= 4 && !tk.done && <span className="task-prio" title={t("High priority")}>!</span>}{tk.title || t("(untitled)")}</span>
           <span className="task-meta">
-            {due && <span className={`task-due${due.late && !tk.done ? " late" : ""}`}><Icon name="clock" size={12} />{due.text}</span>}
+            {due && <span className={`task-due${late ? " late" : ""}`}><Icon name="clock" size={12} />{due}</span>}
             {tk.repeats && <span title={t("Repeats")}><Icon name="refresh" size={12} /></span>}
-            {!list && <span className="task-list-name"><span className="dot" style={{ background: tk.color }} />{lists?.find((l) => l.id === tk.listId)?.name}</span>}
+            {!list && shownLists.length > 1 && <span className="task-list-name"><span className="dot" style={{ background: tk.color }} />{lists?.find((l) => l.id === tk.listId)?.name}</span>}
             {tk.note && <span className="task-note-hint">{tk.note.split("\n")[0]}</span>}
           </span>
         </button>
@@ -183,13 +190,14 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
           {(lists ?? []).length > 0 && <div className="nav-heading">{t("Task lists")}</div>}
           {(lists ?? []).map((l) => (
             <div className="task-list-item" key={l.id}>
-              <label className="task-list-check" title={l.enabled ? t("Shown: click to hide") : t("Hidden: click to show")}><input type="checkbox" checked={l.enabled} aria-label={t("Show {name}", { name: l.name })} style={{ accentColor: l.color || undefined }} onChange={(e) => toggleList(l, e.target.checked)} /></label>
+              <label className="task-list-check" title={l.enabled ? t("Shown: click to hide") : t("Hidden: click to show")}><input type="checkbox" checked={l.enabled} aria-label={t("Show {name}", { name: l.name })} style={l.color ? { "--own": l.color } as React.CSSProperties : undefined} onChange={(e) => toggleList(l, e.target.checked)} /></label>
               <button className={`nav-item${list?.id === l.id ? " active" : ""}`} disabled={!l.enabled} onClick={() => pick(l.id)} title={[`${l.name} · ${l.account}${l.readOnly ? ` ${t("(read-only)")}` : ""}`, l.alsoCalendar ? t("also a calendar") : ""].filter(Boolean).join(" · ")}>
-                <span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span>{l.enabled && counts(l.id) > 0 && <span className="nav-count">{fmtNumber(counts(l.id))}</span>}
+                {!l.enabled && <span className="dot" style={{ "--own": l.color } as React.CSSProperties} />}<span className="nav-name">{l.name}</span>{l.enabled && counts(l.id) > 0 && <span className="nav-count">{fmtNumber(counts(l.id))}</span>}
               </button>
             </div>
           ))}
-          <label className="check-row task-show-done"><span className="task-list-check"><input type="checkbox" checked={showDone} onChange={(e) => { setShowDone(e.target.checked); localStorage.setItem("ncmail.tasks.done", e.target.checked ? "1" : "0"); }} /></span><span>{t("Show completed")}</span></label>
+        </div>
+        <div className="nav-footer">
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">{t("Calendars and contacts")}</span></button>
         </div>
       </nav>
@@ -218,10 +226,14 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
               <div className="task-rows" role="list">
                 {!answer ? <p className="hint task-empty">{t("Loading…")}</p> : null}
                 {answer && open.length === 0 && (!showDone || done.length === 0) && <EmptyState small icon="check" title={words.length ? t("No tasks match") : t("Nothing to do")} text={words.length ? undefined : t("Tasks you add here, in Nextcloud or on your phone show up in this list.")} />}
-                {open.map(row)}
-                {showDone && done.length > 0 && <div className="task-section">{t("Completed ({count})", { count: fmtNumber(done.length) })}</div>}
+                {open.map((tk, i) => {
+                  const g = groupOf(tk);
+                  return !grouped || (i > 0 && groupOf(open[i - 1]!) === g) ? row(tk)
+                    : <Fragment key={tk.id}><div className={`task-section${g === "late" ? " late" : ""}`}>{t(TASK_GROUPS[g])}</div>{row(tk)}</Fragment>;
+                })}
+                {showDone && done.length > 0 && <div className="task-section">{t("Completed ({count})", { count: fmtNumber(done.length) })} <button className="btn link" onClick={() => showDoneToo(false)}>{t("Hide")}</button></div>}
                 {showDone && done.map(row)}
-                {!showDone && done.length > 0 && <button className="btn link task-more" onClick={() => { setShowDone(true); localStorage.setItem("ncmail.tasks.done", "1"); }}>{tn("Show {count} completed", "Show {count} completed", done.length)}</button>}
+                {!showDone && done.length > 0 && <button className="btn link task-more" onClick={() => showDoneToo(true)}>{tn("Show {count} completed", "Show {count} completed", done.length)}</button>}
               </div>
             </section>
             {openTask && <Resizer side="after" cssVar="--task-detail-w" storageKey="brevduva.w.taskDetail" min={280} max={720} label={t("Resize task details")} />}
@@ -277,12 +289,11 @@ function TaskDetail({ task, list, onChange, onDelete, onClose, onOpenMessage }: 
       </div>
       <label className="field"><span className="field-label">{t("Notes")}</span>
         <textarea rows={8} value={note} disabled={ro} onChange={(e) => setNote(e.target.value)} onBlur={() => { if (note !== task.note) onChange({ note }); }} /></label>
-      <div className="hint task-detail-foot">
-        {list && <span><span className="dot" style={{ background: list.color }} /> {ro ? t("{name} (read-only)", { name: list.name }) : list.name}</span>}
-        {task.priority > 0 && <span>{t("{priority} priority", { priority: priorityName(task.priority) })}</span>}
+      {(ro || task.repeats || task.completed) && <div className="hint task-detail-foot">
+        {ro && list && <span>{t("{name} (read-only)", { name: list.name })}</span>}
         {task.repeats && <span>{t("Repeats: change how in your task app")}</span>}
         {task.completed && <span>{t("Done {date}", { date: fmtShortDate(new Date(task.completed)) })}</span>}
-      </div>
+      </div>}
       {task.messageId && <button className="btn" onClick={() => onOpenMessage(task.messageId!)}><Icon name="mail" size={15} /> {t("Open the message")}</button>}
       {!task.messageId && /^https?:\/\//.test(task.url) && <a className="btn link" href={task.url} target="_blank" rel="noreferrer noopener">{task.url}</a>}
     </aside>

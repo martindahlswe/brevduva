@@ -1,7 +1,7 @@
 // The smart folders' ids, "Make a filter from this message" and the Tasks view's order and due dates (ui/src/extras.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acrossAccounts, clockOf, dueDay, dueFrom, dueLabel, picksOf, priorityName, smartScope, stepTo, taskOrder, taskWords, tasksShown, type TaskLike } from "../src/extras.ts";
+import { acrossAccounts, clockOf, dueDay, dueFrom, dueLabel, dueUnder, picksOf, priorityName, smartScope, stepTo, taskGroup, taskOrder, taskWords, tasksShown, type TaskLike } from "../src/extras.ts";
 
 test("smart folders are lists across accounts, as All inboxes is", () => {
   assert.equal(smartScope("unified:starred"), "starred");
@@ -75,4 +75,21 @@ test("tasks: a due date from the detail's fields, and its time back", () => {
   assert.equal(at, new Date(2027, 0, 2, 9, 30).toISOString());
   assert.equal(clockOf(new Date(at)), "09:30");
   assert.equal(clockOf(new Date(2027, 0, 2, 7, 5)), "07:05");
+});
+
+test("tasks: under which heading a due date stands, and what its row then still says", () => {
+  // Wednesday noon; the next week starts on Monday the 18th
+  const now = new Date(2027, 0, 13, 12), weekEnd = new Date(2027, 0, 18);
+  const fmt = { date: (d: Date) => `${d.getDate()}/${d.getMonth() + 1}`, time: (d: Date) => `${d.getHours()}h` };
+  const at = (day: number, h: number) => new Date(2027, 0, day, h).toISOString();
+  const cases: [string | null, string, string | null][] = [
+    ["2027-01-12", "late", "12/1"], [at(12, 9), "late", "12/1 9h"], [at(13, 9), "late", "Today 9h"],
+    ["2027-01-13", "today", null], [at(13, 15), "today", "15h"],
+    ["2027-01-14", "week", "Tomorrow"], ["2027-01-17", "week", "17/1"], ["2027-01-18", "later", "18/1"], [null, "none", null],
+  ];
+  for (const [due, group, says] of cases) {
+    const g = taskGroup(due, now, weekEnd);
+    assert.equal(g, group, String(due));
+    if (due) assert.equal(dueUnder(g, due, now, fmt), says, due);
+  }
 });

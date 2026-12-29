@@ -29,7 +29,7 @@ import { MakeFilter, PickTime, SourceModal } from "./modals.tsx";
 import { acrossAccounts } from "./extras.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
-import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.ts";
+import { labelChip, refreshLabels, useLabels, type Label } from "./labels.ts";
 import { noLabelsYet, settingsPath } from "./wording.ts";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
@@ -94,13 +94,13 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   const to = toSide ? recipientsText(m) : "";
   const who = many ? (m.names ?? []).slice(0, 3).map(isolated).join(", ") : !toSide ? m.fromName || m.fromAddr : !to ? t("(no recipients)") : table && look.sent ? to : t("To: {who}", { who: to });
   const pic = many ? { name: who, address: who } : toSide ? { name: m.toList?.[0]?.name ?? "", address: m.toList?.[0]?.address ?? "" } : { name: m.fromName, address: m.fromAddr };
-  const chips = !table && !look.show.labels ? null : (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; });
+  const chips = !table && !look.show.labels ? null : (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} {...labelChip(l)}>{l?.name ?? slug}</span>; });
   // in the table, a folder or account with a column of its own is not repeated among the labels
   const folderChip = showFolder && !(table && look.cols.includes("folder")), accountChip = (showAccount || (!table && look.show.account)) && !(table && look.cols.includes("account"));
   const accountName = m.accountName || look.account;
   const places = <>{folderChip && m.folderName && <span className="folder-chip">{/^inbox$/i.test(m.folderName) ? t("Inbox") : m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title={t("Account")}>{accountName}</span>}</>;
   const unverified = m.unverified && <span className="unverified-tag" title={t("Your mail server could not confirm who sent this message")}>{t("Not verified")}</span>;
-  const from = <span className="msg-from">{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}><Icon name="thread" size={11} />{m.count}</span>}<span><bdi>{who}</bdi></span>{unverified}</span>;
+  const from = <span className="msg-from"><span className="msg-who"><bdi>{who}</bdi></span>{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}>{m.count}</span>}{unverified}</span>;
   const subject = (many ? stripSubject(m.subject) : m.subject) || t("(no subject)");
   return (
     <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}
@@ -138,7 +138,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
           {look.show.attach && m.hasAttachments && <Icon name="paperclip" size={12} title={t("Has attachments")} />}
           {chips}
         </span>
-        {look.layout === "preview" && <span className="msg-preview" style={{ WebkitLineClamp: look.previewLines }}>{m.preview}</span>}
+        {look.layout === "preview" && m.preview && <span className="msg-preview" style={{ WebkitLineClamp: look.previewLines }}>{m.preview}</span>}
         </>}
       </button>
       {look.unsub && <button className="btn sm row-unsub" title={t("Stop getting mail from {who}", { who: m.fromName || m.fromAddr })} onClick={(e) => { e.stopPropagation(); fns.unsubscribe(m); }}>{t("Unsubscribe")}</button>}
@@ -344,7 +344,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     clearTimeout(hoverTimer.current);
     hoverTimer.current = setTimeout(() => {
       prefetch(`/messages/${m.id}`);
-      if (threadMode && m.threadId) prefetch(`/threads/${m.threadId}?folderId=${folder.id}`);
+      if (threadMode && m.threadId) prefetch(`/threads/${m.threadId}?folderId=${folder.id}&preview=1`);
     }, 120);
   };
 
@@ -629,16 +629,16 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   };
   /**
    * Delete: straight to Trash with Undo; only deleting forever (in Trash) or a whole folder asks first, always the same way.
-   * `rows`: these messages; none: the selection (which may be the whole folder).
+   * `rows`: these messages; none: the selection (which may be the whole folder). `forever`: not to Trash first (Shift+Delete).
    */
-  const confirmDelete = async (rows?: MessageItem[]) => {
+  const confirmDelete = async (rows?: MessageItem[], forever = inTrash) => {
     const whole = !rows && wholeFolder;
     const n = rows ? rows.length : selectedCount;
     const what = threadMode && !whole ? tn("{count} conversation", "{count} conversations", n) : tn("{count} message", "{count} messages", n);
-    const ok = await dialog.confirm(inTrash
+    const ok = await dialog.confirm(forever
       ? { title: t("Delete {what} forever?", { what }), message: t("This cannot be undone."), confirmLabel: t("Delete forever"), danger: true }
       : { title: t("Delete all {what} in {folder}?", { what, folder: folderLabel(folder) }), message: t("They are moved to Trash."), confirmLabel: t("Move to Trash"), danger: true });
-    if (ok) runBulk("delete", undefined, rows ?? selectedItems);
+    if (ok) runBulk("delete", undefined, rows ?? selectedItems, forever ? { forever: true } : {});
   };
   const askDelete = () => { if (inTrash || wholeFolder) confirmDelete(); else runBulk("delete"); };
 
@@ -869,7 +869,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     for (const n of [items[index + 1], items[index - 1]]) {
       if (!n) continue;
       prefetch(`/messages/${n.id}`);
-      if (threadMode && n.threadId && (n.count ?? 1) > 1) prefetch(`/threads/${n.threadId}?folderId=${folder.id}`);
+      if (threadMode && n.threadId && (n.count ?? 1) > 1) prefetch(`/threads/${n.threadId}?folderId=${folder.id}&preview=1`);
     }
   };
   /** j / k / Enter from the list: the opened row takes the keyboard focus, so Tab goes on into the message (not back to the top). */
@@ -980,6 +980,16 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     unsubscribe: (m) => rowLive.current.unsubscribe(m),
   }), []);
 
+  /** The selection bar's other actions, under its "…". */
+  const bulkMore: MenuItem[] = [
+    ...(maySeen ? [{ label: t("Mark as unread"), icon: "mail" as const, hint: hint("unread"), onClick: () => { runBulk("unread"); } }] : []),
+    ...(mayFlag ? [(() => { const all = selectedItems.length > 0 && selectedItems.every((r) => r.flagged); return { label: all ? t("Remove star") : t("Star"), icon: "star" as const, hint: hint("star"), onClick: () => { runBulk(all ? "unstar" : "star"); } }; })()] : []),
+    ...(mayRemove ? [{ label: t("Snooze"), icon: "clock" as const, hint: hint("snooze"), children: timeMenu((d) => runBulk("snooze", undefined, selectedItems, { until: d.toISOString() }), () => setPickRows(selectedItems)) }] : []),
+    ...(mayRemove && mayMute ? [(() => { const all = selectedItems.length > 0 && selectedItems.every((r) => r.muted); return { label: all ? t("Unmute") : t("Mute"), icon: all ? "bell" as const : "bellOff" as const, hint: hint("mute"), onClick: () => { muteRows(selectedItems, !all); } }; })()] : []),
+    ...(!isUnified ? [{ label: t("Copy to"), icon: "copy" as const, filterable: true, children: folderItems((f) => runBulk("copy", f), false) }] : []),
+  ];
+  const openBulkMore = (e: React.MouseEvent<HTMLButtonElement>) => { const r = e.currentTarget.getBoundingClientRect(); ctxMenu({ clientX: r.left, clientY: r.bottom + 4, preventDefault() {} }, bulkMore); };
+
   const reading = !!selection;
   const viewItems: MenuItem[] = [
     ...LIST_LAYOUTS.map((l) => ({ label: t(l.label), checked: layout === l.id, onClick: () => { setLayout(l.id); if (l.id === "table" && pane === "right") setPane("below"); } })),
@@ -1032,17 +1042,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             {mayRemove && (isUnified || (archive && folder.id !== archive.id)) && <IconButton icon="archive" label={t("Archive")} hint={hint("archive")} disabled={bulkBusy} onClick={() => runBulk("move", undefined, selectedItems, { __archive: true })} />}
             {mayRemove && <IconButton icon="trash" label={inTrash ? t("Delete forever…") : t("Delete")} hint={hint("delete")} danger disabled={bulkBusy} onClick={askDelete} />}
             {hasJunk && mayRemove && <IconButton icon="spam" label={inJunk ? t("Not spam") : t("Report spam")} hint={hint("spam")} disabled={bulkBusy} onClick={() => runBulk(inJunk ? "notspam" : "spam")} />}
-            {(maySeen || mayFlag || mayRemove) && <span className="sep" />}
             {maySeen && <IconButton icon="mailOpen" label={t("Mark as read")} hint={hint("read")} disabled={bulkBusy} onClick={() => runBulk("read")} />}
-            {maySeen && <IconButton icon="mail" label={t("Mark as unread")} hint={hint("unread")} disabled={bulkBusy} onClick={() => runBulk("unread")} />}
-            {mayFlag && <IconButton icon="star" label={selectedItems.length && selectedItems.every((r) => r.flagged) ? t("Remove star") : t("Star")} hint={hint("star")} disabled={bulkBusy}
-              onClick={() => runBulk(selectedItems.length && selectedItems.every((r) => r.flagged) ? "unstar" : "star")} />}
-            {mayRemove && <Menu icon="clock" iconOnly label={t("Snooze")} title={withHint(t("Snooze"), hint("snooze"))} items={timeMenu((d) => runBulk("snooze", undefined, selectedItems, { until: d.toISOString() }), () => setPickRows(selectedItems))} />}
-            {mayRemove && mayMute && (() => { const all = selectedItems.length > 0 && selectedItems.every((r) => r.muted); return <IconButton icon={all ? "bell" : "bellOff"} label={all ? t("Unmute") : t("Mute")} hint={hint("mute")} disabled={bulkBusy} onClick={() => muteRows(selectedItems, !all)} />; })()}
-            {!isUnified && <span className="sep" />}
-            {!isUnified && mayRemove && <Menu icon="move" label={t("Move to")} title={withHint(t("Move to"), hint("move"))} filterable items={folderItems((f) => runBulk("move", f), true)} />}
-            {!isUnified && <Menu icon="copy" iconOnly label={t("Copy to")} filterable items={folderItems((f) => runBulk("copy", f), false)} />}
+            {!isUnified && mayRemove && <Menu icon="move" iconOnly label={t("Move to")} title={withHint(t("Move to"), hint("move"))} filterable items={folderItems((f) => runBulk("move", f), true)} />}
             {!isUnified && mayFlag && <Menu icon="tag" iconOnly label={t("Labels")} items={labelItems(selectedItems)} />}
+            {bulkMore.length > 0 && <button type="button" className="btn sm ghost icon" aria-haspopup="menu" title={t("More")} aria-label={t("More")} disabled={bulkBusy} onClick={openBulkMore}><Icon name="more" size={14} /></button>}
             <span style={{ flex: 1 }} />
             <IconButton icon="x" label={t("Clear selection")} hint={hint("close")} onClick={clearSel} />
           </div>
@@ -1079,10 +1082,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             <div className="list-head">
               <label className="sel-all" title={t("Select all loaded")}><TriCheck state="none" onChange={selectAllLoaded} /></label>
               <h2>{folderLabel(folder)}</h2>
-              <span className="hint">{fmtNumber(folder.total)}{reach !== "ok" ? <span title={[reach === "offline" ? (asOf ? t("This computer is offline; last synced {when}.", { when: asOf }) : t("This computer is offline.")) : (asOf ? t("The mail server cannot be reached; last synced {when}.", { when: asOf }) : t("The mail server cannot be reached.")), t("Everything synced so far stays here and can be read; what you change is made on the server when the connection is back.")].join(" ")}> · {t("offline")}</span> : folder.queued ? ` · ${t("waiting for other imports…")}` : syncing ? ` · ${t("syncing…")}` : ""}
+              <span className="hint">{fmtNumber(folder.total)}{reach !== "ok" ? <span title={[reach === "offline" ? (asOf ? t("This computer is offline; last synced {when}.", { when: asOf }) : t("This computer is offline.")) : (asOf ? t("The mail server cannot be reached; last synced {when}.", { when: asOf }) : t("The mail server cannot be reached.")), t("Everything synced so far stays here and can be read; what you change is made on the server when the connection is back.")].join(" ")}> · {t("offline")}</span> : folder.queued ? ` · ${t("waiting for other imports…")}` : ""}
                 {pending > 0 && <span title={tn("{count} change made while the mail server could not be reached; made on the server as soon as it can be reached.", "{count} changes made while the mail server could not be reached; made on the server as soon as it can be reached.", pending)}> · {t("{count} waiting", { count: fmtNumber(pending) })}</span>}</span>
               <span className="spacer" />
-              {tools && createPortal(<IconButton icon="refresh" label={t("Refresh")} className={refreshing ? "spin" : ""} disabled={refreshing} onClick={refreshNow} />, tools)}
+              {tools && createPortal(<IconButton icon="refresh" label={syncing ? t("Syncing…") : t("Refresh")} className={refreshing || syncing ? "spin" : ""} disabled={refreshing} onClick={refreshNow} />, tools)}
               {filterMenu}
               <Menu icon="rows" label={t("View")} iconOnly items={viewItems} align="right" title={t("View: layout and reading pane")} />
               {layout !== "table" && <Menu icon="sort" label={t("Sort")} iconOnly items={sortItems} align="right" title={t("Sort: {order}", { order: t(SORT_LABELS[sort]) })} />}
@@ -1150,6 +1153,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           {items.length === 0 && ready && !(search && searchBusy) && (
             <div className="list-empty">
               <EmptyState icon={search ? "search" : folderIconFor(folder)} title={syncing && !search ? t("Syncing…") : emptyMsg}
+                text={search ? (search.text || indexOn ? t("Try fewer words.") : t("Try fewer words, or search inside the message text too.")) : undefined}
                 action={!search && filter !== "all" ? <button className="btn" onClick={() => setFilter("all")}>{t("Show all messages")}</button> : undefined} />
             </div>
           )}

@@ -75,6 +75,7 @@ export const COMMANDS: CommandDef[] = [
   c("forward", N_("Forward"), ACT, "mail", ["f", "Mod+Shift+f"], { icon: "forward" }),
   c("archive", N_("Archive"), ACT, "mail", ["e"], { mac: ["Mod+Ctrl+a"], icon: "archive" }),
   c("delete", N_("Delete"), ACT, "mail", ["#", "Delete", "Backspace", "Mod+Backspace"], { icon: "trash", words: "trash remove" }),
+  c("deleteForever", N_("Delete forever…"), ACT, "mail", ["Shift+Delete", "Shift+Backspace"], { icon: "trash", words: "trash remove permanently" }),
   c("spam", N_("Report spam"), ACT, "mail", ["!", "Mod+Shift+j"], { icon: "spam", words: "junk not spam" }),
   c("read", N_("Mark as read"), ACT, "mail", ["Shift+i"], { icon: "mailOpen", words: "seen" }),
   c("unread", N_("Mark as unread"), ACT, "mail", ["u", "Shift+u"], { icon: "mail", words: "unseen" }),

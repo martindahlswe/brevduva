@@ -2,7 +2,7 @@
  * The pure parts of the smart folders (SmartFolders.tsx), "Make a filter from this message" (MakeFilter.tsx) and the
  * Tasks view (Tasks.tsx): no React, no page, so they are tested on their own (ui/test/extras.test.ts).
  */
-import { t } from "./i18n.ts";
+import { N_, t } from "./i18n.ts";
 
 // ---- smart folders ----
 
@@ -59,6 +59,23 @@ export function dueLabel(due: string, now: Date, fmt: { date: (d: Date) => strin
   const time = due.length === 10 ? "" : ` ${fmt.time(d)}`;
   const when = (dd === today ? t("Today") : dd === tomorrow ? t("Tomorrow") : fmt.date(d)) + time;
   return { text: late && dd !== today ? t("Overdue · {when}", { when }) : when, late };
+}
+
+/** The headings open tasks stand under, in the order taskOrder puts them. */
+export type TaskGroup = "late" | "today" | "week" | "later" | "none";
+export const TASK_GROUPS: Record<TaskGroup, string> = { late: N_("Overdue"), today: N_("Today"), week: N_("This week"), later: N_("Later"), none: N_("No date") };
+/** Which of them a due date belongs under (`weekEnd`: the first moment of next week). */
+export function taskGroup(due: string | null, now: Date, weekEnd: Date): TaskGroup {
+  if (!due) return "none";
+  const at = dueMs(due);
+  return at < now.getTime() ? "late" : dueDay(due) === localDay(now) ? "today" : at < weekEnd.getTime() ? "week" : "later";
+}
+/** The due date as its heading leaves it to say: no "Overdue", and under Today only the time (null: nothing left). */
+export function dueUnder(group: TaskGroup, due: string, now: Date, fmt: { date: (d: Date) => string; time: (d: Date) => string }): string | null {
+  const timed = due.length > 10, d = timed ? new Date(due) : new Date(`${due}T00:00:00`);
+  if (group === "today") return timed ? fmt.time(d) : null;
+  if (group === "late" && dueDay(due) !== localDay(now)) return fmt.date(d) + (timed ? ` ${fmt.time(d)}` : "");
+  return dueLabel(due, now, fmt).text;
 }
 
 /** The search box's words, in lower case: a task is shown when its title, notes or categories have every one. */

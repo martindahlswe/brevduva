@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, bulk, can, folderName, folderPath, isShared, undoMove, type Folder } from "./api.ts";
 import { t, tn, fmtNumber, useLang } from "./i18n.ts";
 import { settingsPath } from "./wording.ts";
@@ -65,10 +66,15 @@ function moveRefusal(why: string, f: Folder, target: Folder | null): string {
 
 /** Memo: the props are stable (App keeps the same folder list and callbacks), so typing or opening a dialog does not redraw the tree. */
 export const FolderTree = memo(FolderTreeView);
-function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canShare, heading, headingTitle, onAccountSettings }: {
+function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canShare, heading, headingTitle, headingSlot, accounts, onAccount, onAccountSettings }: {
   folders: Folder[]; accountId: string; activeId: string | null; onSelect: (id: string) => void; onMoved: () => void;
   /** The account's name above its folders, with the New folder button beside it. */
   heading?: string; headingTitle?: string;
+  /** Where the name goes: above the list, so it stays while the folders scroll (null: not there yet). Without it, the name is part of the list. */
+  headingSlot?: HTMLElement | null;
+  /** Every account, by name. With more than one, the name above the folders is a button to change account. */
+  accounts?: { id: string; name: string }[];
+  onAccount?: (id: string) => void;
   /** The mail server lets you share folders (IMAP ACL). */
   canShare?: boolean;
   /** Opens this account's settings (from the right-click menu on its name). */
@@ -77,7 +83,11 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   useLang(); // memo: redraw when the language changes
   const [sharing, setSharing] = useState<Folder | null>(null);
   const storeKey = `ncmail.expanded.${accountId}`;
-  const [open, setOpen] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(storeKey) ?? "[]")));
+  const saved = () => new Set<string>(JSON.parse(localStorage.getItem(storeKey) ?? "[]"));
+  const [open, setOpen] = useState<Set<string>>(saved);
+  // another account chosen: its own opened folders, not the last one's
+  const [openOf, setOpenOf] = useState(storeKey);
+  if (openOf !== storeKey) { setOpenOf(storeKey); setOpen(saved()); }
   /** The folder a drag is over (its id), or TOP: the account's name, for the top level. */
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -301,7 +311,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     const mailFits = (e: React.DragEvent) => selectable && can(f, "i") && f!.id !== activeId && mailDropAllowedIn(accountId) && (e.dataTransfer.types.includes(MESSAGE) || e.dataTransfer.types.includes(BULK));
     return (
       <div key={n.key}>
-        <div className={`nav-row${dropTarget === f?.id ? " drop" : ""}`} style={{ paddingLeft: depth * 14 }} onContextMenu={(e) => { const m = menuFor(n, f); if (m.length) ctx(e, m); }}>
+        <div className={`nav-row${dropTarget === f?.id ? " drop" : ""}`} style={{ "--depth": depth } as React.CSSProperties} onContextMenu={(e) => { const m = menuFor(n, f); if (m.length) ctx(e, m); }}>
           <button className="twisty" aria-label={expanded ? t("Collapse {folder}", { folder: f ? folderName(f) : n.name }) : t("Expand {folder}", { folder: f ? folderName(f) : n.name })} aria-expanded={hasKids ? expanded : undefined}
             style={{ visibility: hasKids ? "visible" : "hidden" }} onClick={() => toggle(n.key)}><Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} /></button>
           <button className={`nav-item${f && f.id === activeId ? " active" : ""}${own > 0 && !quiet(f) ? " unread" : hidden > 0 ? " unread-inside" : ""}`} style={{ flex: 1, minWidth: 0 }} aria-current={f && f.id === activeId ? "true" : undefined} data-folder-id={f?.id}
@@ -342,10 +352,10 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
               if (r) { moved(1, f!, r.undo); window.dispatchEvent(new CustomEvent("brevduva:moved", { detail: id })); onMoved(); }
             }}>
             <Icon name={isShared(f) && !selectable ? "user" : !f?.specialUse && n.name === "Snoozed" ? "clock" : folderIcon(f?.specialUse ?? null)} size={16} />
-            <span className={`nav-name${selectable ? "" : " dim"}`}>{f?.specialUse ? folderName(f) : rootLabel(f, selectable) ?? n.name}</span>
+            <span className="nav-name">{f?.specialUse ? folderName(f) : rootLabel(f, selectable) ?? folderName({ name: n.name, specialUse: null })}</span>
             {own > 0 && <span className={`nav-count`}>{fmtNumber(own)}</span>}
             {hidden > 0 && <span className="nav-count inside" title={`${t("Unread in subfolders")}\n${unreadBelow(n).map((x) => `${folderPath(x)}: ${fmtNumber(x.unseen)}`).join("\n")}`}
-              onClick={(e) => { e.stopPropagation(); expandKeys(branchesToUnread(n)); }}><Icon name="folder" size={11} />{fmtNumber(hidden)}</span>}
+              onClick={(e) => { e.stopPropagation(); expandKeys(branchesToUnread(n)); }}>{fmtNumber(hidden)}</span>}
           </button>
         </div>
         {hasKids && expanded && n.children.map((c) => render(c, depth + 1))}
@@ -358,27 +368,43 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     { label: t("Refresh all folders"), icon: "refresh", onClick: async () => { await api(`/accounts/${accountId}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }, 1500); } },
     ...(onAccountSettings ? [{ divider: true, label: "" }, { label: t("Account settings"), icon: "settings" as const, onClick: onAccountSettings }] : []),
   ];
+  // the account's name opens the list of accounts, and a click on it again closes that
+  const switching = (accounts?.length ?? 0) > 1 && !!onAccount;
+  const [choosing, setChoosing] = useState(false);
+  const wasOpen = useRef(false);
+  const chooseAccount = (el: HTMLElement) => {
+    if (wasOpen.current) { wasOpen.current = false; return; }
+    const r = el.getBoundingClientRect();
+    ctx({ clientX: r.left, clientY: r.bottom + 4, preventDefault: () => {} },
+      accounts!.map((a) => ({ label: a.name, checked: a.id === accountId, onClick: () => { if (a.id !== accountId) onAccount!(a.id); } })),
+      () => setChoosing(false), { filterable: true });
+    setChoosing(true);
+  };
+  const top = heading && (
+    <div className={`nav-heading-row${dropTarget === TOP ? " drop" : ""}`} onContextMenu={(e) => ctx(e, newFolderMenu)}
+      onDragOver={(e) => {
+        const id = e.dataTransfer.types.includes(FOLDER) ? draggingFolder() : null;
+        const g = id ? folders.find((x) => x.id === id) : null;
+        if (g && whyNotMoveTo(g, null, folders) === null) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTarget(TOP); }
+      }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setDropTarget((d) => (d === TOP ? null : d)); }}
+      onDrop={async (e) => {
+        e.preventDefault(); setDropTarget(null);
+        const id = droppedFolder((type) => e.dataTransfer.getData(type));
+        endFolderDrag();
+        const g = id ? folders.find((x) => x.id === id) : null;
+        if (g) await moveFolder(g, null);
+      }}>
+      {switching
+        ? <button type="button" className="nav-heading nav-account-pick" title={headingTitle} aria-haspopup="menu" aria-expanded={choosing} aria-label={t("Account: {name}", { name: heading })}
+            onPointerDown={() => { wasOpen.current = choosing; }} onClick={(e) => chooseAccount(e.currentTarget)}><span>{heading}</span><Icon name="chevronDown" size={12} /></button>
+        : <div className="nav-heading" title={headingTitle}>{heading}</div>}
+      {dropTarget === TOP && <span className="nav-drop-hint">{t("Move to the top level")}</span>}
+      <IconButton icon="plus" label={t("New folder")} size={14} className="nav-heading-add" onClick={() => createFolder()} />
+    </div>
+  );
   return <>
-    {heading && (
-      <div className={`nav-heading-row${dropTarget === TOP ? " drop" : ""}`} onContextMenu={(e) => ctx(e, newFolderMenu)}
-        onDragOver={(e) => {
-          const id = e.dataTransfer.types.includes(FOLDER) ? draggingFolder() : null;
-          const g = id ? folders.find((x) => x.id === id) : null;
-          if (g && whyNotMoveTo(g, null, folders) === null) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTarget(TOP); }
-        }}
-        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setDropTarget((d) => (d === TOP ? null : d)); }}
-        onDrop={async (e) => {
-          e.preventDefault(); setDropTarget(null);
-          const id = droppedFolder((type) => e.dataTransfer.getData(type));
-          endFolderDrag();
-          const g = id ? folders.find((x) => x.id === id) : null;
-          if (g) await moveFolder(g, null);
-        }}>
-        <div className="nav-heading" title={headingTitle}>{heading}</div>
-        {dropTarget === TOP && <span className="nav-drop-hint">{t("Move to the top level")}</span>}
-        <IconButton icon="plus" label={t("New folder")} size={14} className="nav-heading-add" onClick={() => createFolder()} />
-      </div>
-    )}
+    {headingSlot === undefined ? top : headingSlot && createPortal(top, headingSlot)}
     {tree.map((n) => render(n, 0))}{sharing && <ShareFolder folder={sharing} onClose={() => setSharing(null)} />}
   </>;
 }

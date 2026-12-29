@@ -6,10 +6,71 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-29
+
 ### Security
 
 - Linux: another program on the same computer can no longer cut Brevduva's connection to the desktop, which stopped its
   notifications until it was restarted (the package zbus is updated to 5.19.1).
+
+### Changed
+
+- The macOS theme follows the calmer look: the main button and the selected message or contact are a soft wash of the Mac's
+  accent colour instead of solid blue or plain white, Send and its arrow are one button, and links and red buttons are
+  easier to read.
+- The KDE theme follows too: a soft main button instead of a bright one, one look for the selected row in mail, contacts
+  and tasks, tick boxes in their full size, and links, today's date and red buttons that are easier to read.
+- The GNOME theme too: a soft main button, one look for the selected row, lighter text on the other buttons, lower folder
+  rows so that more folders fit, tick boxes in their full size, and links and red buttons that are easier to read. The bar
+  over ticked messages says how many they are again, the calendar's views stay on one line, and in dark mode the cards in
+  Settings stand out from what is behind them.
+- The Denim theme is clearer on its dark blue: the open folder and the New message button stand out more, the colours of
+  labels, calendars and task lists are lighter there, red text can be read, and the text on the pages is a little darker.
+- The Sapphire theme has a slightly deeper, calmer blue, and the same clearer button, open folder, colours and text as
+  Denim.
+- The Quartz theme has a lighter sidebar, a clearer open folder and darker text.
+- In dark mode, menus, dialogs and the window you write in are lighter than the page behind them, in every theme, and the
+  page behind a dialog is darker. An empty tick box no longer looks darker than what it lies on.
+- In the Indigo and Onyx themes, the open folder and the label colours are clearer. Onyx is also blacker, so it no longer
+  looks like the Dark theme.
+- The folder list is calmer and easier to read. All icons stand in one column, the highlight covers the whole row, and
+  more folders fit. A folder with unread mail has its name and its number in bold, without the blue icon and the grey
+  shape. A closed folder with unread mail in its subfolders shows a quiet number: point at it to see which they are, or
+  click it to open them.
+- With several mail accounts, the account's name above the folders is also where you change account, instead of a box
+  above it with the same name. It stays in place while the folders scroll.
+- Buttons, switches and chosen tabs share one softer look: a light wash of the accent colour. The main button in a view
+  (New message, Send, Save) is a little stronger and has a thin edge in the accent colour.
+- The message list is quieter: labels are a soft tint of their colour, the number of messages in a conversation is a plain
+  number after the names, and the checkbox takes the place of the sender's picture instead of lying on it.
+- With messages selected, the bar above the list stays on one line; the actions used less are under "…".
+- The first words of each message, in the list with previews and in closed messages of a conversation, no longer need the
+  text index: they come from the messages kept on this computer. Signed and encrypted mail shows none.
+- In a conversation, closed messages are one quiet line each, so the open one stands out.
+- An invitation shows its title, time, place, people and answer under each other, with the buttons last.
+- The window for writing is calmer: From, To, Subject and the text are lines under each other instead of boxes, and the
+  line you write in turns blue. A plain-text message says so on one line.
+- Save, Send, Add and Save draft are grey until there is something to save, send or add, and then stand out.
+- The calendar shows weekends in a soft tint, an event over several days as one bar, and only the start of an event where
+  the end doesn't fit. A place that is a link is short, with a Join button.
+- Tasks stand under Overdue, Today, This week, Later and No date. Completed ones are shown and hidden below the list.
+- Contacts: a tighter list, a shorter row of buttons (Export is under "…"), and a new contact starts without empty headings.
+- A few texts in the calendar that were always in English now follow your language.
+- Settings: what a setting does stands to the left and its control to the right, with fewer lines and shorter texts. Where
+  an account's invitations go is one choice, saved at once. Smart features show one switch until you turn them on.
+- Menus have no empty column when nothing in them is ticked, and the list's View menu shows whole without scrolling.
+- In dark mode the chosen tab (Mail, Calendar…) is lighter than the others instead of darker.
+- Shift+Delete or Shift+Backspace deletes messages forever, without putting them in Trash. It asks first, as this cannot be
+  undone. The keys can be changed in Settings › Keyboard.
+- A standard folder whose name is in capitals on the server, such as SPAM, is shown as Spam. Its name on the server stays.
+
+### Fixed
+
+- The headings Labels and Saved searches disappeared from the folder list when it was longer than the window.
+- Changing account kept the first account's opened folders open in the second one's folder list.
+- The question mark in the search field is always at the right edge. The ✕ that clears the search stands to its left.
+- After a question was answered or cancelled, the keyboard could end up in the search field, so the next shortcut was typed
+  there instead.
 
 ## [1.8.1] - 2026-12-24
 
@@ -1495,7 +1556,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.2...HEAD
+[1.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.2
 [1.8.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.1
 [1.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.0
 [1.7.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.2

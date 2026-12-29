@@ -84,6 +84,19 @@ impl Kit {
             .unwrap()
     }
 
+    /// The mirror of a folder once it holds `count` messages: sending and saving a draft bring the folder in behind the
+    /// answer, which takes longer on a busy machine. After ten seconds, whatever is there.
+    pub async fn mirror_of(&self, path: &str, count: usize) -> Vec<(i64, String, Vec<String>)> {
+        for _ in 0..1000 {
+            let mirror = self.mirror(path).await;
+            if mirror.len() >= count {
+                return mirror;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.mirror(path).await
+    }
+
     /// One number from the database.
     pub async fn number(&self, sql: &'static str) -> i64 {
         self.core.read(move |c| c.query_row(sql, [], |r| r.get(0))).await.unwrap()

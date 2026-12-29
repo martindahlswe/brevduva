@@ -17,7 +17,7 @@ import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
-import { HOUR, REMINDERS, type CalEvent, addDays, atWall, endOf, fmtSince, hm, isZone, layoutDay, myZone, parseDay, rangeOf, reminderText, repeatText, sameDay, sod, sow, startOf, titleOf, wallIn, whenText, ymd, zoneList, type View } from "./calendarDates.ts";
+import { HOUR, REMINDERS, type CalEvent, addDays, atWall, endOf, fmtSince, hm, inDayOrder, isZone, joins, layoutDay, linkPlace, myZone, parseDay, rangeOf, reminderText, repeatText, sameDay, sod, sow, startOf, titleOf, wallIn, whenText, ymd, zoneList, type View } from "./calendarDates.ts";
 import { refreshSubscription, renameSubscription, subscribe, unsubscribe, unsubscribeQuestion } from "./Subscriptions.tsx";
 import { fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtTime, fmtTimeRange, fmtWeekday, fmtWith } from "./format.ts";
 import { FreeBusy } from "./FreeBusy.tsx";
@@ -388,7 +388,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
               <div className="nav-heading">{acc === SUBS ? t("Subscribed") : acc}</div>
               {(calendars ?? []).filter((c) => groupOf(c) === acc).map((c) => (
                 <div key={c.id} className="cal-toggle" title={c.subscription ? t("{name} (subscribed, read-only)", { name: c.name }) : c.readOnly ? t("{name} (read-only)", { name: c.name }) : c.name} onContextMenu={(x) => { x.preventDefault(); x.stopPropagation(); calMenu(x, c); }}>
-                  <input type="checkbox" id={`cal-on-${c.id}`} checked={c.enabled} onChange={() => toggle(c)} style={{ accentColor: c.color || undefined }} />
+                  <input type="checkbox" id={`cal-on-${c.id}`} checked={c.enabled} onChange={() => toggle(c)} style={c.color ? { "--own": c.color } as React.CSSProperties : undefined} />
                   <label className="cal-swatch cal-color" style={{ background: c.color || "var(--c-primary)" }} title={t("Colour of {name}", { name: c.name })}>
                     <input type="color" id={`cal-color-${c.id}`} aria-label={t("Colour of {name}", { name: c.name })} value={c.color || "#1c58d9"} onChange={(e) => setColor(c, e.target.value)} />
                   </label>
@@ -591,7 +591,8 @@ function useEventDrag(onDrop: (e: CalEvent, to: { start: string; end: string }) 
 const isMaybe = (e: CalEvent) => e.myStatus === "TENTATIVE";
 /** Events with an online meeting: what the camera on them says, and the place to show (without the meeting). */
 type Meetings = Map<string, { title: string; place: string }>;
-const placeOf = (e: CalEvent, meet: Meetings) => meet.get(e.id)?.place ?? e.location;
+const placeOf = (e: CalEvent, meet: Meetings) => { const p = meet.get(e.id)?.place ?? e.location; return linkPlace(p)?.shown ?? p; };
+const isWeekend = (d: Date) => d.getDay() === 0 || d.getDay() === 6;
 function MeetIcon({ m, size }: { m?: { title: string }; size: number }) {
   return m ? <Icon name="video" size={size} className="ev-talk" title={m.title} /> : null;
 }
@@ -602,7 +603,10 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew, drag, onDrag 
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60_000); return () => clearInterval(t); }, []);
   // opens at 07:00, with that hour's label whole (it sits across the line)
   useEffect(() => { if (scroller.current) scroller.current.scrollTop = 7 * HOUR - 10; }, [days.length]);
-  const allDay = (d: Date) => events.filter((e) => (e.allDay || endOf(e).getTime() - startOf(e).getTime() >= 86_400_000) && startOf(e) < addDays(d, 1) && endOf(e) > d);
+  const allDay = (d: Date) => events.filter((e) => (e.allDay || endOf(e).getTime() - startOf(e).getTime() >= 86_400_000) && startOf(e) < addDays(d, 1) && endOf(e) > d).sort(inDayOrder);
+  const allDays = days.map(allDay);
+  // a week shows which days are the weekend
+  const off = (d: Date) => (days.length > 1 && isWeekend(d) ? " weekend" : "");
   const timed = events.filter((e) => !e.allDay && endOf(e).getTime() - startOf(e).getTime() < 86_400_000);
   // the hours' scroll bar takes room from their columns (where scroll bars aren't overlaid): the day headers and the
   // all-day row above leave the same room, so their columns line up with the days below
@@ -618,15 +622,16 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew, drag, onDrag 
   const headCols = { ...cols, paddingRight: bar || undefined };
   return (
     <div className="tg">
-      <div className="tg-head" style={headCols}>
+      {/* one day: the title above says which */}
+      {days.length > 1 && <div className="tg-head" style={headCols}>
         <span />
-        {days.map((d) => <div key={ymd(d)} className={`tg-day${sameDay(d, now) ? " today" : ""}`}>{fmtDayShort(d)}</div>)}
-      </div>
+        {days.map((d) => <div key={ymd(d)} className={`tg-day${sameDay(d, now) ? " today" : ""}${off(d)}`}>{fmtDayShort(d)}</div>)}
+      </div>}
       <div className="tg-allday" style={headCols}>
         <span className="tg-allday-label">{t("All day")}</span>
-        {days.map((d) => (
-          <div key={ymd(d)} className={`tg-allday-cell${drag?.kind === "day" && drag.to && sameDay(drag.to.day, d) ? " drop" : ""}`} data-day={ymd(d)} data-allday="" onDoubleClick={() => onNew(d, true)}>
-            {allDay(d).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} selected={e.id === selectedId} onOpen={onOpen} dragging={drag?.e.id === e.id} onDrag={onDrag && ((x) => onDrag(x, e, "day", d, 0))} />)}
+        {days.map((d, i) => (
+          <div key={ymd(d)} className={`tg-allday-cell${off(d)}${drag?.kind === "day" && drag.to && sameDay(drag.to.day, d) ? " drop" : ""}`} data-day={ymd(d)} data-allday="" onDoubleClick={() => onNew(d, true)}>
+            {allDays[i]!.map((e, at) => <EventChip key={e.id} e={e} join={joins(allDays, i, at)} meet={meet.get(e.id)} selected={e.id === selectedId} onOpen={onOpen} dragging={drag?.e.id === e.id} onDrag={onDrag && ((x) => onDrag(x, e, "day", d, 0))} />)}
             {drag?.kind === "day" && drag.to && drag.times && sameDay(drag.to.day, d) && <DragGhostChip v={drag} />}
           </div>
         ))}
@@ -635,7 +640,7 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew, drag, onDrag 
         <div className="tg-body" style={{ ...cols, height: 24 * HOUR }}>
           <div className="tg-hours">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR }}>{h ? fmtHour(h) : ""}</span>)}</div>
           {days.map((d) => (
-            <div key={ymd(d)} className="tg-col" data-day={ymd(d)} onClick={(ev) => {
+            <div key={ymd(d)} className={`tg-col${off(d)}`} data-day={ymd(d)} onClick={(ev) => {
               if (ev.target !== ev.currentTarget) return;
               const y = ev.nativeEvent.offsetY, half = Math.floor(y / (HOUR / 2));
               onNew(new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(half / 2), (half % 2) * 30));
@@ -645,7 +650,7 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew, drag, onDrag 
                   style={{ top: s.top, height: s.height, left: `calc(${(s.col / s.cols) * 100}% + 2px)`, width: `calc(${100 / s.cols}% - 4px)`, ["--ev" as any]: s.e.color || "var(--c-primary)" }}
                   data-ev={s.e.id} onClick={() => onOpen(s.e)} onPointerDown={onDrag && ((x) => onDrag(x, s.e, "time", d, (s.top / HOUR) * 60))}>
                   <b><span className="tg-title">{s.e.title}</span><MeetIcon m={meet.get(s.e.id)} size={13} /></b>
-                  {s.height >= 36 && <span className="tg-when">{fmtTimeRange(startOf(s.e), endOf(s.e))}{isMaybe(s.e) ? " · Maybe" : ""}</span>}
+                  {s.height >= 36 && <span className="tg-when"><span className="tg-until">{fmtTimeRange(startOf(s.e), endOf(s.e))}</span><span className="tg-from">{fmtTime(startOf(s.e))}</span>{isMaybe(s.e) ? ` · ${t("Maybe")}` : ""}</span>}
                   {s.height >= 72 && placeOf(s.e, meet) && <span>{placeOf(s.e, meet)}</span>}
                 </button>
               ))}
@@ -663,10 +668,10 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew, drag, onDrag 
     </div>
   );
 }
-function EventChip({ e, meet, selected, onOpen, showTime, dragging, onDrag }: { e: CalEvent; meet?: { title: string }; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean;
+function EventChip({ e, join, meet, selected, onOpen, showTime, dragging, onDrag }: { e: CalEvent; join?: { before: boolean; after: boolean }; meet?: { title: string }; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean;
   dragging?: boolean; onDrag?: (x: React.PointerEvent) => void }) {
   return (
-    <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}${isMaybe(e) ? " maybe" : ""}${onDrag && mayDrag(e) ? " movable" : ""}${dragging ? " dragging" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} data-ev={e.id}
+    <button className={`ev-chip${e.allDay ? " allday" : ""}${join?.before ? " from-before" : ""}${join?.after ? " goes-on" : ""}${selected ? " sel" : ""}${isMaybe(e) ? " maybe" : ""}${onDrag && mayDrag(e) ? " movable" : ""}${dragging ? " dragging" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} data-ev={e.id}
       onClick={(x) => { x.stopPropagation(); onOpen(e); }} onPointerDown={onDrag}
       title={e.allDay ? e.title : `${e.title}, ${fmtTimeRange(startOf(e), endOf(e))}${isMaybe(e) ? ` · ${t("Maybe")}` : ""}`}>
       {showTime && !e.allDay && <span className="ev-time">{fmtTime(startOf(e))}</span>}
@@ -692,21 +697,22 @@ function MonthGrid({ anchor, from, events, meet, onOpen, onNew, onDay, drag, onD
   drag?: DragView | null; onDrag?: DragStart }) {
   const today = sod(new Date());
   const days = Array.from({ length: 42 }, (_, i) => addDays(from, i));
+  const lists = days.map((d) => events.filter((e) => startOf(e) < addDays(d, 1) && (endOf(e) > d || (+endOf(e) === +startOf(e) && sameDay(startOf(e), d)))).sort(inDayOrder));
+  const shown = lists.map((l) => l.slice(0, l.length > 3 ? 2 : 3));
   return (
     <div className="mg">
       <div className="mg-head">{days.slice(0, 7).map((d) => <span key={d.getDay()}>{fmtWeekday(d)}</span>)}</div>
       <div className="mg-grid">
-        {days.map((d) => {
-          const list = events.filter((e) => startOf(e) < addDays(d, 1) && (endOf(e) > d || (+endOf(e) === +startOf(e) && sameDay(startOf(e), d))))
-            .sort((a, b) => Number(b.allDay) - Number(a.allDay) || startOf(a).getTime() - startOf(b).getTime());
-          const more = list.length - 3;
+        {days.map((d, i) => {
+          const more = lists[i]!.length - shown[i]!.length;
+          const week = i - (i % 7);
           const here = !!drag?.to && !!drag.times && sameDay(drag.to.day, d);
           return (
             <div key={ymd(d)} data-day={ymd(d)} data-month="" className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}${here ? " drop" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
               <button className="mg-date" aria-label={fmtLongDay(d)} onClick={() => onDay(d)}>{d.getDate()}</button>
               {here && <DragGhostChip v={drag!} />}
-              {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} onOpen={onOpen} showTime dragging={drag?.e.id === e.id} onDrag={onDrag && ((x) => onDrag(x, e, "day", d, 0))} />)}
-              {more > 0 && <button className="mg-more" onClick={() => onDay(d)}>{more + 1} more</button>}
+              {shown[i]!.map((e, at) => <EventChip key={e.id} e={e} join={joins(shown.slice(week, week + 7), i % 7, at)} meet={meet.get(e.id)} onOpen={onOpen} showTime dragging={drag?.e.id === e.id} onDrag={onDrag && ((x) => onDrag(x, e, "day", d, 0))} />)}
+              {more > 0 && <button className="mg-more" onClick={() => onDay(d)}>{tn("{count} more", "{count} more", more)}</button>}
             </div>
           );
         })}
@@ -809,6 +815,7 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, o
   // standard text of a Teams or Meet invitation (its details are in the meeting's section)
   const place = placeWithout(placeOnly(e.location, meeting), online).trim();
   const notes = notesWithout(notesOnly(e.description, meeting), online);
+  const link = linkPlace(place);
   const s = startOf(e), en = endOf(e);
   const lobbyAt = info?.lobby ? (info.lobbyTimer ? new Date(info.lobbyTimer * 1000) : e.allDay ? null : s) : null;
   // the people: you when you organize it (you were not invited), names where the event has them, counted as shown
@@ -834,7 +841,8 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, o
           {e.recurring && <><br /><span className="hint">{repeatText(e)}</span></>}</span></div>
         {e.reminder != null && <div className="cal-fact"><Icon name="bell" size={15} /><span>{e.reminder === 0 ? t("Reminder at the start") : t("Reminder {when}", { when: reminderText(e.reminder) })}</span></div>}
         <div className="cal-fact"><Icon name="calendar" size={15} /><span>{calendar?.name ?? t("Calendar")}{calendar && <span className="hint"> · {calendar.account}</span>}</span></div>
-        {place && <div className="cal-fact"><Icon name="pin" size={15} /><span>{place}</span></div>}
+        {place && <div className="cal-fact"><Icon name="pin" size={15} /><span>{link ? <a href={link.url} target="_blank" rel="noopener noreferrer">{link.shown}</a> : place}</span>
+          {link && !live && !liveOnline && e.status !== "CANCELLED" && <button className="btn sm primary" title={link.url} onClick={() => openMeeting(link.url)}>{t("Join")}</button>}</div>}
         {e.status === "CANCELLED" && <div className="note warning">{t("This event was cancelled.")}</div>}
         {live && (
           <section className="cal-sec cal-talk-sec" aria-label={t("Talk meeting")}>
@@ -867,7 +875,7 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, o
         {e.readOnly ? <span className="hint">{t("This calendar is read-only.")}</span> : (
           <>
             <button className="btn" title={withHint(t("Edit"), hint("calEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>
-            <button className="btn danger" title={withHint(t("Delete"), hint("calDelete"))} onClick={onDelete}><Icon name="trash" size={15} /> {t("Delete…")}</button>
+            <button className="btn ghost danger" title={withHint(t("Delete"), hint("calDelete"))} onClick={onDelete}><Icon name="trash" size={15} /> {t("Delete…")}</button>
           </>
         )}
         <span style={{ flex: 1 }} />
@@ -933,18 +941,21 @@ export function EventEditor({ event, init, calendars, onClose, onSaved }: { even
   const knownPassword = origMeeting && event ? passwordIn(event.description) : null;
   const [d, setD] = useState<Draft>(() => event ? draftOf(event, origMeeting) : { title: "", allDay: false, startDate: ymd(new Date()), startTime: "09:00", endDate: ymd(new Date()), endTime: "10:00", repeat: "none", rrule: "", location: "", description: "", calendarId: calendars[0]?.id ?? "", timeZone: myZone(), reminder: null, ...init });
   const [first] = useState(d); // the zone and reminder as they were: sent only when changed here
+  // the form as it was before anything was changed by hand: Save wakes up when it differs
+  const [start, setStart] = useState(d);
+  const fill = (f: (x: Draft) => Draft) => { setD(f); setStart(f); };
   // a new event starts with the default reminder (Settings > Calendars and contacts), none when it lasts all day, until one is chosen
   const [defaultReminder, setDefaultReminder] = useState<number | null>(15);
   const [chose, setChose] = useState(false);
   useEffect(() => { if (!event) api<{ defaultReminder: number | null }>("/calendar/settings").then((s) => setDefaultReminder(s.defaultReminder)).catch(() => {}); }, [event]);
-  useEffect(() => { if (!event && !chose) setD((x) => ({ ...x, reminder: x.allDay ? null : defaultReminder })); }, [event, chose, defaultReminder, d.allDay]);
+  useEffect(() => { if (!event && !chose) fill((x) => ({ ...x, reminder: x.allDay ? null : defaultReminder })); }, [event, chose, defaultReminder, d.allDay]);
   const zones = useMemo(() => { const l = zoneList(); return l.includes(d.timeZone) ? l : [d.timeZone, ...l]; }, [d.timeZone]);
   // the Nextcloud address can come after the editor opened: the meeting's lines come out of the fields then
   const stripped = useRef(!!origMeeting);
   useEffect(() => {
     if (!origMeeting || stripped.current) return;
     stripped.current = true;
-    setD((x) => ({ ...x, location: placeOnly(x.location, origMeeting), description: notesOnly(x.description, origMeeting) }));
+    fill((x) => ({ ...x, location: placeOnly(x.location, origMeeting), description: notesOnly(x.description, origMeeting) }));
   }, [origMeeting]);
   const [scope, setScope] = useState<Scope>("occurrence");
   // the custom repeat dialog, open with the form it starts from
@@ -1012,6 +1023,8 @@ export function EventEditor({ event, init, calendars, onClose, onSaved }: { even
   };
   const lobbyAt = startAt && !isNaN(startAt.getTime()) ? fmtTime(startAt) : null;
   const talkChanges = !!plan || !!edit || !!dropRoom;
+  const meetingChanged = !!plan || removed || (!!edit && !!info && (edit.public !== info.public || edit.lobby !== info.lobby || edit.password !== undefined));
+  const canSave = meetingChanged || people !== invitedAt || JSON.stringify(d) !== JSON.stringify(start) || (!event && !!d.title.trim());
 
   const save = async () => {
     setErr("");
@@ -1164,12 +1177,12 @@ export function EventEditor({ event, init, calendars, onClose, onSaved }: { even
               <label className="check-row"><input type="radio" name="scope" checked={scope === "series"} onChange={() => setScope("series")} /><span>{t("Every occurrence")}</span></label>
             </fieldset>
           )}
-          {scope === "following" && event?.recurring && <span className="hint">The series ends before this one, and a new series starts with it{mine && event.attendees.length ? "; the people invited are sent both" : ""}.</span>}
+          {scope === "following" && event?.recurring && <span className="hint">{mine && event.attendees.length ? t("The series ends before this one, and a new series starts with it; the people invited are sent both.") : t("The series ends before this one, and a new series starts with it.")}</span>}
           {err && <div className="note error">{err}</div>}
           {repeatAsk && <RepeatDialog start={ruleStart} initial={repeatAsk} onDone={repeatChosen} onCancel={() => setRepeatAsk(null)} />}
         </div>
-        <div className="modal-foot"><span className="hint">{talkChanges ? t("Changes to the meeting are made in Talk when you save.") : event ? "" : t("Saved to the calendar on the server.")}</span>
-          <div className="row"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={busy}>{busy ? t("Saving…") : t("Save")}</button></div>
+        <div className="modal-foot"><span className="hint">{talkChanges ? t("Changes to the meeting are made in Talk when you save.") : ""}</span>
+          <div className="row"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={busy || !canSave}>{busy ? t("Saving…") : t("Save")}</button></div>
         </div>
     </FloatWindow>
   );

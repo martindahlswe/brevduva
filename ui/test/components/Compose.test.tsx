@@ -55,6 +55,24 @@ test("Send stays off until there is someone to send to", () => {
   assert.ok(!sendButton().disabled);
 });
 
+test("Save draft is off until something is written, and again once it is saved", async () => {
+  const c = compose({ plain: true }, { "POST /accounts/acc1/drafts": { uid: 7 } });
+  const save = () => screen.getByRole("button", { name: "Save draft" }) as HTMLButtonElement;
+  assert.ok(save().disabled);
+  typeBody("Noon?");
+  assert.ok(!save().disabled);
+  fireEvent.click(save());
+  await waitFor(() => assert.ok(save().disabled));
+  assert.equal(writes(c.calls).filter((x) => x.path.endsWith("/drafts")).length, 1);
+  typeBody("Noon on Friday?");
+  assert.ok(!save().disabled);
+});
+
+test("a reply can be kept as a draft before anything is written in it", () => {
+  compose({ plain: true, to: "anna@example.com", subject: "Re: Lunch" });
+  assert.ok(!(screen.getByRole("button", { name: "Save draft" }) as HTMLButtonElement).disabled);
+});
+
 test("a wrong address stops the message, saying which", async () => {
   const c = compose({ plain: true, to: "anna@example.com, anna(at)example.com", subject: "Hi" });
   fireEvent.click(sendButton());

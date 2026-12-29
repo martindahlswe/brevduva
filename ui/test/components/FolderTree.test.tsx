@@ -2,7 +2,7 @@
 // and the requests its own buttons send.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { FolderTree } from "../../src/FolderTree.tsx";
 import type { Folder } from "../../src/api.ts";
 import { setLangOverride } from "../../src/i18n.ts";
@@ -79,15 +79,76 @@ test("opening a branch shows its subfolders one level deeper, and is remembered 
   fireEvent.click(screen.getByRole("button", { name: "Expand Clients" }));
   assert.ok(folderButton("Acme") && folderButton("Beta"));
   absent(folderButton("2025"), "Acme's own subfolder stays folded");
-  const indent = (name: string) => (folderButton(name)!.parentElement as HTMLElement).style.paddingLeft;
-  assert.equal(indent("Clients"), "0px");
-  assert.equal(indent("Acme"), "14px");
+  const depth = (name: string) => (folderButton(name)!.parentElement as HTMLElement).style.getPropertyValue("--depth");
+  assert.equal(depth("Clients"), "0");
+  assert.equal(depth("Acme"), "1");
   assert.deepEqual(JSON.parse(localStorage.getItem("ncmail.expanded.acc1")!), ["Clients"]);
 
   fireEvent.click(screen.getByRole("button", { name: "Expand Acme" }));
-  assert.equal((folderButton("2025")!.parentElement as HTMLElement).style.paddingLeft, "28px");
+  assert.equal(depth("2025"), "2");
   fireEvent.click(screen.getByRole("button", { name: "Collapse Clients" }));
   absent(folderButton("Acme"));
+});
+
+const ACCOUNTS = [{ id: "acc1", name: "Work" }, { id: "acc2", name: "Home" }];
+
+test("with one account its name is only a heading", () => {
+  mockApi();
+  tree({ accounts: ACCOUNTS.slice(0, 1), onAccount: () => {} });
+  absent(screen.queryByRole("button", { name: /^Account:/ }));
+  assert.equal(document.querySelector(".nav-heading")!.textContent, "Work");
+});
+
+test("with several accounts the name opens the list of them, and choosing another changes account", async () => {
+  mockApi();
+  const chosen: string[] = [];
+  tree({ accounts: ACCOUNTS, onAccount: (id) => chosen.push(id) });
+  const name = screen.getByRole("button", { name: "Account: Work" });
+  assert.equal(name.getAttribute("aria-expanded"), "false");
+  fireEvent.click(name);
+  const menu = await screen.findByRole("menu");
+  assert.equal(name.getAttribute("aria-expanded"), "true");
+  const items = within(menu).getAllByRole("menuitemcheckbox").map((i) => [i.textContent, i.getAttribute("aria-checked")]);
+  assert.deepEqual(items, [["Work", "true"], ["Home", "false"]]);
+  fireEvent.click(within(menu).getByText("Home"));
+  assert.deepEqual(chosen, ["acc2"]);
+  await waitFor(() => assert.equal(name.getAttribute("aria-expanded"), "false"));
+  // the one already shown: nothing to do
+  fireEvent.click(name);
+  fireEvent.click(within(await screen.findByRole("menu")).getByText("Work"));
+  assert.deepEqual(chosen, ["acc2"]);
+});
+
+test("a click on the name while its list is open closes the list", async () => {
+  mockApi();
+  tree({ accounts: ACCOUNTS, onAccount: () => {} });
+  const name = screen.getByRole("button", { name: "Account: Work" });
+  fireEvent.click(name);
+  await screen.findByRole("menu");
+  fireEvent.pointerDown(name); fireEvent.mouseDown(name); fireEvent.click(name);
+  await waitFor(() => absent(screen.queryByRole("menu")));
+});
+
+test("the name is drawn in the place it is given, above the list", () => {
+  mockApi();
+  const bar = document.body.appendChild(document.createElement("div"));
+  try {
+    const { view } = tree({ headingSlot: bar });
+    assert.equal(bar.querySelector(".nav-heading")!.textContent, "Work");
+    absent(view.container.querySelector(".nav-heading"));
+  } finally { cleanup(); bar.remove(); }
+});
+
+test("another account shows its own opened folders, and leaves the first one's as they were", () => {
+  mockApi();
+  localStorage.setItem("ncmail.expanded.acc1", JSON.stringify(["Clients"]));
+  const props = { activeId: null, onSelect: () => {}, onMoved: () => {}, heading: "Work" };
+  const view = show(<FolderTree folders={FOLDERS} accountId="acc1" {...props} />);
+  assert.ok(folderButton("Acme"));
+  view.rerender(<FolderTree folders={FOLDERS.map((f) => ({ ...f, accountId: "acc2" }))} accountId="acc2" {...props} />);
+  absent(folderButton("Acme"));
+  absent(document.querySelector("[aria-label='Collapse Clients']"));
+  assert.deepEqual(JSON.parse(localStorage.getItem("ncmail.expanded.acc1")!), ["Clients"]);
 });
 
 test("branches opened before are open again next time", () => {
