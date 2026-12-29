@@ -31,7 +31,7 @@ export const THEMES: ThemeOption[] = [
   { id: "sapphire", label: N_("Sapphire"), dark: false, swatch: { header: "#163887", nav: "#1a429c", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "quartz", label: N_("Quartz"), dark: false, swatch: { header: "#e8e9ed", nav: "#f6f6f8", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "indigo", label: N_("Indigo"), dark: true, swatch: { header: "#11192a", nav: "#151e32", bg: "#111827", accent: "#7a9ff0" } },
-  { id: "onyx", label: N_("Onyx"), dark: true, swatch: { header: "#24272d", nav: "#202228", bg: "#191b1f", accent: "#3aa5ea" } },
+  { id: "onyx", label: N_("Onyx"), dark: true, swatch: { header: "#1b1d21", nav: "#17181c", bg: "#111215", accent: "#3aa5ea" } },
 ];
 
 const known = new Set(THEMES.map((t) => t.id));

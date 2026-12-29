@@ -6,7 +6,8 @@
    the derived tokens are declared on .nav and .header too, so overriding the base colours there recolours everything inside.
    Denim, Sapphire, Quartz, Indigo and Onyx follow Hubbub's themes (github.com/tobberydberg/hubbub), so
    the two apps look alike side by side. Where a colour is used as text on a dark ground it is lightened to stay readable, and
-   Sapphire's blue is a little deeper than Hubbub's, so that white text has room on lighter boxes.
+   Sapphire's blue is a little deeper than Hubbub's, so that white text has room on lighter boxes. Onyx is blacker than
+   Hubbub's, or it would look like Dark.
    ===================================================================================================== */
 
 /* ---- ncmail's own colours, without following the system ---- */
@@ -45,7 +46,7 @@
 }
 :root[data-ncmail-theme="onyx"] {
   --color-primary-element: #3aa5ea; --color-primary-element-text: #04192a;
-  --color-main-background: #191b1f; --color-main-text: #e3e4e8; --color-text-maxcontrast: #a2a5ae;
+  --color-main-background: #111215; --color-main-text: #e3e4e8; --color-text-maxcontrast: #a2a5ae;
 }
 
 /* ---- the folder sidebar ---- */
@@ -65,11 +66,12 @@
 :root[data-ncmail-theme="denim"] .nav { --main-wash: 34%; --main-over: 41%; --main-down: 45%; --open-wash: 24%; --own-least: .72; }
 :root[data-ncmail-theme="sapphire"] .nav { --main-wash: 26%; --main-over: 20%; --main-down: 15%; --open-wash: 20%; --own-least: .8; }
 :root[data-ncmail-theme="indigo"] .nav { --open-wash: 22%; --own-least: .68; }
+:root[data-ncmail-theme="onyx"] .nav { --open-wash: 24%; --own-least: .69; }
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav { --btn-main: color-mix(in srgb, var(--c-primary) var(--main-wash), var(--c-bg)); --btn-main-edge: var(--c-primary); --btn-main-text: var(--c-text); }
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) var(--main-over), var(--c-bg)); }
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav .btn.primary:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) var(--main-down), var(--c-bg)); }
-:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"], [data-ncmail-theme="indigo"]) .nav-item.active { background: color-mix(in srgb, var(--c-primary) var(--open-wash), var(--c-bg)); }
-:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"], [data-ncmail-theme="indigo"]) .nav [style*="--own"] { --own-shown: oklch(from var(--own) max(l, var(--own-least)) c h); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"], [data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) .nav-item.active { background: color-mix(in srgb, var(--c-primary) var(--open-wash), var(--c-bg)); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"], [data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) .nav [style*="--own"] { --own-shown: oklch(from var(--own) max(l, var(--own-least)) c h); }
 :root[data-ncmail-theme="quartz"] :is(.nav, .settings-nav) {
   --color-main-background: #f6f6f8; --color-main-text: #090a0b; --color-text-maxcontrast: #585c66;
   background: var(--c-bg); /* lighter than the header, not the darker surface other themes use */
@@ -80,7 +82,7 @@
   --color-primary-element: #8fb1ff; --color-primary-element-text: #0b1121;
 }
 :root[data-ncmail-theme="onyx"] :is(.nav, .settings-nav) {
-  --color-main-background: #202228; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3;
+  --color-main-background: #17181c; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3;
   --color-primary-element: #6cc0f5; --color-primary-element-text: #04192a;
 }
 
@@ -88,12 +90,13 @@
    Menus, dialogs and the window you write in are lighter than the page and have a light edge, and the page behind a dialog
    is darker, so it is plain what lies on top. The tokens that are worked out from the page's colour are worked out again
    from the window's (--window). Settings keeps the page's colour: it is a page of its own */
-:root[data-ncmail-theme="indigo"] {
-  --window: #1b2539;
+:root[data-ncmail-theme="indigo"] { --window: #1b2539; }
+:root[data-ncmail-theme="onyx"] { --window: #212329; }
+:root:is([data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) {
   --shadow-md: 0 6px 20px rgb(0 0 0 / .45), 0 0 0 1px rgb(255 255 255 / .17);
   --shadow-lg: 0 16px 48px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .17);
 }
-:root[data-ncmail-theme="indigo"] :is(.menu-pop, .cols-menu, .search-tips, .modal:not(.settings-modal), .suggest, .preview, .ctx-panel, .crash-notice) {
+:root:is([data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) :is(.menu-pop, .cols-menu, .search-tips, .modal:not(.settings-modal), .suggest, .preview, .ctx-panel, .crash-notice) {
   --color-main-background: var(--window); --c-bg: var(--window);
   --c-border: color-mix(in srgb, var(--c-text) 13%, var(--c-bg)); --c-border-strong: color-mix(in srgb, var(--c-text) 24%, var(--c-bg));
   --c-field-border: color-mix(in srgb, var(--c-text) 48%, var(--c-bg)); --c-surface: color-mix(in srgb, var(--c-text) 3%, var(--c-bg));
@@ -104,13 +107,13 @@
   --btn-soft: color-mix(in srgb, var(--c-primary) 10%, var(--c-bg)); --btn-danger: color-mix(in srgb, var(--c-danger) 9%, var(--c-bg));
   --btn-main: color-mix(in srgb, var(--c-primary) 21%, var(--c-bg)); --btn-main-edge: color-mix(in srgb, var(--c-primary) 62%, var(--c-bg));
 }
-:root[data-ncmail-theme="indigo"] .modal-backdrop:not(.float-backdrop) { background: rgb(3 6 14 / .55); }
+:root:is([data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) .modal-backdrop:not(.float-backdrop) { background: rgb(3 5 10 / .55); }
 /* an empty tick box: drawn as in the message list, as the system fills its own with a brownish black (Settings has switches) */
-:root[data-ncmail-theme="indigo"] input[type="checkbox"]:not(:checked, :indeterminate, .settings-panel *) { -webkit-appearance: none; appearance: none; border: 1.5px solid var(--c-field-border); border-radius: 4px; background: transparent; }
+:root:is([data-ncmail-theme="indigo"], [data-ncmail-theme="onyx"]) input[type="checkbox"]:not(:checked, :indeterminate, .settings-panel *) { -webkit-appearance: none; appearance: none; border: 1.5px solid var(--c-field-border); border-radius: 4px; background: transparent; }
 
 /* ---- the header ---- */
 :root[data-ncmail-theme="denim"] .header { --lift: 17%; --color-main-background: #192a4d; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0; --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; }
 :root[data-ncmail-theme="sapphire"] .header { --lift: 17%; --color-main-background: #163887; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1; --color-primary-element: #ffffff; --color-primary-element-text: #133a91; }
 :root[data-ncmail-theme="quartz"] .header { --color-main-background: #e8e9ed; --color-main-text: #2d3039; --color-text-maxcontrast: #555963; }
 :root[data-ncmail-theme="indigo"] .header { --color-main-background: #11192a; --color-main-text: #dddfe4; --color-text-maxcontrast: #a9b0c0; }
-:root[data-ncmail-theme="onyx"] .header { --color-main-background: #24272d; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3; }
+:root[data-ncmail-theme="onyx"] .header { --color-main-background: #1b1d21; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3; }

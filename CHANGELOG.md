@@ -27,8 +27,8 @@ All notable changes to Brevduva are documented here. The format follows
 - The Sapphire theme has a slightly deeper, calmer blue, and the same clearer button, open folder, colours and text as
   Denim.
 - The Quartz theme has a lighter sidebar, a clearer open folder and darker text.
-- In the Indigo theme, menus, dialogs and the window you write in are lighter than the page behind them, and the open
-  folder and the label colours are clearer.
+- In the Indigo and Onyx themes, menus, dialogs and the window you write in are lighter than the page behind them, and the
+  open folder and the label colours are clearer. Onyx is also blacker, so it no longer looks like the Dark theme.
 - The folder list is calmer and easier to read. All icons stand in one column, the highlight covers the whole row, and
   more folders fit. A folder with unread mail has its name and its number in bold, without the blue icon and the grey
   shape. A closed folder with unread mail in its subfolders shows a quiet number: point at it to see which they are, or
