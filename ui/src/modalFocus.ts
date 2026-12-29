@@ -22,7 +22,8 @@ export function installModalFocus() {
   const top = () => { const all = layers(); return all.length ? dialogOf(all[all.length - 1]!) : null; };
 
   // what had focus when the click or key press that opened a dialog happened (a dialog may move focus as it mounts)
-  const remember = () => { const a = document.activeElement as HTMLElement | null; if (a && a !== document.body && !a.closest(LAYER)) before = a; };
+  // (nothing had it: forget the field used earlier, or a dialog opened by a key would hand the focus, and the next keys, to it)
+  const remember = () => { const a = document.activeElement as HTMLElement | null; if (!a?.closest(LAYER)) before = a === document.body ? null : a; };
   document.addEventListener("pointerdown", remember, true);
   document.addEventListener("keydown", remember, true);
 

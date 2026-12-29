@@ -27,7 +27,7 @@ export interface MailState {
   do: {
     open: (index: number) => void; toggle: (index: number) => void; extend: (d: number) => void; selectAll: () => void; clear: () => void; close: () => void;
     bulk: (action: BulkAction, rows: MessageItem[], extra?: Record<string, unknown>) => void;
-    askDelete: () => void; confirmDelete: (rows: MessageItem[]) => void; mute: (rows: MessageItem[]) => void;
+    askDelete: () => void; confirmDelete: (rows?: MessageItem[], forever?: boolean) => void; mute: (rows: MessageItem[]) => void;
     menu: (items: MenuItem[], filterable?: boolean) => void;
     folders: (fn: (f: Folder) => void) => MenuItem[]; moveTargets: (fn: (f: Folder) => void) => MenuItem[];
     move: (f: Folder, rows: MessageItem[]) => void; copy: (f: Folder, rows: MessageItem[]) => void;
@@ -82,6 +82,8 @@ export function mailActs(s: MailState): Acts {
       ok: any && may.remove, label: s.inTrash ? t("Delete forever…") : undefined,
       run: () => { if (anyChecked) d.askDelete(); else if (s.inTrash) d.confirmDelete(sel); else d.bulk("delete", sel); },
     },
+    // past Trash, always asked first; in Trash it is what Delete does already (one line for both in the palette)
+    deleteForever: { ok: any && may.remove, hide: s.inTrash, run: () => d.confirmDelete(anyChecked ? undefined : sel, true) },
     spam: { ok: any && may.junk && may.remove, label: s.inJunk ? t("Not spam") : undefined, run: () => d.bulk(s.inJunk ? "notspam" : "spam", sel) },
     star: { ok: any && may.flag, label: starred ? t("Remove star") : t("Star"), run: () => { if (byReader) cmd("star"); else d.bulk(starred ? "unstar" : "star", sel); } },
     unread: { ok: any && may.seen, run: () => { if (byReader) cmd("unread"); else d.bulk("unread", sel); } },

@@ -629,16 +629,16 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   };
   /**
    * Delete: straight to Trash with Undo; only deleting forever (in Trash) or a whole folder asks first, always the same way.
-   * `rows`: these messages; none: the selection (which may be the whole folder).
+   * `rows`: these messages; none: the selection (which may be the whole folder). `forever`: not to Trash first (Shift+Delete).
    */
-  const confirmDelete = async (rows?: MessageItem[]) => {
+  const confirmDelete = async (rows?: MessageItem[], forever = inTrash) => {
     const whole = !rows && wholeFolder;
     const n = rows ? rows.length : selectedCount;
     const what = threadMode && !whole ? tn("{count} conversation", "{count} conversations", n) : tn("{count} message", "{count} messages", n);
-    const ok = await dialog.confirm(inTrash
+    const ok = await dialog.confirm(forever
       ? { title: t("Delete {what} forever?", { what }), message: t("This cannot be undone."), confirmLabel: t("Delete forever"), danger: true }
       : { title: t("Delete all {what} in {folder}?", { what, folder: folderLabel(folder) }), message: t("They are moved to Trash."), confirmLabel: t("Move to Trash"), danger: true });
-    if (ok) runBulk("delete", undefined, rows ?? selectedItems);
+    if (ok) runBulk("delete", undefined, rows ?? selectedItems, forever ? { forever: true } : {});
   };
   const askDelete = () => { if (inTrash || wholeFolder) confirmDelete(); else runBulk("delete"); };
 

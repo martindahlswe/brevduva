@@ -150,8 +150,18 @@ test("folders: in English the server's own names (but always \"Inbox\"), in Swed
   const underPrefix = { name: "Acme", path: "INBOX.Customers.Acme", delimiter: ".", specialUse: null, prefix: "INBOX." };
   assert.equal(folderPath(underPrefix), "Customers/Acme");
   assert.equal(folderPath({ ...nested, prefix: "INBOX." }), "Junk");
+  // a standard name in capitals reads as a word, flagged by the server or not; a name of your own stays
+  const spam = { name: "SPAM", path: "SPAM", delimiter: "/", specialUse: "\\Junk" };
+  assert.equal(folderName(spam), "Spam");
+  assert.equal(folderPath(spam), "Spam");
+  assert.equal(folderName({ ...spam, specialUse: null }), "Spam");
+  assert.equal(folderPath({ ...spam, path: "INBOX.SPAM", delimiter: ".", prefix: "INBOX." }), "Spam");
+  assert.equal(folderName({ ...spam, name: "ACME", specialUse: null }), "ACME");
+  assert.equal(folderName({ ...spam, name: "spam" }), "spam");
   setLangOverride("sv");
   try {
+    assert.equal(folderName(spam), t("Junk"));
+    assert.equal(folderName({ ...spam, specialUse: null }), "Spam");
     assert.equal(folderName(sent), t("Sent"));
     assert.notEqual(folderName(sent), "Sent Items");
     assert.equal(folderName(inbox), t("Inbox"));

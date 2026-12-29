@@ -107,20 +107,22 @@ const SPECIAL_NAMES: Record<string, string> = {
 };
 /** The English names servers give the standard folders: these show in the app's language; a name of the person's own stays. */
 const STANDARD = /^(inbox|sent|sent (items|messages|mail)|drafts?|archives?|junk|junk (e-?mail|mail)|spam|bulk mail|trash|deleted (items|messages))$/i;
+/** A standard name in capitals reads as a word: "SPAM" is shown as "Spam" (the folder keeps its name on the server). */
+const calm = (name: string) => (name !== "INBOX" && name === name.toUpperCase() && STANDARD.test(name.trim()) ? name.charAt(0) + name.slice(1).toLowerCase() : name);
 /** A folder's own name as shown: the Inbox always as "Inbox" (most servers call it INBOX), and in Swedish the other
  *  standard folders in Swedish ("Skickat"); any other as the server names it. */
 export const folderName = (f: { name: string; specialUse: string | null }) => {
   if (f.specialUse === "\\Inbox") return t("Inbox");
-  if (lang() !== "sv") return f.name;
+  if (lang() !== "sv") return calm(f.name);
   const std = f.specialUse ? SPECIAL_NAMES[f.specialUse] : undefined;
-  return std && STANDARD.test(f.name.trim()) ? t(std) : f.name;
+  return std && STANDARD.test(f.name.trim()) ? t(std) : calm(f.name);
 };
 /** "Clients/Acme": a folder's full path, shown the same way whatever separator the server uses. */
 export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null; prefix?: string }) => {
   if (f.specialUse === "\\Inbox") return t("Inbox");
   const parts = ownPath(f).split(f.delimiter || "/").filter(Boolean);
   if (lang() === "sv" && parts.length === 1 && f.specialUse && SPECIAL_NAMES[f.specialUse] && STANDARD.test(parts[0]!)) return t(SPECIAL_NAMES[f.specialUse]!);
-  return parts.join("/");
+  return parts.map(calm).join("/");
 };
 const SPECIAL = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 /** Folders in the order people expect: the standard ones first, then the rest by path, so subfolders sit under their parents. */

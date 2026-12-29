@@ -864,6 +864,8 @@ impl Core {
         }
         let unread_only = i.bool("unreadOnly").unwrap_or(false);
         let target = i.string("targetFolderId");
+        // with "delete": for good, not to the Trash first (can't be undone)
+        let forever = i.bool("forever").unwrap_or(false);
         i.done()?;
         let action = action.unwrap_or_default();
         let until_ms = until_ms.flatten();
@@ -956,7 +958,7 @@ impl Core {
                     return Err(bad("Bad destination folder"));
                 }
             }
-            "delete" => {
+            "delete" if !forever => {
                 dest = folder_by(
                     "select id, path from folders where account_id = ?1 and special_use = '\\Trash' and ?2 = ?2",
                     String::new(),
@@ -1162,7 +1164,7 @@ impl Core {
                         });
                     }
                 } else {
-                    // deleted for good: there's no Trash, or it's already there (can't be undone)
+                    // deleted for good: asked for, there's no Trash, or it's already there (can't be undone)
                     stall_guard(s.delete_many(&uids)).await?;
                     self.read(move |c| c.execute("delete from messages where id in (select value from json_each(?1))", [ids_json]))
                         .await
@@ -1924,6 +1926,32 @@ mod offline {
         assert!(k.imap.uids("Trash").is_empty());
         assert_eq!(k.imap.uids("INBOX"), [2, 3, 4]);
         assert!(!k.imap.commands().iter().any(|c| c.contains("MOVE")), "{:?}", k.imap.commands());
+    }
+
+    /// Delete with `forever` (Shift+Delete): gone from the server without passing the Trash, with nothing to undo.
+    /// Offline it waits in the queue, and is still never moved there.
+    #[tokio::test]
+    async fn deleting_for_good_skips_the_trash() {
+        let k = four().await;
+        k.imap.clear_commands();
+        let forever = async |subject: &'static str| {
+            let id = id_of(&k, subject).await;
+            k.core.bulk(json!({ "action": "delete", "messageIds": [id], "forever": true })).await.unwrap()
+        };
+        let r = forever("A").await;
+        assert_eq!((r.affected, r.undo, r.queued), (1, Some(None), None));
+        assert_eq!(k.imap.uids("INBOX"), [2, 3, 4]);
+        k.imap_reachable(false).await;
+        assert!(queued(&forever("B").await));
+        assert_eq!(k.mirror("INBOX").await.len(), 2);
+        k.imap_reachable(true).await;
+        k.core.replay_pending("a").await.unwrap();
+        assert_eq!(k.imap.uids("INBOX"), [3, 4]);
+        assert!(k.imap.uids("Trash").is_empty() && k.mirror("Trash").await.is_empty());
+        assert!(!k.imap.commands().iter().any(|c| c.contains("MOVE") || c.contains("COPY")), "{:?}", k.imap.commands());
+        // without it, Delete goes to the Trash as before
+        bulk(&k, "delete", "C", None).await;
+        assert_eq!((k.imap.uids("INBOX"), k.imap.uids("Trash")), (vec![4], vec![1]));
     }
 
     /// A move the server keeps refusing is tried a few times, then given up: reported once, and the message is shown

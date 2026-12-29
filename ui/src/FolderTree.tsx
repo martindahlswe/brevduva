@@ -352,7 +352,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
               if (r) { moved(1, f!, r.undo); window.dispatchEvent(new CustomEvent("brevduva:moved", { detail: id })); onMoved(); }
             }}>
             <Icon name={isShared(f) && !selectable ? "user" : !f?.specialUse && n.name === "Snoozed" ? "clock" : folderIcon(f?.specialUse ?? null)} size={16} />
-            <span className="nav-name">{f?.specialUse ? folderName(f) : rootLabel(f, selectable) ?? n.name}</span>
+            <span className="nav-name">{f?.specialUse ? folderName(f) : rootLabel(f, selectable) ?? folderName({ name: n.name, specialUse: null })}</span>
             {own > 0 && <span className={`nav-count`}>{fmtNumber(own)}</span>}
             {hidden > 0 && <span className="nav-count inside" title={`${t("Unread in subfolders")}\n${unreadBelow(n).map((x) => `${folderPath(x)}: ${fmtNumber(x.unseen)}`).join("\n")}`}
               onClick={(e) => { e.stopPropagation(); expandKeys(branchesToUnread(n)); }}>{fmtNumber(hidden)}</span>}

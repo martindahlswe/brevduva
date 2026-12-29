@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-29
+
 ### Security
 
 - Linux: another program on the same computer can no longer cut Brevduva's connection to the desktop, which stopped its
@@ -58,11 +60,17 @@ All notable changes to Brevduva are documented here. The format follows
   an account's invitations go is one choice, saved at once. Smart features show one switch until you turn them on.
 - Menus have no empty column when nothing in them is ticked, and the list's View menu shows whole without scrolling.
 - In dark mode the chosen tab (Mail, Calendar…) is lighter than the others instead of darker.
+- Shift+Delete or Shift+Backspace deletes messages forever, without putting them in Trash. It asks first, as this cannot be
+  undone. The keys can be changed in Settings › Keyboard.
+- A standard folder whose name is in capitals on the server, such as SPAM, is shown as Spam. Its name on the server stays.
 
 ### Fixed
 
 - The headings Labels and Saved searches disappeared from the folder list when it was longer than the window.
 - Changing account kept the first account's opened folders open in the second one's folder list.
+- The question mark in the search field is always at the right edge. The ✕ that clears the search stands to its left.
+- After a question was answered or cancelled, the keyboard could end up in the search field, so the next shortcut was typed
+  there instead.
 
 ## [1.8.1] - 2026-12-24
 
@@ -1548,7 +1556,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.2...HEAD
+[1.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.2
 [1.8.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.1
 [1.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.0
 [1.7.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.7.2
