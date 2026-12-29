@@ -64,11 +64,12 @@
    pointer, as white text would fade on a lighter one */
 :root[data-ncmail-theme="denim"] .nav { --main-wash: 34%; --main-over: 41%; --main-down: 45%; --open-wash: 24%; --own-least: .72; }
 :root[data-ncmail-theme="sapphire"] .nav { --main-wash: 26%; --main-over: 20%; --main-down: 15%; --open-wash: 20%; --own-least: .8; }
+:root[data-ncmail-theme="indigo"] .nav { --open-wash: 22%; --own-least: .68; }
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav { --btn-main: color-mix(in srgb, var(--c-primary) var(--main-wash), var(--c-bg)); --btn-main-edge: var(--c-primary); --btn-main-text: var(--c-text); }
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) var(--main-over), var(--c-bg)); }
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav .btn.primary:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) var(--main-down), var(--c-bg)); }
-:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav-item.active { background: color-mix(in srgb, var(--c-primary) var(--open-wash), var(--c-bg)); }
-:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav [style*="--own"] { --own-shown: oklch(from var(--own) max(l, var(--own-least)) c h); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"], [data-ncmail-theme="indigo"]) .nav-item.active { background: color-mix(in srgb, var(--c-primary) var(--open-wash), var(--c-bg)); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"], [data-ncmail-theme="indigo"]) .nav [style*="--own"] { --own-shown: oklch(from var(--own) max(l, var(--own-least)) c h); }
 :root[data-ncmail-theme="quartz"] :is(.nav, .settings-nav) {
   --color-main-background: #f6f6f8; --color-main-text: #090a0b; --color-text-maxcontrast: #585c66;
   background: var(--c-bg); /* lighter than the header, not the darker surface other themes use */
@@ -82,6 +83,30 @@
   --color-main-background: #202228; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3;
   --color-primary-element: #6cc0f5; --color-primary-element-text: #04192a;
 }
+
+/* ---- what lies on top of a dark page ----
+   Menus, dialogs and the window you write in are lighter than the page and have a light edge, and the page behind a dialog
+   is darker, so it is plain what lies on top. The tokens that are worked out from the page's colour are worked out again
+   from the window's (--window). Settings keeps the page's colour: it is a page of its own */
+:root[data-ncmail-theme="indigo"] {
+  --window: #1b2539;
+  --shadow-md: 0 6px 20px rgb(0 0 0 / .45), 0 0 0 1px rgb(255 255 255 / .17);
+  --shadow-lg: 0 16px 48px rgb(0 0 0 / .55), 0 0 0 1px rgb(255 255 255 / .17);
+}
+:root[data-ncmail-theme="indigo"] :is(.menu-pop, .cols-menu, .search-tips, .modal:not(.settings-modal), .suggest, .preview, .ctx-panel, .crash-notice) {
+  --color-main-background: var(--window); --c-bg: var(--window);
+  --c-border: color-mix(in srgb, var(--c-text) 13%, var(--c-bg)); --c-border-strong: color-mix(in srgb, var(--c-text) 24%, var(--c-bg));
+  --c-field-border: color-mix(in srgb, var(--c-text) 48%, var(--c-bg)); --c-surface: color-mix(in srgb, var(--c-text) 3%, var(--c-bg));
+  --c-raised: color-mix(in srgb, var(--c-text) var(--lift), var(--c-bg));
+  --c-hover: color-mix(in srgb, var(--c-text) 8%, var(--c-bg)); --c-press: color-mix(in srgb, var(--c-text) 12%, var(--c-bg));
+  --c-accent-soft: color-mix(in srgb, var(--c-primary) 14%, var(--c-bg)); --c-accent-border: color-mix(in srgb, var(--c-primary) 35%, var(--c-bg));
+  --c-chosen: color-mix(in srgb, var(--c-primary) 17%, var(--c-bg));
+  --btn-soft: color-mix(in srgb, var(--c-primary) 10%, var(--c-bg)); --btn-danger: color-mix(in srgb, var(--c-danger) 9%, var(--c-bg));
+  --btn-main: color-mix(in srgb, var(--c-primary) 21%, var(--c-bg)); --btn-main-edge: color-mix(in srgb, var(--c-primary) 62%, var(--c-bg));
+}
+:root[data-ncmail-theme="indigo"] .modal-backdrop:not(.float-backdrop) { background: rgb(3 6 14 / .55); }
+/* an empty tick box: drawn as in the message list, as the system fills its own with a brownish black (Settings has switches) */
+:root[data-ncmail-theme="indigo"] input[type="checkbox"]:not(:checked, :indeterminate, .settings-panel *) { -webkit-appearance: none; appearance: none; border: 1.5px solid var(--c-field-border); border-radius: 4px; background: transparent; }
 
 /* ---- the header ---- */
 :root[data-ncmail-theme="denim"] .header { --lift: 17%; --color-main-background: #192a4d; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0; --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; }
