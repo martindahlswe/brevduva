@@ -14,3 +14,8 @@ test("only a light accent gives a button's text less of itself", () => {
   assert.equal(buttonShare("rgb(0, 122, 255)"), null);
   for (const c of ["rgb(255, 198, 0)", "rgb(247, 130, 27)", "rgb(98, 186, 70)"]) assert.equal(buttonShare(c), "50%", c);
 });
+
+test("where the accent is used as it is (KDE), the lighter it is the less of it goes into the text", () => {
+  const parts = ["rgb(29, 95, 168)", "rgb(233, 61, 88)", "rgb(61, 174, 233)", "rgb(232, 203, 45)"].map((c) => parseInt(buttonShare(c, true)!, 10));
+  assert.deepEqual(parts, [72, 56, 46, 38]);
+});

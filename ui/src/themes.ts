@@ -59,11 +59,14 @@ export function textOn(accent: string, share = 1): string | null {
   const white = 1.05 / (l + 0.05), dark = (l + 0.05) / (0.0137 + 0.05); // #1d1d1f
   return white >= dark ? "#ffffff" : "#1d1d1f";
 }
-/** How much of a light accent (yellow, orange, green) the text of a main button may have and still read on its own wash of
- *  it on a white page; null: the usual share is fine. */
-export function buttonShare(accent: string): string | null {
+/** How much of the accent the text of a main button may have and still read on its own wash of it on a light page: less of a
+ *  light one (yellow, orange, green). `plain`: where the theme uses the accent as it is (KDE); macOS makes it a little
+ *  deeper first. null: the usual share is fine. */
+export function buttonShare(accent: string, plain = false): string | null {
   const l = luminance(accent);
-  return l != null && l > 0.3 ? "50%" : null;
+  if (l == null) return null;
+  if (plain) return l > 0.45 ? "38%" : l > 0.3 ? "46%" : l > 0.13 ? "56%" : "72%";
+  return l > 0.3 ? "50%" : null;
 }
 
 /** Puts the chosen theme on the page now and whenever it changes (also from another tab). */
@@ -95,6 +98,7 @@ export function installTheme() {
       set("--system-accent-text", textOn(c));
       set("--system-accent-text-deep", textOn(c, 0.86)); // on --mac-fill (themes/macos.css)
       set("--system-btn-share", buttonShare(c));
+      set("--system-btn-share-plain", buttonShare(c, true));
     };
     accent(native.accent);
     desktop?.onAccent?.(accent);

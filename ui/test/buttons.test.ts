@@ -72,11 +72,10 @@ test("macOS: the main button, links and the menus' highlight read with every acc
   const num = (text: string, re: RegExp) => { const m = text.match(re); assert.ok(m, String(re)); return Number(m[1]); };
   const deep = num(css, /--mac-fill: color-mix\(in srgb, var\(--system-accent, #007aff\) (\d+)%, black\)/) / 100;
   assert.equal(num(js, /textOn\(c, ([\d.]+)\)/), deep); // the text is worked out for the colour it stands on
-  const usual = num(css, /--btn-share: var\(--system-btn-share, (\d+)%\)/) / 100, less = num(js, /l > 0\.3 \? "(\d+)%"/) / 100;
+  const usual = num(css, /--btn-share: var\(--system-btn-share, (\d+)%\)/) / 100, less = num(js, /return l > 0\.3 \? "(\d+)%"/) / 100;
   const page = rgb("#ffffff"), ink = rgb("#1d1d1f"), night = rgb("#1e1e1e"), pale = rgb("#f5f5f7"), black = rgb("#000000");
   const wash = share("btn-main", "primary");
   assert.match(css, /:is\(\.nav, \.settings-nav\) \{[^}]*--btn-main-text: color-mix\(in srgb, var\(--mac-ink\)/);
-  assert.match(css, /\) a, [^{}]*\.btn\.link[^{}]*\{ color: var\(--btn-main-text\); \}/);
   // blue, purple, pink, red, orange, yellow, green, graphite
   for (const hex of ["#007aff", "#a550a7", "#f74f9e", "#ff5257", "#f7821b", "#ffc600", "#62ba46", "#8c8c8c"]) {
     const a = rgb(hex), d = mix(a, black, deep), part = light(a) > 0.3 ? less : usual;
@@ -92,4 +91,34 @@ test("macOS: the main button, links and the menus' highlight read with every acc
     const on = Math.max(contrast(page, d), contrast(ink, d));
     assert.ok(on >= 4.1, `text on the menus' highlight, ${hex}: ${on.toFixed(2)}`);
   }
+});
+
+test("macOS and KDE: links, today's date and tags have the main button's text colour", () => {
+  const css = readFileSync(new URL("themes/shared.css", src), "utf8");
+  assert.match(css, /:is\(\[data-ncmail-theme="macos"\], \[data-ncmail-theme="kde"\]\)\) a, [^{}]*\.btn\.link[^{}]*\.tg-day\.today[^{}]*\.chip\.on[^{}]*\{ color: var\(--btn-main-text\); \}/);
+});
+
+test("KDE: the main button, its edge, links and red buttons read with every accent colour Plasma offers", () => {
+  const css = readFileSync(new URL("themes/kde.css", src), "utf8"), js = readFileSync(new URL("themes.ts", src), "utf8");
+  const steps = js.match(/if \(plain\) return l > ([\d.]+) \? "(\d+)%" : l > ([\d.]+) \? "(\d+)%" : l > ([\d.]+) \? "(\d+)%" : "(\d+)%"/)?.slice(1).map(Number);
+  assert.ok(steps);
+  const part = (l: number) => (l > steps[0]! ? steps[1]! : l > steps[2]! ? steps[3]! : l > steps[4]! ? steps[5]! : steps[6]!) / 100;
+  const night = Number(css.match(/--btn-share: (\d+)%/)?.[1]) / 100, edge = Number(css.match(/--btn-main-edge: color-mix\(in srgb, var\(--btn-main-text\) (\d+)%/)?.[1]) / 100;
+  assert.equal(css.match(/--system-btn-share-plain, (\d+)%/)?.[1], String(part(light(rgb("#3daee9"))) * 100)); // Breeze blue when the system says nothing
+  const wash = share("btn-main", "primary"), ink = rgb("#232629"), pale = rgb("#fcfcfc");
+  // Breeze blue, Plasma's own list, and a grey and a dark blue someone may pick
+  for (const hex of ["#3daee9", "#e93a9a", "#e93d58", "#e9643a", "#ef973c", "#e8cb2d", "#b6e521", "#3dd425", "#00d3b8", "#b875dc", "#926ee4", "#686b6f", "#1d5fa8"]) {
+    const a = rgb(hex);
+    for (const bg of ["#ffffff", "#eff0f1"].map(rgb)) { // the page, the window behind the sidebar
+      const text = mix(a, ink, part(light(a)));
+      assert.ok(contrast(text, mix(a, bg, wash)) >= 4.5 && contrast(text, bg) >= 4.5, `${hex} in light mode: ${contrast(text, mix(a, bg, wash)).toFixed(2)}`);
+      assert.ok(contrast(mix(text, bg, edge), bg) >= 2, `the edge, ${hex}: ${contrast(mix(text, bg, edge), bg).toFixed(2)}`);
+    }
+    for (const bg of ["#141618", "#202326"].map(rgb)) {
+      const text = mix(a, pale, night);
+      assert.ok(contrast(text, mix(a, bg, wash)) >= 4.5, `${hex} in dark mode: ${contrast(text, mix(a, bg, wash)).toFixed(2)}`);
+    }
+  }
+  const red = share("btn-danger-text", "danger");
+  assert.ok(contrast(mix(rgb("#ed5565"), pale, red), rgb("#292c30")) >= 4.5 && contrast(mix(rgb("#c4303f"), ink, red), rgb("#fcfcfc")) >= 4.5);
 });

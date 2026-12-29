@@ -68,8 +68,6 @@
 :root[data-ncmail-theme="macos"] .msg-av { left: 24px; }
 
 /* controls */
-/* links take the main button's text colour, which reads with every accent (:where: a link with its own colour keeps it) */
-:where(:root[data-ncmail-theme="macos"]) a, :root[data-ncmail-theme="macos"] .btn.link:where(:not(.toast *)) { color: var(--btn-main-text); }
 :root[data-ncmail-theme="macos"] .btn { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; font-size: 13px; font-weight: 400; background: var(--mac-button); box-shadow: var(--mac-button-ring); }
 :root[data-ncmail-theme="macos"] .btn:hover:not(:disabled) { background: var(--mac-button); filter: brightness(.97); }
 :root[data-ncmail-theme="macos"] .btn.primary { background: var(--btn-main); color: var(--btn-main-text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--btn-main-edge); }
@@ -137,7 +135,7 @@ html:root[data-ncmail-theme="macos"] .split-btn:has(> .btn.primary:disabled) > .
 :root[data-ncmail-theme="macos"] .con-field:last-child { border-bottom: .5px solid var(--mac-hairline); }
 :root[data-ncmail-theme="macos"] .con-field .icon { width: 14px; height: 14px; margin-top: 2px; opacity: .8; }
 :root[data-ncmail-theme="macos"] .con-field dt { font-size: 12px; text-align: right; overflow-wrap: anywhere; hyphens: auto; }
-:root[data-ncmail-theme="macos"] .con-field dd a { color: var(--btn-main-text); text-decoration: none; }
+:root[data-ncmail-theme="macos"] .con-field dd a { text-decoration: none; }
 :root[data-ncmail-theme="macos"] .con-field dd a:hover { text-decoration: underline; }
 :root[data-ncmail-theme="macos"] .con-book { padding-left: 0; gap: 0; }
 :root[data-ncmail-theme="macos"] .con-check { width: 28px; height: 28px; }

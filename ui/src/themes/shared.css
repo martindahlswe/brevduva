@@ -39,8 +39,11 @@
 /* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
 .header, .nav, .settings-nav { color: var(--c-text); }
 
-/* KDE and GNOME keep the filled main button of their desktops, and so Send's arrow is filled like it */
-html:root:is([data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn { background: var(--c-primary); color: var(--c-primary-text); border-color: transparent; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 35%, transparent); }
-html:root:is([data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn:is(:hover, :active) { background: color-mix(in srgb, var(--c-primary) 88%, black); }
+/* macOS and KDE: links, today's date and the tags in the accent colour take the main button's text colour, which reads with every accent a person can pick */
+:where(:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"])) a, :root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"]) :is(.btn.link:where(:not(.toast *)), .con-field a, .cal-fact a, .mini-day.today:not(.on), .tg-day.today, .agenda-day h2.today, .yv-day.today, .palette-title mark, .chip.on, .con-chip) { color: var(--btn-main-text); }
+
+/* GNOME keeps the filled main button of its desktop, and so Send's arrow is filled like it */
+html:root[data-ncmail-theme="gnome"] .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn { background: var(--c-primary); color: var(--c-primary-text); border-color: transparent; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 35%, transparent); }
+html:root[data-ncmail-theme="gnome"] .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn:is(:hover, :active) { background: color-mix(in srgb, var(--c-primary) 88%, black); }
 /* rows without lines in the three desktop looks between them, as their lists have */
 :root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .msg-row::after { display: none; }
