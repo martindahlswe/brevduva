@@ -4,7 +4,7 @@
    in it. The accent is the system's in the desktop app on Linux (as --system-accent), Breeze blue elsewhere.
    ===================================================================================================== */
 :root[data-ncmail-theme="kde"] {
-  color-scheme: light;
+  color-scheme: light; --lift: 0%;
   --font-face: "Noto Sans", "Oxygen", "Ubuntu", "Segoe UI", system-ui, sans-serif;
   /* text on the accent: dark on Breeze blue (white is 2.5:1 there); with the system's accent, worked out from its lightness */
   --color-primary-element: var(--system-accent, #3daee9); --color-primary-element-text: var(--system-accent-text, #232629);
@@ -20,7 +20,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root[data-ncmail-theme="kde"] {
-    color-scheme: dark;
+    color-scheme: dark; --lift: 17%;
     --color-main-background: #141618; --color-main-text: #fcfcfc; --color-text-maxcontrast: #a1a9b1;
     --color-error: #ed5565; --color-success: #27ae60; --color-warning: #f67400;
     --kde-window: #202326; --kde-button: #292c30;
@@ -32,7 +32,7 @@
 
 :root[data-ncmail-theme="kde"] .header { background: var(--kde-window); border-bottom: 1px solid var(--kde-line); gap: 8px; }
 :root[data-ncmail-theme="kde"] .brand { font-size: 10pt; font-weight: 600; }
-:root[data-ncmail-theme="kde"] .nav { background: var(--kde-window); border-right: 1px solid var(--kde-line); padding: 8px 6px; gap: 6px; }
+:root[data-ncmail-theme="kde"] .nav { background: var(--kde-window); border-right: 1px solid var(--kde-line); padding: 8px 6px; --nav-gap: 6px; }
 :root[data-ncmail-theme="kde"] .nav-heading { font-size: 9pt; font-weight: 600; letter-spacing: 0; text-transform: none; margin: 10px 8px 2px; }
 :root[data-ncmail-theme="kde"] .nav-item { height: 30px; gap: 8px; padding: 0 8px; border-radius: 3px; border: 1px solid transparent; color: var(--c-text); }
 :root[data-ncmail-theme="kde"] .nav-item .icon { color: var(--c-text); opacity: .85; }

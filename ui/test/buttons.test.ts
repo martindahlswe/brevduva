@@ -1,0 +1,58 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { contrast, mix, rgb } from "./contrast.ts";
+
+// Buttons are a wash of the accent colour with the accent, taken towards the text colour, as their text. A wash can turn
+// out too weak to read in a theme with a light accent, so the shares in styles.css are tried on every theme's colours.
+const src = new URL("../src/", import.meta.url);
+const styles = readFileSync(new URL("styles.css", src), "utf8");
+const share = (name: string, of: string) => {
+  const m = styles.match(new RegExp(`--${name}: color-mix\\(in srgb, var\\(--c-${of}\\) (?:var\\(--btn-share, )?(\\d+)%`));
+  assert.ok(m, `--${name} is not in styles.css`);
+  return Number(m[1]) / 100;
+};
+
+/** Every place that sets its own accent, page and text colours: Automatic in light and dark, the colour themes, and their sidebars and headers. */
+function grounds() {
+  const out: { where: string; primary: string; bg: string; text: string; danger?: string }[] = [];
+  for (const css of [styles, readFileSync(new URL("themes/colours.css", src), "utf8")]) {
+    for (const [, where, body] of css.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+      const get = (n: string) => body!.match(new RegExp(`--color-${n}:\\s*(#[0-9a-f]{6})`, "i"))?.[1];
+      const primary = get("primary-element"), bg = get("main-background"), text = get("main-text");
+      if (primary && bg && text) out.push({ where: where!.trim().split("\n").pop()!, primary, bg, text, danger: get("error") });
+    }
+  }
+  return out;
+}
+
+test("the text on every button reads at 4.5:1 or more in every colour theme", () => {
+  const all = grounds();
+  assert.ok(all.length >= 11, `only ${all.length} were found`);
+  for (const g of all) {
+    const [p, b, t] = [rgb(g.primary), rgb(g.bg), rgb(g.text)];
+    const kinds: [string, number, number][] = [
+      ["main button", share("btn-main-text", "primary"), share("btn-main", "primary")],
+      ["button", share("btn-soft-text", "primary"), share("btn-soft", "primary")],
+      ["chosen tab", share("btn-main-text", "primary"), share("c-chosen", "primary")],
+    ];
+    for (const [name, ink, wash] of kinds) {
+      const c = contrast(mix(p, t, ink), mix(p, b, wash));
+      assert.ok(c >= 4.5, `${name}, ${g.where}: ${c.toFixed(2)}`);
+    }
+    if (!g.danger) continue;
+    const d = rgb(g.danger), c = contrast(mix(d, t, share("btn-danger-text", "danger")), mix(d, b, share("btn-danger", "danger")));
+    assert.ok(c >= 4.5, `delete button, ${g.where}: ${c.toFixed(2)}`);
+  }
+});
+
+test("the main button's edge stands out from the page at 2:1 or more, so it is found at a glance", () => {
+  for (const g of grounds()) {
+    const c = contrast(mix(rgb(g.primary), rgb(g.bg), share("btn-main-edge", "primary")), rgb(g.bg));
+    assert.ok(c >= 2, `${g.where}: ${c.toFixed(2)}`);
+  }
+});
+
+test("a main button with nothing to do is grey in every theme", () => {
+  assert.match(styles, /^html:root \.btn\.primary:disabled \{ background: var\(--c-hover\);/m);
+});

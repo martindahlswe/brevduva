@@ -118,6 +118,7 @@ function MailApp() {
   // Calendar and Contacts are always there next to Mail (in NCMail they were the desktop app's only)
   const views = true;
   const shown: Mode = views ? mode : "mail";
+  const [accountBar, setAccountBar] = useState<HTMLElement | null>(null); // above the folders: the account's name (FolderTree)
   const [viewTools, setViewTools] = useState<HTMLElement | null>(null); // the header's place for a view's search and Refresh
   const shownRef = useRef(shown); shownRef.current = shown;
   // changes made offline that the server would not take: said once
@@ -389,6 +390,9 @@ function MailApp() {
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
   // the list's View menu: "More in Settings…"
   useEffect(() => { const h = (e: Event) => { setSettingsPage((e as CustomEvent<SettingsPage>).detail); setView("settings"); }; window.addEventListener("brevduva:open-settings", h); return () => window.removeEventListener("brevduva:open-settings", h); }, []);
+  // the accounts to change between, above the folders (the same list and callback while nothing in them changed: FolderTree is a memo)
+  const accountChoices = useMemo(() => accounts.map((a) => ({ id: a.id, name: a.name || a.email })), [accounts]);
+  const chooseAccount = useCallback((id: string) => { setAccountId(id); setView("mail"); }, []);
   const openAccountSettings = useCallback(() => { const id = live.current.accountId; if (id) setSettingsPage({ kind: "account", id, tab: "account" }); setView("settings"); }, []);
   // a message read or marked unread here: the folder's count changes at once (the server's next event confirms it)
   const adjustUnseen = useCallback((id: string, delta: number) => {
@@ -597,7 +601,7 @@ function MailApp() {
         </div>
       ) : (
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
-        <nav className="nav" aria-label={t("Folders")}>
+        <nav className="nav mail-nav" aria-label={t("Folders")}>
           <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
             <Icon name="compose" size={16} /> {t("New message")}
           </button>
@@ -609,14 +613,10 @@ function MailApp() {
             </div>
           )}
           <SmartFolders activeId={folderId} counts={smartCounts} onOpen={(id) => { openFolder(id); setNavOpen(false); }} />
-          {accounts.length > 1 && (
-            <select aria-label={t("Account")} value={accountId ?? ""} onChange={(e) => { setAccountId(e.target.value); setView("mail"); }}>
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-          )}
+          <div className="nav-account" ref={setAccountBar} />
           <div className="nav-scroll">
             {accountId && <FolderTree folders={folders} accountId={accountId} activeId={folderId} onSelect={openFolder} onMoved={loadFolders} canShare={accounts.find((x) => x.id === accountId)?.supportsAcl}
-              heading={account ? account.name || account.email : undefined} headingTitle={account?.email} onAccountSettings={openAccountSettings} />}
+              heading={account ? account.name || account.email : undefined} headingTitle={account?.email} headingSlot={accountBar} accounts={accountChoices} onAccount={chooseAccount} onAccountSettings={openAccountSettings} />}
             {labels.length > 0 && <div className="nav-heading">{t("Labels")}</div>}
             {labels.map((l) => <button key={l.slug} className={`nav-item${q === `label:${l.slug}` ? " active" : ""}`} aria-current={q === `label:${l.slug}` ? "true" : undefined} onContextMenu={(e) => ctxMenu(e, [{ label: t("Show messages"), icon: "search", onClick: () => { runSearch(`label:${l.slug}`); setView("mail"); } }, { label: t("Edit labels…"), icon: "tag", onClick: () => { setSettingsPage({ kind: "account", id: accountId!, tab: "labels" }); setView("settings"); } }])} onClick={() => { runSearch(`label:${l.slug}`); setView("mail"); setNavOpen(false); }}><span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span></button>)}
             {saved.length > 0 && <div className="nav-heading">{t("Saved searches")}</div>}

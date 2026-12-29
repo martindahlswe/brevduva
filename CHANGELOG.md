@@ -11,6 +11,24 @@ All notable changes to Brevduva are documented here. The format follows
 - Linux: another program on the same computer can no longer cut Brevduva's connection to the desktop, which stopped its
   notifications until it was restarted (the package zbus is updated to 5.19.1).
 
+### Changed
+
+- The folder list is calmer and easier to read. All icons stand in one column, the highlight covers the whole row, and
+  more folders fit. A folder with unread mail has its name and its number in bold, without the blue icon and the grey
+  shape. A closed folder with unread mail in its subfolders shows a quiet number: point at it to see which they are, or
+  click it to open them.
+- With several mail accounts, the account's name above the folders is also where you change account, instead of a box
+  above it with the same name. It stays in place while the folders scroll.
+- Buttons, switches and chosen tabs share one softer look: a light wash of the accent colour. The main button in a view
+  (New message, Send, Save) is a little stronger and has a thin edge in the accent colour.
+- Save, Send and Add are grey until there is something to save, send or add, and then take on their colour.
+- In dark mode the chosen tab (Mail, Calendar…) is lighter than the others instead of darker.
+
+### Fixed
+
+- The headings Labels and Saved searches disappeared from the folder list when it was longer than the window.
+- Changing account kept the first account's opened folders open in the second one's folder list.
+
 ## [1.8.1] - 2026-12-24
 
 ### Fixed

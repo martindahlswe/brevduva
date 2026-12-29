@@ -10,13 +10,13 @@
 
 /* ---- ncmail's own colours, without following the system ---- */
 :root[data-ncmail-theme="light"] {
-  color-scheme: light;
+  color-scheme: light; --lift: 0%;
   --color-primary-element: #0b6bcb; --color-primary-element-text: #ffffff;
   --color-main-background: #ffffff; --color-main-text: #1a1d21; --color-text-maxcontrast: #5f6672;
   --color-error: #c9302c; --color-success: #2d7b41; --color-warning: #a37200;
 }
 :root[data-ncmail-theme="dark"] {
-  color-scheme: dark;
+  color-scheme: dark; --lift: 17%;
   --color-primary-element: #5aa9f0; --color-primary-element-text: #06213a;
   --color-main-background: #16181b; --color-main-text: #eceff3; --color-text-maxcontrast: #a3abb7;
   --color-error: #ff7b72; --color-success: #56d364; --color-warning: #e3b341;
@@ -24,7 +24,7 @@
 
 /* ---- light themes with a coloured sidebar ---- */
 :root[data-ncmail-theme="denim"], :root[data-ncmail-theme="sapphire"], :root[data-ncmail-theme="quartz"] {
-  color-scheme: light;
+  color-scheme: light; --lift: 0%;
   --color-primary-element: #1c58d9; --color-primary-element-text: #ffffff;
   --color-main-background: #ffffff; --color-main-text: #3f4350; --color-text-maxcontrast: #62666f;
   --color-error: #c43a3d; --color-success: #2d7b41; --color-warning: #a37200;
@@ -32,7 +32,7 @@
 
 /* ---- dark themes ---- */
 :root[data-ncmail-theme="indigo"], :root[data-ncmail-theme="onyx"] {
-  color-scheme: dark;
+  color-scheme: dark; --lift: 17%;
   --color-error: #f07a7c; --color-success: #56d364; --color-warning: #e3b341;
 }
 :root[data-ncmail-theme="indigo"] {
@@ -46,10 +46,12 @@
 
 /* ---- the folder sidebar ---- */
 :root[data-ncmail-theme="denim"] :is(.nav, .settings-nav) {
+  --lift: 17%;
   --color-main-background: #1e325c; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0;
   --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e;
 }
 :root[data-ncmail-theme="sapphire"] :is(.nav, .settings-nav) {
+  --lift: 17%;
   --color-main-background: #174ab5; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1;
   --color-primary-element: #ffffff; --color-primary-element-text: #133a91;
 }
@@ -66,8 +68,8 @@
 }
 
 /* ---- the header ---- */
-:root[data-ncmail-theme="denim"] .header { --color-main-background: #192a4d; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0; --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; }
-:root[data-ncmail-theme="sapphire"] .header { --color-main-background: #1542a2; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1; --color-primary-element: #ffffff; --color-primary-element-text: #133a91; }
+:root[data-ncmail-theme="denim"] .header { --lift: 17%; --color-main-background: #192a4d; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0; --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; }
+:root[data-ncmail-theme="sapphire"] .header { --lift: 17%; --color-main-background: #1542a2; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1; --color-primary-element: #ffffff; --color-primary-element-text: #133a91; }
 :root[data-ncmail-theme="quartz"] .header { --color-main-background: #e8e9ed; --color-main-text: #2d3039; --color-text-maxcontrast: #555963; }
 :root[data-ncmail-theme="indigo"] .header { --color-main-background: #11192a; --color-main-text: #dddfe4; --color-text-maxcontrast: #a9b0c0; }
 :root[data-ncmail-theme="onyx"] .header { --color-main-background: #24272d; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3; }

@@ -5,7 +5,7 @@
    also has a translucent sidebar under the traffic lights; the header is the title bar in every theme there (styles.css).
    ===================================================================================================== */
 :root[data-ncmail-theme="macos"] {
-  color-scheme: light;
+  color-scheme: light; --lift: 0%;
   --font-face: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Segoe UI", sans-serif;
   /* text on the accent: white on the default blue; with the system's accent, what themes.ts works out from its lightness */
   --color-primary-element: var(--system-accent, #007aff); --color-primary-element-text: var(--system-accent-text, #ffffff);
@@ -18,7 +18,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root[data-ncmail-theme="macos"] {
-    color-scheme: dark;
+    color-scheme: dark; --lift: 17%;
     --color-primary-element: var(--system-accent, #0a84ff);
     --color-main-background: #1e1e1e; --color-main-text: #f5f5f7; --color-text-maxcontrast: #a1a1a6;
     --color-error: #ff6961; --color-success: #30d158; --color-warning: #ffb340;
@@ -36,7 +36,7 @@
 :root[data-ncmail-theme="macos"] .header::after { content: ""; position: absolute; left: var(--nav-w); right: 0; bottom: 0; height: .5px; background: var(--mac-hairline); }
 :root[data-ncmail-theme="macos"] .brand { font-size: 13px; font-weight: 600; }
 :root[data-ncmail-theme="macos"] .brand-icon { width: 20px; height: 20px; border-radius: 5px; }
-:root[data-ncmail-theme="macos"] .nav { background: var(--mac-sidebar); border-right: .5px solid var(--mac-hairline); padding: 10px 10px 8px; gap: 8px; }
+:root[data-ncmail-theme="macos"] .nav { background: var(--mac-sidebar); border-right: .5px solid var(--mac-hairline); padding: 10px 10px 8px; --nav-gap: 8px; }
 :root[data-ncmail-theme="macos"] .nav .btn.primary.new { height: 28px; font-size: 13px; font-weight: 500; background: var(--mac-button); color: var(--c-text); box-shadow: var(--mac-button-ring); }
 :root[data-ncmail-theme="macos"] .nav .btn.primary.new .icon { color: var(--c-primary); }
 :root[data-ncmail-theme="macos"] .nav-heading { font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; margin: 10px 8px 3px; }
