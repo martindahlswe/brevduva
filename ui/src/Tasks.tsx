@@ -190,9 +190,9 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
           {(lists ?? []).length > 0 && <div className="nav-heading">{t("Task lists")}</div>}
           {(lists ?? []).map((l) => (
             <div className="task-list-item" key={l.id}>
-              <label className="task-list-check" title={l.enabled ? t("Shown: click to hide") : t("Hidden: click to show")}><input type="checkbox" checked={l.enabled} aria-label={t("Show {name}", { name: l.name })} style={{ accentColor: l.color || undefined }} onChange={(e) => toggleList(l, e.target.checked)} /></label>
+              <label className="task-list-check" title={l.enabled ? t("Shown: click to hide") : t("Hidden: click to show")}><input type="checkbox" checked={l.enabled} aria-label={t("Show {name}", { name: l.name })} style={l.color ? { "--own": l.color } as React.CSSProperties : undefined} onChange={(e) => toggleList(l, e.target.checked)} /></label>
               <button className={`nav-item${list?.id === l.id ? " active" : ""}`} disabled={!l.enabled} onClick={() => pick(l.id)} title={[`${l.name} · ${l.account}${l.readOnly ? ` ${t("(read-only)")}` : ""}`, l.alsoCalendar ? t("also a calendar") : ""].filter(Boolean).join(" · ")}>
-                {!l.enabled && <span className="dot" style={{ background: l.color }} />}<span className="nav-name">{l.name}</span>{l.enabled && counts(l.id) > 0 && <span className="nav-count">{fmtNumber(counts(l.id))}</span>}
+                {!l.enabled && <span className="dot" style={{ "--own": l.color } as React.CSSProperties} />}<span className="nav-name">{l.name}</span>{l.enabled && counts(l.id) > 0 && <span className="nav-count">{fmtNumber(counts(l.id))}</span>}
               </button>
             </div>
           ))}

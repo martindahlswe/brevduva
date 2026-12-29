@@ -22,6 +22,8 @@ All notable changes to Brevduva are documented here. The format follows
   rows so that more folders fit, tick boxes in their full size, and links and red buttons that are easier to read. The bar
   over ticked messages says how many they are again, the calendar's views stay on one line, and in dark mode menus, windows
   and the cards in Settings stand out from what is behind them.
+- The Denim theme is clearer on its dark blue: the open folder and the New message button stand out more, the colours of
+  labels, calendars and task lists are lighter there, red text can be read, and the text on the pages is a little darker.
 - The folder list is calmer and easier to read. All icons stand in one column, the highlight covers the whole row, and
   more folders fit. A folder with unread mail has its name and its number in bold, without the blue icon and the grey
   shape. A closed folder with unread mail in its subfolders shows a quiet number: point at it to see which they are, or

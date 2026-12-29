@@ -388,7 +388,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
               <div className="nav-heading">{acc === SUBS ? t("Subscribed") : acc}</div>
               {(calendars ?? []).filter((c) => groupOf(c) === acc).map((c) => (
                 <div key={c.id} className="cal-toggle" title={c.subscription ? t("{name} (subscribed, read-only)", { name: c.name }) : c.readOnly ? t("{name} (read-only)", { name: c.name }) : c.name} onContextMenu={(x) => { x.preventDefault(); x.stopPropagation(); calMenu(x, c); }}>
-                  <input type="checkbox" id={`cal-on-${c.id}`} checked={c.enabled} onChange={() => toggle(c)} style={{ accentColor: c.color || undefined }} />
+                  <input type="checkbox" id={`cal-on-${c.id}`} checked={c.enabled} onChange={() => toggle(c)} style={c.color ? { "--own": c.color } as React.CSSProperties : undefined} />
                   <label className="cal-swatch cal-color" style={{ background: c.color || "var(--c-primary)" }} title={t("Colour of {name}", { name: c.name })}>
                     <input type="color" id={`cal-color-${c.id}`} aria-label={t("Colour of {name}", { name: c.name })} value={c.color || "#1c58d9"} onChange={(e) => setColor(c, e.target.value)} />
                   </label>

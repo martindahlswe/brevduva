@@ -163,3 +163,28 @@ test("GNOME, dark: grey text reads at 4.5:1 on the lighter cards in Settings and
 test("KDE and GNOME: tick boxes keep their full size", () => {
   for (const theme of ["kde", "gnome"]) assert.match(readFileSync(new URL(`themes/${theme}.css`, src), "utf8"), /input:is\(\[type="checkbox"\], \[type="radio"\]\) \{ height: 16px;/);
 });
+
+test("Denim: New message, the open folder, red text and label colours stand out on the dark blue sidebar", () => {
+  const css = readFileSync(new URL("themes/colours.css", src), "utf8");
+  const num = (re: RegExp) => { const m = css.match(re); assert.ok(m, String(re)); return Number(m[1]) / 100; };
+  const nav = css.match(/"denim"\] :is\(\.nav, \.settings-nav\) \{([^}]*)\}/)?.[1] ?? "";
+  const get = (n: string) => rgb(nav.match(new RegExp(`--color-${n}: (#[0-9a-f]{6})`))![1]!);
+  const bg = get("main-background"), accent = get("primary-element"), white = get("main-text"), muted = get("text-maxcontrast"), red = get("error");
+  for (const re of [/"denim"\] \.nav \{ --btn-main: color-mix\(in srgb, var\(--c-primary\) (\d+)%/, /\.nav \.btn\.primary:hover:not\(:disabled\) \{ background: color-mix\(in srgb, var\(--c-primary\) (\d+)%/, /\.nav \.btn\.primary:active:not\(:disabled\) \{ background: color-mix\(in srgb, var\(--c-primary\) (\d+)%/]) {
+    const c = contrast(white, mix(accent, bg, num(re)));
+    assert.ok(c >= 4.5, `New message: ${c.toFixed(2)}`);
+  }
+  const open = mix(accent, bg, num(/"denim"\] \.nav-item\.active \{ background: color-mix\(in srgb, var\(--c-primary\) (\d+)%/));
+  assert.ok(contrast(open, bg) >= 1.6 && contrast(white, open) >= 4.5, "the open folder");
+  assert.ok(contrast(muted, bg) >= 4.5, "grey text");
+  assert.ok(contrast(red, bg) >= 4.5 && contrast(mix(red, white, share("btn-danger-text", "danger")), mix(red, bg, share("btn-danger", "danger"))) >= 4.5, "red text");
+  // label and calendar colours: never darker than this in OKLab, whose lightness cubed is close to the luminance contrast counts with
+  const least = Number(css.match(/--own-shown: oklch\(from var\(--own\) max\(l, (\.\d+)\) c h\)/)?.[1]) ** 3;
+  assert.ok((least + 0.05) / (light(bg) + 0.05) >= 4, "a label's colour");
+});
+
+test("the sidebar's labels, calendars and task lists give their colour as --own, which a dark blue sidebar lightens", () => {
+  assert.match(styles, /\.nav \.dot \{ background: var\(--own-shown, var\(--own\)\); \}/);
+  assert.match(styles, /\.nav input\[type="checkbox"\]\[style\*="--own"\] \{ accent-color: var\(--own-shown, var\(--own\)\); \}/);
+  for (const [file, n] of [["App.tsx", 1], ["Calendar.tsx", 1], ["Tasks.tsx", 2]] as const) assert.equal(readFileSync(new URL(file, src), "utf8").split('"--own": ').length - 1, n, file);
+});
