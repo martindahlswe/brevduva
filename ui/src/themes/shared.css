@@ -33,6 +33,7 @@
    toolbar's row of them then wraps) */
 :root[data-ncmail-theme] .btn.icon { padding: 0; }
 :root[data-ncmail-theme] .btn.icon.sm { height: 28px; }
+:root[data-ncmail-theme] .split-btn > .menu > .btn.icon { height: auto; } /* Send's arrow is as tall as Send */
 
 /* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
 .header, .nav, .settings-nav { color: var(--c-text); }
