@@ -166,19 +166,27 @@ test("a bulk action is for messages, or in conversation mode for whole conversat
 
 test("what a finished bulk action says", () => {
   const folder = (path: string, specialUse: string | null = null) => ({ id: "f", accountId: "a", path, delimiter: ".", name: path, specialUse, selectable: true, total: 0, unseen: 0, syncing: false, syncError: null });
-  const o = { undo: true, when: () => "tomorrow 08:00" };
+  const o = { when: () => "tomorrow 08:00" };
   assert.equal(m.bulkDoneText("move", 3, { ...o, target: folder("Archive", "\\Archive") }), "Archived 3 messages");
   assert.equal(m.bulkDoneText("move", 1, { ...o, target: folder("Clients.Acme") }), "Moved 1 message to Clients/Acme");
   assert.equal(m.bulkDoneText("copy", 2, { ...o, target: folder("Projects") }), "Copied 2 messages to Projects");
   assert.equal(m.bulkDoneText("move", 2, o), "Moved 2 messages to ");
   assert.equal(m.bulkDoneText("delete", 2, o), "Moved 2 messages to Trash");
-  assert.equal(m.bulkDoneText("delete", 1, { ...o, undo: false }), "Deleted 1 message forever");
+  assert.equal(m.bulkDoneText("delete", 1, { ...o, forever: true }), "Deleted 1 message forever");
   assert.equal(m.bulkDoneText("spam", 1, o), "Reported 1 message as spam");
   assert.equal(m.bulkDoneText("notspam", 4, o), "Moved 4 messages to Inbox");
   assert.equal(m.bulkDoneText("snooze", 2, o), "Snoozed 2 messages until tomorrow 08:00");
   let asked = false;
-  assert.equal(m.bulkDoneText("read", 2, { undo: false, when: () => { asked = true; return ""; } }), "");
+  assert.equal(m.bulkDoneText("read", 2, { when: () => { asked = true; return ""; } }), "");
   assert.equal(asked, false); // a snooze's time is only worked out for a snooze
+  // one message, in a window of its own
+  assert.equal(m.oneDoneText("move", { ...o, target: folder("Archive", "\\Archive") }), "Archived");
+  assert.equal(m.oneDoneText("move", { ...o, target: folder("Clients.Acme") }), "Moved to Clients/Acme");
+  assert.equal(m.oneDoneText("copy", o), "Copied to the folder");
+  assert.equal(m.oneDoneText("delete", o), "Moved to Trash");
+  assert.equal(m.oneDoneText("delete", { ...o, forever: true }), "Deleted forever");
+  assert.equal(m.oneDoneText("snooze", o), "Snoozed until tomorrow 08:00");
+  assert.equal(m.oneDoneText("read", o), "");
 });
 
 test("the list's heading names every Inbox Inbox, and All inboxes by its own name", () => {

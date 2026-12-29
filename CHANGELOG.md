@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Deleting a message without a connection said it was deleted forever, although it was moved to Trash. The same could
+  happen with a connection on some mail servers.
+
 ## [1.8.2] - 2026-12-29
 
 ### Security

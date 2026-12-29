@@ -811,6 +811,10 @@ pub struct Bulk {
     pub undo: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
+    /// A delete that didn't go by way of the Trash: true, or left out. (`undo` can't tell: a move to the Trash has none
+    /// either, offline or on a server without UIDPLUS.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forever: bool,
 }
 
 struct Row {
@@ -936,7 +940,7 @@ impl Core {
             )));
         }
         if rows.is_empty() {
-            return Ok(Bulk { affected: 0, undo: None, queued: None });
+            return Ok(Bulk { affected: 0, undo: None, queued: None, forever: false });
         }
         let account = rows[0].account_id.clone();
         if rows.iter().any(|r| r.account_id != account) {
@@ -1018,6 +1022,9 @@ impl Core {
             }
         }
         let affected = rows.len();
+        // deleted for good, every one: asked for or no Trash (no destination), or they were in the Trash already
+        let forever =
+            action == "delete" && (dest.is_none() || rows.iter().all(|r| r.special_use.as_deref() == Some("\\Trash")));
 
         // the server can't be reached: the same change here now, on the server when it's back (`part`: the messages
         // the server hasn't had)
@@ -1065,7 +1072,7 @@ impl Core {
             if action == "star" {
                 self.forgive_known_later();
             }
-            return Ok(Bulk { affected, undo: Some(None), queued: Some(true) });
+            return Ok(Bulk { affected, undo: Some(None), queued: Some(true), forever });
         };
         // the messages the server has had: when the connection is lost part-way, only the rest is queued
         let mut done: HashSet<i64> = HashSet::new();
@@ -1199,7 +1206,7 @@ impl Core {
             self.forgive_known_later();
         }
         if queued {
-            return Ok(Bulk { affected, undo: Some(None), queued: Some(true) });
+            return Ok(Bulk { affected, undo: Some(None), queued: Some(true), forever });
         }
         self.read(move |c| recount(c, &touched)).await?;
         if let Some(d) = &dest {
@@ -1207,7 +1214,7 @@ impl Core {
         }
         let token = if undo.is_empty() { None } else { self.remember_undo(&account, undo) };
         self.publish(Event::Sync { account_id: account.clone(), folder_id: None });
-        Ok(Bulk { affected, undo: Some(token), queued: None })
+        Ok(Bulk { affected, undo: Some(token), queued: None, forever })
     }
 
     /// Every 20 seconds (`BREVDUVA_SNOOZE_TICK_MS`): snoozed messages whose time has come go back, unread.
@@ -1952,6 +1959,32 @@ mod offline {
         // without it, Delete goes to the Trash as before
         bulk(&k, "delete", "C", None).await;
         assert_eq!((k.imap.uids("INBOX"), k.imap.uids("Trash")), (vec![4], vec![1]));
+    }
+
+    /// The answer says when a delete was for good, and only then: a delete to the Trash made offline has no Undo, just
+    /// like one for good, and must not be taken for it.
+    #[tokio::test]
+    async fn a_delete_says_whether_it_was_for_good() {
+        let k = four().await;
+        let r = bulk(&k, "delete", "A", None).await;
+        assert!(!r.forever && r.undo.flatten().is_some());
+        k.core.sync_account("a").await.unwrap();
+        k.imap_reachable(false).await;
+        let r = bulk(&k, "delete", "B", None).await;
+        assert!(queued(&r) && !r.forever);
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            json!({ "affected": 1, "undo": null, "queued": true }),
+            "left out when the Trash has it"
+        );
+        // from the Trash it is for good, offline too; and so is Shift+Delete
+        let r = bulk(&k, "delete", "A", None).await;
+        assert!(queued(&r) && r.forever);
+        assert_eq!(serde_json::to_value(&r).unwrap()["forever"], true);
+        let id = id_of(&k, "C").await;
+        assert!(k.core.bulk(json!({ "action": "delete", "messageIds": [id], "forever": true })).await.unwrap().forever);
+        // other actions never say it
+        assert!(!bulk(&k, "move", "D", Some("Archive")).await.forever);
     }
 
     /// A move the server keeps refusing is tried a few times, then given up: reported once, and the message is shown

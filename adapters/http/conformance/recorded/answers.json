@@ -14985,6 +14985,7 @@
    "answer": {
     "body": {
      "affected": 1,
+     "forever": true,
      "undo": null
     },
     "status": 200
