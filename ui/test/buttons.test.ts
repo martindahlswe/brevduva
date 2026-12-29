@@ -184,6 +184,19 @@ test("Denim and Sapphire: New message, the open folder, red text and label colou
   }
 });
 
+test("Quartz: the sidebar is lighter than the header, and the open folder and all text stand out on it", () => {
+  const css = readFileSync(new URL("themes/colours.css", src), "utf8");
+  const nav = css.match(/"quartz"\] :is\(\.nav, \.settings-nav\) \{([^}]*)\}/)?.[1] ?? "", page = css.match(/"quartz"\] \{([^}]*)\}/)?.[1] ?? "";
+  const get = (from: string, n: string) => rgb(from.match(new RegExp(`--color-${n}: (#[0-9a-f]{6})`))![1]!);
+  const bg = get(nav, "main-background"), blue = get(page, "primary-element");
+  assert.match(nav, /background: var\(--c-bg\);/);
+  assert.match(css, /"quartz"\] \.nav-item\.active \{ background: var\(--c-chosen\); \}/);
+  const open = mix(blue, bg, Number(styles.match(/--c-chosen: color-mix\(in srgb, var\(--c-primary\) (\d+)%/)![1]) / 100);
+  assert.ok(light(bg) > light(rgb(css.match(/"quartz"\] \.header \{ --color-main-background: (#[0-9a-f]{6})/)![1]!)), "lighter than the header");
+  assert.ok(contrast(open, bg) >= 1.25, "the open folder");
+  for (const [name, text, on] of [["text on the open folder", get(nav, "main-text"), open], ["grey text", get(nav, "text-maxcontrast"), bg], ["red text", get(page, "error"), bg]] as const) assert.ok(contrast(text, on) >= 4.5, name);
+});
+
 test("the theme picker shows each colour theme's real header and sidebar", () => {
   const css = readFileSync(new URL("themes/colours.css", src), "utf8"), js = readFileSync(new URL("themes.ts", src), "utf8");
   for (const theme of ["denim", "sapphire", "quartz", "indigo", "onyx"]) {

@@ -32,7 +32,7 @@
 }
 
 /* the pages' text a little darker than Hubbub's grey, so long messages are easier to read */
-:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) { --color-main-text: #2b2f3a; --color-text-maxcontrast: #5b606b; }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"], [data-ncmail-theme="quartz"]) { --color-main-text: #2b2f3a; --color-text-maxcontrast: #5b606b; }
 
 /* ---- dark themes ---- */
 :root[data-ncmail-theme="indigo"], :root[data-ncmail-theme="onyx"] {
@@ -70,8 +70,10 @@
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav-item.active { background: color-mix(in srgb, var(--c-primary) var(--open-wash), var(--c-bg)); }
 :root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav [style*="--own"] { --own-shown: oklch(from var(--own) max(l, var(--own-least)) c h); }
 :root[data-ncmail-theme="quartz"] :is(.nav, .settings-nav) {
-  --color-main-background: #f4f4f6; --color-main-text: #090a0b; --color-text-maxcontrast: #585c66;
+  --color-main-background: #f6f6f8; --color-main-text: #090a0b; --color-text-maxcontrast: #585c66;
+  background: var(--c-bg); /* lighter than the header, not the darker surface other themes use */
 }
+:root[data-ncmail-theme="quartz"] .nav-item.active { background: var(--c-chosen); }
 :root[data-ncmail-theme="indigo"] :is(.nav, .settings-nav) {
   --color-main-background: #151e32; --color-main-text: #ffffff; --color-text-maxcontrast: #a9b0c0;
   --color-primary-element: #8fb1ff; --color-primary-element-text: #0b1121;
