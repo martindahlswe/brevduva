@@ -17,10 +17,13 @@ const SOCKET: &str = "app.sock";
 /// What a second start says first, and what the running copy answers.
 const HELLO: &[u8] = b"brevduva start 1\n";
 const ANSWER: &[u8] = b"brevduva running 1\n";
+/// Ends what a second start says (JSON has no line break of its own). The end of the stream isn't relied on: now and
+/// then macOS doesn't wake a reader for it, and both sides waited until they gave up.
+const END: u8 = b'\n';
 /// How long either side waits for the other.
 const WAIT: Duration = Duration::from_secs(3);
 /// The most a second start hands over (a mailto: link with a long text fits many times over).
-const MOST: u64 = 4 * 1024 * 1024;
+const MOST: usize = 4 * 1024 * 1024;
 
 /// `started` gets what each later start was started with (its arguments, the program's name first).
 pub fn plugin(started: impl Fn(&AppHandle, Vec<String>) + Send + 'static) -> TauriPlugin<Wry> {
@@ -57,8 +60,11 @@ fn hand_over(socket: &Path, args: &[String], wait: Duration) -> bool {
         s.set_write_timeout(Some(wait))?;
         s.set_read_timeout(Some(wait))?;
         s.write_all(HELLO)?;
-        s.write_all(&serde_json::to_vec(args)?)?;
-        s.shutdown(std::net::Shutdown::Write)?;
+        let mut args = serde_json::to_vec(args)?;
+        args.push(END);
+        s.write_all(&args)?;
+        // for a running copy of 1.8.2 or earlier, which reads until here (one that has answered may be gone already)
+        let _ = s.shutdown(std::net::Shutdown::Write);
         let mut answer = [0; ANSWER.len()];
         s.read_exact(&mut answer)?;
         Ok(answer == *ANSWER)
@@ -94,12 +100,27 @@ fn listen(socket: &Path, started: impl Fn(Vec<String>) + Send + 'static) -> io::
     Ok(())
 }
 
-/// What a second start hands over, answered once it is read whole.
+/// What a second start hands over, answered once it is read whole: up to its END, or the end of the stream (1.8.2 and
+/// earlier). Something that doesn't begin as Brevduva does is not waited for.
 fn take(mut s: UnixStream, wait: Duration) -> io::Result<Vec<String>> {
     s.set_read_timeout(Some(wait))?;
     s.set_write_timeout(Some(wait))?;
     let mut said = Vec::new();
-    (&s).take(MOST).read_to_end(&mut said)?;
+    let mut part = [0; 8192];
+    while said.len() <= HELLO.len() || said.last() != Some(&END) {
+        let n = match s.read(&mut part) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            n => n?,
+        };
+        if n == 0 {
+            break;
+        }
+        said.extend_from_slice(&part[..n]);
+        let start = said.len().min(HELLO.len());
+        if said[..start] != HELLO[..start] || said.len() > MOST {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
     let args = said.strip_prefix(HELLO).ok_or(io::ErrorKind::InvalidData)?;
     let args = serde_json::from_slice(args)?;
     s.write_all(ANSWER)?;
@@ -172,6 +193,70 @@ mod tests {
         }
     }
 
+    /// What a start says, in these parts, and whether it is answered. `ends`: it closes its side after.
+    fn answered(socket: &Path, parts: &[&[u8]], ends: bool) -> bool {
+        let mut s = UnixStream::connect(socket).unwrap();
+        s.set_read_timeout(Some(WAIT)).unwrap();
+        for p in parts {
+            s.write_all(p).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if ends {
+            s.shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        let mut answer = [0; ANSWER.len()];
+        s.read_exact(&mut answer).is_ok() && answer == *ANSWER
+    }
+
+    /// The end of the stream may never be noticed (macOS loses it now and then), so the answer can't wait for it.
+    #[test]
+    fn a_start_is_answered_before_its_stream_ends() {
+        let d = folder();
+        let socket = socket_in(d.path());
+        let (tx, rx) = mpsc::channel();
+        listen(&socket, move |a| tx.send(a).unwrap()).unwrap();
+        // in pieces that split the greeting, and with one that ends just after it
+        for parts in [
+            &[HELLO, b"[\"brevduva\",", b"\"a\\nb\"]\n"][..],
+            &[&HELLO[..4], &HELLO[4..], b"[\"brevduva\",\"a\\nb\"]\n"],
+        ] {
+            assert!(answered(&socket, parts, false));
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), args(&["brevduva", "a\nb"]));
+        }
+        // longer than one read
+        let long = args(&["brevduva", &"x".repeat(100_000)]);
+        assert!(hand_over(&socket, &long, WAIT));
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), long);
+    }
+
+    /// 1.8.2 and earlier have no END: such a start ends its stream, and such a running copy reads until that.
+    #[test]
+    fn an_earlier_version_is_understood_and_understands() {
+        let d = folder();
+        let socket = socket_in(d.path());
+        // An earlier start. (Tried again: the lost end of the stream can happen here, as it did in those versions.)
+        listen(&socket, |_| {}).unwrap();
+        assert!((0..3).any(|_| answered(&socket, &[HELLO, b"[\"brevduva\"]"], true)));
+        // an earlier running copy: what it reads, to the end, is the greeting and JSON
+        let earlier = socket_in(&d.path().join("e"));
+        std::fs::create_dir(earlier.parent().unwrap()).unwrap();
+        let l = UnixListener::bind(&earlier).unwrap();
+        let t = std::thread::spawn(move || {
+            for s in l.incoming().take(3) {
+                let mut s = s.unwrap();
+                s.set_read_timeout(Some(WAIT)).unwrap();
+                let mut said = Vec::new();
+                if s.read_to_end(&mut said).is_ok() {
+                    let _ = s.write_all(ANSWER);
+                    return serde_json::from_slice::<Vec<String>>(said.strip_prefix(HELLO).unwrap()).unwrap();
+                }
+            }
+            Vec::new()
+        });
+        assert!((0..3).any(|_| hand_over(&earlier, &args(&["brevduva", "x"]), WAIT)));
+        assert_eq!(t.join().unwrap(), args(&["brevduva", "x"]));
+    }
+
     #[test]
     fn what_is_not_from_brevduva_is_not_passed_on() {
         let d = folder();
@@ -179,8 +264,9 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         listen(&socket, move |a| tx.send(a).unwrap()).unwrap();
         let mut s = UnixStream::connect(&socket).unwrap();
+        s.set_read_timeout(Some(WAIT)).unwrap();
+        // (left open: it is turned away for what it says, not once it ends)
         s.write_all(b"/\0\0brevduva\0mailto:x@x.test").unwrap();
-        s.shutdown(std::net::Shutdown::Write).unwrap();
         let mut answer = Vec::new();
         let _ = s.read_to_end(&mut answer);
         assert!(answer.is_empty());
