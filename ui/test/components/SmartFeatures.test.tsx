@@ -27,12 +27,18 @@ test("every feature has a switch, all on at first; one turned off is remembered,
   screen.getByText("By itself, when you open a message");
 });
 
-test("with the smart features off, the switches can't be changed", async () => {
+test("with the smart features off there is one switch, and a model still on the computer can be deleted", async () => {
   mockApi({ "GET /smart": { ...STATUS, enabled: false } });
   await loadSmart();
+  const first = show(<SmartSettings />);
+  assert.equal(screen.getAllByRole("checkbox").length, 1);
+  absent(screen.queryByText("What they do"));
+  screen.getByRole("button", { name: /^Delete Qwen2/ });
+  first.unmount();
+  mockApi({ "GET /smart": { ...STATUS, enabled: false, models: STATUS.models.map((m) => ({ ...m, downloaded: false })) } });
+  await loadSmart();
   show(<SmartSettings />);
-  assert.equal((screen.getByRole("checkbox", { name: /^Writing help/ }) as HTMLInputElement).disabled, true);
-  screen.getByText("Turn on smart features above to use these.");
+  await waitFor(() => absent(screen.queryByRole("heading", { name: "Model" })));
 });
 
 test("a saved model that is no longer offered: Settings says none is ready, and another can be chosen", async () => {

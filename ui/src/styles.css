@@ -203,12 +203,14 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .check-row { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .check-row input { margin-top: 2px; }
 /* choices under a check-row that only count when it is on (new mail per account) */
-.check-sub { display: grid; gap: 8px; margin: 10px 0 12px 28px; }
+.check-sub { display: grid; gap: 8px; margin: 10px 0 12px 20px; }
 /* new mail of one account: all or only VIPs, and which folders (NotifySettings.tsx) */
-.notify-account-more { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; margin: 4px 0 0 28px; }
+.notify-account { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.notify-account > .check-row { display: contents; } .notify-account > .check-row > input { order: 3; } .notify-account > .check-row > span { flex: 1; min-width: 120px; cursor: pointer; }
+.notify-account-more { display: contents; } .notify-account-more > select { order: 2; } .notify-folders { order: 1; }
 .notify-folders summary { list-style: none; cursor: pointer; }
 .notify-folders summary::-webkit-details-marker { display: none; }
-.notify-folders[open] { flex-basis: 100%; }
+.notify-folders[open] { order: 4; flex-basis: 100%; }
 .notify-folders .check-sub { margin-left: 0; }
 /* quiet hours: room between the times, the days and their labels, which sit above their rows */
 .notify-quiet { gap: 18px; margin-top: 14px; }
@@ -227,16 +229,18 @@ html:root .time-picker select { padding: 0 26px 0 10px; font-variant-numeric: ta
 
 /* menus & toasts */
 .menu { position: relative; display: inline-flex; }
-.menu-pop { position: absolute; top: calc(100% + 6px); z-index: 80; min-width: 210px; padding: 5px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); display: grid; gap: 1px; max-height: 60vh; overflow-y: auto; }
+.menu-pop { position: absolute; top: calc(100% + 6px); z-index: 80; min-width: 210px; padding: 5px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); display: grid; gap: 1px; max-height: calc(100vh - 130px); overflow-y: auto; }
 .menu-pop.left { left: 0; } .menu-pop.right { right: 0; }
 /* at the bottom of the composer there is no room below: open upwards */
 .modal-foot .menu-pop { top: auto; bottom: calc(100% + 6px); }
-.menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px 0 4px; border: 0; border-radius: var(--r-sm); background: none; text-align: left; cursor: pointer; font-size: 13.5px; }
+.menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px 0 4px; border: 0; border-radius: var(--r-sm); background: none; text-align: left; cursor: pointer; font-size: 13.5px; }
 /* one highlight for the entry under the mouse and the one reached with the arrow keys */
 .menu-item:is(:hover, .hi):not(:disabled) { background: var(--c-accent-soft); }
 .menu-item.danger { color: var(--c-danger); }
 .menu-item:disabled { opacity: .45; }
 .menu-check { width: 18px; display: inline-flex; justify-content: center; color: var(--c-primary); }
+/* a right-click menu with nothing ticked keeps no room for ticks */
+.ctx-panel:not(.has-check) > .ctx-row > .menu-item { padding-left: 10px; } .ctx-panel:not(.has-check) > .ctx-row > .menu-item > .menu-check { display: none; }
 .menu-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--c-border); }
 .toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; width: min(520px, calc(100vw - 24px)); }
@@ -809,8 +813,32 @@ pre.source.card { overflow: auto; }
 .snav-sub { font-size: 12px; font-weight: 400; color: var(--c-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .settings-panel { flex: 1; min-width: 0; overflow-y: auto; padding: 28px 36px 56px; }
 .settings-panel > * { max-width: 780px; }
-.settings-head { margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--c-border); } .settings-head h2 { font-size: 22px; line-height: 1.25; } .settings-head p { margin: 4px 0 0; }
-.settings-crumb { font-size: 12px; font-weight: 500; color: var(--c-muted); margin-bottom: 2px; }
+.settings-head { margin-bottom: 16px; } .settings-head h2 { font-size: 22px; line-height: 1.25; } .settings-head p { margin: 4px 0 0; }
+.settings-head h2 span { font-weight: 400; color: var(--c-muted); }
+/* a settings card: what it is about to the left, its control at the right end, a thin line between one setting and the next */
+.settings-panel .card { gap: 0; padding: 6px 20px 14px; }
+.settings-panel .card > h3 { padding: 12px 0 6px; font-size: 14.5px; }
+.settings-panel .card > h3.same { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); } /* the page's own title says it */
+.settings-panel .card :is(p.hint, .field-hint) { max-width: 62ch; }
+.settings-panel .card > p.hint { margin: 0; padding: 4px 0 10px; font-size: 13px; line-height: 1.5; }
+.settings-panel .card > :is(.check-row, .field, .set-row, details.manual) { padding: 12px 0; border-top: 1px solid var(--c-border); }
+.settings-panel .card > h3 + :is(.check-row, .field, .set-row), .settings-panel .card > :is(.check-row, .field, .set-row):first-child { border-top: 0; }
+.settings-panel .card > :last-child:is(.check-row, .field, .set-row, p) { padding-bottom: 4px; }
+.settings-panel .card > :is(form, .row, .list, .note, .form-grid, div, dl) { margin-top: 8px; }
+.settings-panel .card > .set-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin: 0; }
+.settings-panel .card > .set-row h3 { margin: 0 0 3px; font-size: 13.5px; font-weight: 500; } .set-row > .btn { flex: none; }
+.settings-panel .check-row:has(> input[type="checkbox"]:first-child) { flex-direction: row-reverse; justify-content: space-between; gap: 24px; }
+.settings-panel .check-row:has(> input[type="checkbox"]) > span { flex: 1; min-width: 0; } .settings-panel .check-row b { font-weight: 500; font-size: 13.5px; }
+.settings-panel .card .field-label { font-size: 13.5px; }
+.settings-panel .card > .field:is(:has(> select), .side) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; align-items: center; }
+.settings-panel .card > .field:is(:has(> select), .side) > :is(select, input, .side-control) { grid-column: 2; grid-row: 1 / span 2; width: auto; min-width: 200px; max-width: min(440px, 48vw); }
+.settings-panel .card .check-row .hint { font-size: 12.5px; }
+.settings-panel .card > .field.side > :is(input, .side-control) { width: 280px; }
+.settings-panel .card > .field:is(:has(> select), .side) > .field-hint { grid-column: 1; }
+@media (max-width: 760px) {
+  .settings-panel .card > .field:is(:has(> select), .side) { grid-template-columns: minmax(0, 1fr); }
+  .settings-panel .card > .field:is(:has(> select), .side) > :is(select, input, .side-control) { grid-column: 1; grid-row: auto; width: 100%; max-width: none; }
+}
 .list { display: grid; }
 .list-row { padding: 14px 0; border-top: 1px solid var(--c-border); } .list-row:first-child { border-top: 0; padding-top: 2px; }
 .list-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -823,8 +851,7 @@ pre.source.card { overflow: auto; }
 .list-row-main.compact { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .list-row-main.compact > .list-row-title { flex: 1 1 auto; min-width: 0; }
 .list-row-main.compact > .list-row-actions { margin-top: 0; }
-.danger-zone { border-color: color-mix(in srgb, var(--c-danger) 45%, var(--c-bg)); }
-.shortcuts { display: grid; grid-template-columns: minmax(0, max-content) minmax(150px, 1fr); gap: 8px 18px; margin: 0; align-items: center; }
+.shortcuts { display: grid; grid-template-columns: 150px minmax(150px, 1fr); gap: 8px 18px; margin: 0; align-items: center; }
 .shortcuts dt { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; font-weight: 600; }
 .keys-or { margin: 0 2px; color: var(--c-muted); font-size: 11.5px; font-weight: 400; } /* between a command's other shortcuts */ .shortcuts dd { margin: 0; color: var(--c-muted); }
 .used-for { display: grid; grid-template-columns: max-content 1fr; gap: 10px 18px; margin: 0; }
@@ -847,7 +874,7 @@ pre.source.card { overflow: auto; }
 .palette-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; min-height: 0; }
 .palette-item { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 10px; border-radius: var(--r-sm); cursor: pointer; color: var(--c-text); }
 .palette-item > .icon { color: var(--c-muted); flex: none; }
-.palette-item.on { background: var(--c-accent-soft); box-shadow: inset 0 0 0 1px var(--c-accent-border); }
+.palette-item.on { background: var(--c-accent-soft); }
 .palette-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-title mark { background: none; color: var(--c-primary); font-weight: 700; }
 .palette-keys { display: flex; gap: 3px; align-items: center; flex: none; }
@@ -859,13 +886,15 @@ pre.source.card { overflow: auto; }
 
 /* Settings › Appearance and keyboard: the shortcuts (ShortcutSettings.tsx) */
 .shortcut-settings { display: grid; gap: 14px; }
-.sc-group h4 { margin: 0 0 4px; color: var(--c-muted); font-size: 11.5px; letter-spacing: .05em; text-transform: uppercase; }
+.sc-group h4 { margin: 4px 0; font-size: 13px; }
 .sc-list { list-style: none; margin: 0; padding: 0; display: grid; }
-.sc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; padding: 6px 8px; border-radius: var(--r-sm); }
-.sc-row:nth-child(odd) { background: var(--c-surface); }
+.sc-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; min-height: 37px; padding: 4px 6px; border-top: 1px solid var(--c-border); }
+.sc-row:is(:hover, :focus-within) { background: var(--c-hover); }
 .sc-row.recording { box-shadow: inset 0 0 0 2px var(--c-focus); }
 .sc-keys { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; justify-content: flex-end; }
-.sc-actions { display: flex; gap: 6px; justify-content: flex-end; min-width: 150px; }
+.sc-actions { display: flex; gap: 6px; justify-content: flex-end; }
+/* Change comes with the pointer or the keyboard's focus; it is always there where there is no pointer to hover with */
+@media (hover: hover) { .sc-row:not(:hover, :focus-within, .recording) > .sc-actions { position: absolute; right: 6px; opacity: 0; pointer-events: none; } }
 .sc-clash { grid-column: 1 / -1; color: var(--c-warning); font-size: 12.5px; }
 @media (max-width: 640px) { .sc-row { grid-template-columns: 1fr auto; } .sc-actions { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; } }
 .help-cols + .help-divider + .help-cols { padding-top: 16px; }

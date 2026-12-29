@@ -15,9 +15,13 @@ interface MailPresets {
 const blank = (port: number, security: ServerConfig["security"]): ServerConfig => ({ host: "", port, security, username: "", password: "" });
 const fromSummary = (s: AccountSummary["imap"]): ServerConfig => ({ ...s, password: "" });
 
-function ServerFields({ title, help, v, set, keepPassword }: { title: string; help: string; v: ServerConfig; set: (s: ServerConfig) => void; keepPassword?: boolean }) {
+/** Two fields beside each other, or (`apart`) each a row of the card. */
+const Pair = ({ apart, children }: { apart?: boolean; children: React.ReactNode }) => (apart ? <>{children}</> : <div className="form-grid g2">{children}</div>);
+
+function ServerFields({ title, help, v, set, keepPassword, children }: { title: string; help: string; v: ServerConfig; set: (s: ServerConfig) => void; keepPassword?: boolean; children?: React.ReactNode }) {
   const f = (k: keyof ServerConfig) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     set({ ...v, [k]: k === "port" ? Number(e.target.value) : e.target.value });
+  const side = keepPassword ? "side" : undefined; // an account's settings: the control beside its name
   const portField = <Field label={t("Port")}><input aria-label={t("{title} port", { title })} type="number" value={v.port} onChange={f("port")} /></Field>;
   const securityField = (
     <Field label={t("Security")}>
@@ -29,11 +33,11 @@ function ServerFields({ title, help, v, set, keepPassword }: { title: string; he
   return (
     <section className="card">
       <h3>{title}</h3>
-      <p className="hint">{help}</p>
+      {!keepPassword && <p className="hint">{help}</p>}
       {/* an account's servers (keepPassword): the port and security are folded away, as they rarely change, unless the
           connection isn't encrypted; a new account's are entered with the server */}
       {keepPassword ? <>
-        <Field label={t("Server")}><input aria-label={t("{title} server", { title })} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
+        <Field className="side" label={t("Server")}><input aria-label={t("{title} server", { title })} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
         <details className="manual" open={v.security === "none" || undefined}>
           <summary><Icon name="chevronRight" size={14} />{t("Port and security")}<span className="summary-aside hint">{v.port} · {t(SECURITY_OPTIONS.find(([k]) => k === v.security)?.[1] ?? v.security)}</span></summary>
           <div className="form-grid g2">{portField}{securityField}</div>
@@ -44,12 +48,13 @@ function ServerFields({ title, help, v, set, keepPassword }: { title: string; he
           {portField}{securityField}
         </div>
       )}
-      <div className="form-grid g2">
-        <Field label={t("User name")}><input aria-label={t("{title} user name", { title })} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
-        <Field label={t("Password")} hint={keepPassword ? t("Leave blank to keep the current password") : undefined}>
+      <Pair apart={keepPassword}>
+        <Field className={side} label={t("User name")}><input aria-label={t("{title} user name", { title })} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
+        <Field className={side} label={t("Password")} hint={keepPassword ? t("Leave blank to keep the current password") : undefined}>
           <input aria-label={t("{title} password", { title })} type="password" autoComplete="new-password" value={v.password} onChange={f("password")} />
         </Field>
-      </div>
+      </Pair>
+      {children}
     </section>
   );
 }
@@ -240,7 +245,15 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   const servers = showServers && !chosen && (
     <>
       <ServerFields title={t("Incoming mail (IMAP)")} help={t("Where your mail is read from.")} v={imap} set={setImap} keepPassword={mode !== "add"} />
-      <ServerFields title={t("Outgoing mail (SMTP)")} help={t("Where your mail is sent through.")} v={smtp} set={setSmtp} keepPassword={mode !== "add"} />
+      <ServerFields title={t("Outgoing mail (SMTP)")} help={t("Where your mail is sent through.")} v={smtp} set={setSmtp} keepPassword={mode !== "add"}>
+        {/* with changes, it is in the bar that saves them */}
+        {mode !== "add" && !dirty && (
+          <div className="set-row">
+            <span className="field-hint">{t("Checks that both servers answer and take the sign-in above.")}</span>
+            <button className="btn" type="button" disabled={busy} onClick={test}>{busy ? t("Working…") : t("Test connection")}</button>
+          </div>
+        )}
+      </ServerFields>
     </>
   );
   const results = result && (
@@ -266,10 +279,10 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       <section className="card">
         <h3>{chosen ? chosen.name : t("Your account")}</h3>
         {chosen && <p className="hint">{tNode("The mail servers are set up for you. Sign in as {user}.", { user: <b>{imap.username || "…"}</b> })}</p>}
-        <Field label={t("Email address")} hint={t("Becomes your first sender address.")}>
+        <Field className="side" label={t("Email address")} hint={t("Becomes your first sender address.")}>
           <input aria-label={t("Email address")} type="email" placeholder={t("name@example.com")} value={email} onChange={(e) => changeEmail(e.target.value)} onBlur={autofill} />
         </Field>
-        <Field label={t("Password")}>{password}</Field>
+        <Field className="side" label={t("Password")}>{password}</Field>
         <div className="form-grid g2">
           <Field label={t("Your name")} hint={t("What recipients see when you send mail. You can add more sender addresses later.")}>
             <input aria-label={t("Your name")} placeholder={t("Alex Example")} value={senderName} onChange={(e) => setSenderName(e.target.value)} />
@@ -316,12 +329,10 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       {showIdentity && (
         <section className="card">
           <h3>{t("Account")}</h3>
-          <div className="form-grid g1">
-            <Field label={t("Account name")} hint={t("Only for you: how this account is labelled in the sidebar and in settings, e.g. “Work”.")}>
+            <Field className="side" label={t("Account name")} hint={t("Only for you: how this account is labelled in the sidebar and in settings, e.g. “Work”.")}>
               <input aria-label={t("Account name")} placeholder={t("Work")} value={label} onChange={(e) => setLabel(e.target.value)} />
             </Field>
-          </div>
-          <Field label={t("Email address")} hint={t("The address you log in with. A matching sender address is updated too.")}>
+          <Field className="side" label={t("Email address")} hint={t("The address you log in with. A matching sender address is updated too.")}>
             <input aria-label={t("Email address")} type="email" placeholder={t("name@example.com")} value={email} onChange={(e) => setEmail(e.target.value)} />
           </Field>
         </section>
@@ -338,11 +349,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
           text={showServers && connChanged && !tested ? t("Test the new connection settings, then save") : t("You have unsaved changes")}>
           {showServers && <button type="button" className="btn" disabled={busy} onClick={test}>{t("Test connection")}</button>}
         </SaveBar>
-      ) : showServers && (
-        <div className="row">
-          <button className="btn" disabled={busy} onClick={test}>{busy ? t("Working…") : t("Test connection")}</button>
-        </div>
-      )}
+      ) : null}
       {results}
       {err && <div className="note error" role="alert">{err}</div>}
     </div>

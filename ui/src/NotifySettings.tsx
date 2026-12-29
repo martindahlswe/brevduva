@@ -108,7 +108,7 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
   return (
     <>
       <section className="card">
-        <h3>{t("Notifications|on this computer")}</h3>
+        <h3 className="same">{t("Notifications|on this computer")}</h3>
         {loadErr && (
           <div className="note error" role="alert">
             {t("Couldn't load whether new mail notifies: {error}", { error: loadErr })}{" "}
@@ -119,8 +119,8 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
           <input type="checkbox" checked={!!on} disabled={on === null} onChange={(e) => change(e.target.checked)} />
           <span><b>{t("Show a notification for new mail")}</b>
             <span className="field-hint">{mac || desktop?.native?.platform === "win32"
-              ? t("New unread mail in your inboxes appears in your computer's notifications, with the sender and subject, and buttons to reply, archive or mark it as read (type your reply right in the notification: it is sent as from the composer, with your signature, and can be undone in the Outbox for as long as Undo send allows). It goes away once you read the message.")
-              : t("New unread mail in your inboxes appears in your computer's notifications, with the sender and subject, and buttons to reply, archive or mark it as read. It goes away once you read the message.")}</span></span>
+              ? t("With buttons to reply, archive or mark as read. A reply typed in the notification can be undone in the Outbox, as from the composer.")
+              : t("With buttons to reply, archive or mark as read.")}</span></span>
         </label>}
         {on !== false && more && (
           <div className="check-sub" role="group" aria-label={t("New mail from these accounts")}>
@@ -128,7 +128,7 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
               <div key={a.id} className="notify-account">
                 <label className="check-row">
                   <input type="checkbox" checked={!muted.has(a.id)} onChange={(e) => changeMore({ mutedAccounts: toggle(muted, a.id, !e.target.checked) })} />
-                  <span>{a.name}<span className="field-hint">{a.email}</span></span>
+                  <span>{a.name}{a.name !== a.email && <span className="field-hint">{a.email}</span>}</span>
                 </label>
                 {!muted.has(a.id) && (
                   <div className="notify-account-more">
@@ -142,14 +142,14 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
                 )}
               </div>
             ))}
-            <span className="field-hint">{t("With the split inbox on, only Important mail in the Inbox notifies; mail from VIPs always does. Switch on a folder to hear about mail that a filter files there, or that arrives in a folder shared with you.")}</span>
+            <span className="field-hint">{t("Mail from VIPs always notifies. With the split inbox on, only Important mail in the Inbox does.")}</span>
           </div>
         )}
         {more && (
           <label className="check-row">
             <input type="checkbox" checked={more.eventReminders} onChange={(e) => changeMore({ eventReminders: e.target.checked })} />
             <span><b>{t("Remind me of calendar events")}</b>
-              <span className="field-hint">{t("Events with a reminder set appear in your computer's notifications when it is due, with a button to join an online meeting or snooze the reminder for 5 minutes. Reminders missed while the computer was asleep come as one notification.")}</span></span>
+              <span className="field-hint">{t("When an event's reminder is due, with buttons to join an online meeting or snooze.")}</span></span>
           </label>
         )}
         {note}

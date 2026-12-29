@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
-import { useDialog } from "./ui.tsx";
-import { Field, SaveBar, useLoad, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, useLoad, useRun } from "./settingsKit.tsx";
 import { t, tNode } from "./i18n.ts";
 import { REMINDERS } from "./calendarDates.ts";
 
@@ -19,16 +18,14 @@ export function ReminderSettings() {
   };
   return (
     <section className="card">
-      <h3>{t("Reminders")}</h3>
+      <h3 className="same">{t("Reminders")}</h3>
       {loaded.view(t("Loading reminders…"))}
       {value !== null && (
-        <div className="form-grid g1">
           <Field label={t("Default reminder for new events")} hint={t("All-day events start without one. You can change it for each event.")}>
             <select value={value} disabled={busy} onChange={(e) => change(e.target.value)}>
               {REMINDERS.map((r) => <option key={String(r.value)} value={String(r.value)}>{t(r.label)}</option>)}
             </select>
           </Field>
-        </div>
       )}
       {note}
     </section>
@@ -53,76 +50,45 @@ export function InvitationSettings({ accounts, version }: { accounts: AccountSum
   return (
     <section className="card">
       <h3>{t("Invitations")}</h3>
-      <p className="hint">
-        {tNode("When an email with a calendar invitation arrives (in any folder but Sent, Drafts, Junk and Trash), it is added to a calendar as a {tentative} entry, with your answer left open. Invitations as .ics files, older .vcs files and Outlook's winmail.dat are all read. If the calendar cannot be reached, it is tried again later. Answer it in the calendar (Going, Maybe or Not going): your server sends the reply to the organizer, and the invitation mail is marked as read and moved to the trash, so the inbox only holds what is still unanswered. Entries you delete are not added back.", { tentative: <b>{t("tentative")}</b> })}
-      </p>
+      <p className="hint">{t("Invitations in your mail are added to a calendar as unanswered. Answer in the message or in the calendar; the reply is sent for you.")}</p>
       {accounts.map((a) => <AccountInvitations key={a.id} account={a} cals={cals} version={version} />)}
     </section>
   );
 }
 
+/** One account's choice, saved as it is made: a calendar, or not to add them (they can still be added from the message). */
 function AccountInvitations({ account, cals, version }: { account: AccountSummary; cals: Cal[]; version: number }) {
-  const dialog = useDialog();
   const [s, setS] = useState<State | null>(null);
-  const [cal, setCal] = useState("");
-  const [auto, setAuto] = useState(true);
-  const [stored, setStored] = useState({ cal: "", auto: true }); // what the server has, to tell edits apart
   const { run, busy, note, setErr } = useRun();
-  const load = async () => {
-    const x = await api<State>(`/accounts/${account.id}/calendar`);
-    const c = x.collectionId ?? cals.find((k) => x.isDefault && k.name === x.calendarName)?.id ?? cals[0]?.id ?? "";
-    setS(x); setAuto(x.autoImport); setCal(c); setStored({ cal: c, auto: x.autoImport });
-  };
+  const load = async () => setS(await api<State>(`/accounts/${account.id}/calendar`));
   useEffect(() => { load().catch((e) => setErr(e.message)); }, [account.id, version]); // eslint-disable-line react-hooks/exhaustive-deps
-  const dirty = !!s && (cal !== stored.cal || auto !== stored.auto);
-  useUnsaved(dirty, t("the invitations for {account}", { account: account.name }), t("You changed where its invitations go but haven't saved it."));
-
-  const save = () => run(async () => {
-    await api(`/accounts/${account.id}/calendar/collection`, { method: "PUT", body: JSON.stringify({ collectionId: cal, autoImport: auto }) });
-    await load();
-  }, t("Invitations to {account} go to this calendar", { account: account.name }));
-  const stop = async () => {
-    if (await dialog.confirm({ title: t("Stop adding invitations to {account}?", { account: account.name }), message: t("New invitations are no longer added to a calendar. Entries already added stay, and you can still add one yourself from the message."), confirmLabel: t("Stop adding"), danger: true }))
-      await run(async () => { await api(`/accounts/${account.id}/calendar`, { method: "DELETE" }); await load(); }, t("Invitations are no longer added"));
-  };
   if (!s) return note;
-  // not chosen here yet (the default calendar, or a link from before): one click makes the choice
-  const unchosen = !s.linked || s.isDefault || s.legacy;
-
+  const link = `/accounts/${account.id}/calendar`;
+  const into = s.collectionId ?? (s.isDefault ? cals.find((c) => c.name === s.calendarName)?.id : undefined);
+  // KEPT: a calendar that isn't among those here (one set up before they were connected here, or read-only by now)
+  const value = !s.linked || !s.autoImport ? NONE : cals.some((c) => c.id === into) ? into! : KEPT;
+  const change = (v: string) => run(async () => {
+    if (v === NONE) await api(link, { method: "DELETE" });
+    else await api(`${link}/collection`, { method: "PUT", body: JSON.stringify({ collectionId: v, autoImport: true }) });
+    await load();
+  }, v === NONE ? t("Invitations are no longer added") : t("Invitations to {account} go to this calendar", { account: account.name }));
+  const twice = (c: Cal) => cals.some((k) => k.id !== c.id && k.name === c.name);
   return (
-    <div className="invite-account">
-      <h4 className="settings-subhead icon-label">
-        {account.name}{account.name !== account.email && <> <span className="hint">{account.email}</span></>}
-        {s.linked && s.autoImport && <span className="chip ok">{t("On")}</span>}
-      </h4>
-      <div className="form-grid g1">
-        <Field label={t("Add invitations to")} hint={t("Read-only calendars are not listed.")}>
-          <select aria-label={t("Calendar for invitations to {account}", { account: account.name })} value={cal} onChange={(e) => setCal(e.target.value)}>
-            {cals.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.account})</option>)}
-          </select>
-        </Field>
-        <label className="check-row"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-          <span><b>{t("Add new invitations automatically")}</b><span className="field-hint">{t("Invitations that arrive from now on (sent in the last two weeks). You can still add one yourself from the message.")}</span></span></label>
-      </div>
-      {s.isDefault && (
-        <div className="note">
-          {tNode("No calendar has been chosen for this account, so invitations go to {calendar}, your own default calendar. Choose one above to keep it that way, or another.", { calendar: <b>{s.calendarName}</b> })}
-        </div>
-      )}
-      {s.legacy && (
+    <>
+      <Field label={account.name} hint={account.name !== account.email ? account.email : undefined}>
+        <select aria-label={t("Calendar for invitations to {account}", { account: account.name })} value={value} disabled={busy} onChange={(e) => change(e.target.value)}>
+          {value === KEPT && <option value={KEPT} disabled>{t("Add to {calendar}", { calendar: s.calendarName || t("a calendar") })}</option>}
+          {cals.map((c) => <option key={c.id} value={c.id}>{t("Add to {calendar}", { calendar: twice(c) ? `${c.name} (${c.account})` : c.name })}</option>)}
+          <option value={NONE}>{t("Don't add")}</option>
+        </select>
+      </Field>
+      {s.legacy && s.autoImport && (
         <div className="note warning">
           {tNode("Invitations go to {calendar} at {server}, set up before calendars were connected here. That keeps working; choose a calendar above to switch.", { calendar: <b>{s.calendarName || t("a calendar")}</b>, server: `${s.baseUrl}${s.username ? ` (${s.username})` : ""}` })}
         </div>
       )}
       {note}
-      {dirty ? (
-        <SaveBar busy={busy} canSave={!!cal} onDiscard={() => { setCal(stored.cal); setAuto(stored.auto); setErr(""); }} onSave={save} />
-      ) : (unchosen || (s.linked && s.autoImport)) && (
-        <div className="row">
-          {unchosen && <button className="btn primary" disabled={busy || !cal} onClick={save}>{t("Use this calendar")}</button>}
-          {s.linked && s.autoImport && <button className="btn danger" disabled={busy} onClick={stop}>{t("Stop adding invitations…")}</button>}
-        </div>
-      )}
-    </div>
+    </>
   );
 }
+const NONE = "none", KEPT = "kept";

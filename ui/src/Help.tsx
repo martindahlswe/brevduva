@@ -11,7 +11,7 @@ type Group = { title: string; rows: [React.ReactNode, string][]; note?: string }
 /** A command's shortcuts as keys: alternatives with "or" between them, a sequence as "g then i". */
 export function Keys({ list }: { list: string[] }) {
   return <>{list.map((k, n) => (
-    <Fragment key={k}>{n > 0 && <span className="keys-or">{t("or")}</span>}{shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && ` ${t("then")} `}{step.map((x, j) => <Fragment key={j}>{j > 0 && " "}<K>{x}</K></Fragment>)}</Fragment>)}</Fragment>
+    <Fragment key={k}>{n > 0 && <span className="keys-or">{t("or")}</span>}{shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && <> <span className="keys-or">{t("then")}</span> </>}{step.map((x, j) => <Fragment key={j}>{j > 0 && " "}<K>{x}</K></Fragment>)}</Fragment>)}</Fragment>
   ))}</>;
 }
 // the groups, from the one list of commands (shortcuts.ts), with the keys as they are set now

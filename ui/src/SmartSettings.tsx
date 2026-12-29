@@ -5,7 +5,7 @@ import { useDialog } from "./ui.tsx";
 import { useRun } from "./settingsKit.tsx";
 import { MeaningSettings } from "./MeaningSearch.tsx";
 import { setPref, usePref } from "./prefs.ts";
-import { serverText, t, tNode } from "./i18n.ts";
+import { serverText, t } from "./i18n.ts";
 import { fmtGB, loadSmart, modelReady, setSmartStatus, SMART_FEATURES, useSmart, type CatalogModel, type SmartStatus } from "./smart.ts";
 
 /** The desktop app's own open dialog for a model file (the page can't learn a chosen file's path by itself). */
@@ -58,28 +58,23 @@ export function SmartSettings() {
   return (
     <>
       <section className="card">
-        <h3>{t("Smart features")}</h3>
-        <p className="hint">
-          {t("A language model on this computer can summarize a conversation, suggest short replies, list what you need to do, help you write and translate, and turn a question in plain words into a search. It runs here: your mail never leaves this computer, and nothing is sent to any service. The model is downloaded only when you press Download.")}
-        </p>
+        <h3 className="same">{t("Smart features")}</h3>
         <label className="check-row">
-          <input type="checkbox" checked={s.enabled} disabled={busy || s.supported === false} onChange={(e) => patch({ enabled: e.target.checked }, e.target.checked ? t("Smart features are on") : t("Smart features are off"))} />
+          <input type="checkbox" checked={s.enabled} disabled={busy || unsupported} onChange={(e) => patch({ enabled: e.target.checked }, e.target.checked ? t("Smart features are on") : t("Smart features are off"))} />
           <span><b>{t("Use smart features")}</b>
-            <span className="field-hint">{t("Summaries and lists of things to do are kept on this computer, encrypted, so a conversation opens with them at once. Turning this off deletes them.")}</span></span>
+            <span className="field-hint">{t("A language model on this computer does the work. Your mail never leaves it, encrypted mail included.")}</span></span>
         </label>
-        {s.supported === false && <div className="note warning">{t("This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).")}</div>}
-        <div className="note">
-          {tNode("{encrypted} is included: it is decrypted on this computer, as when you read it, and given to the model here. What the model writes about it is stored encrypted, like everything else this app keeps.", { encrypted: <b>{t("Encrypted mail")}</b> })}
-        </div>
-        <p className="hint">{t("The model can be wrong. Its answers are marked “Made on this computer”; check them against the messages before you act on them.")}</p>
+        {unsupported && <div className="note warning">{t("This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).")}</div>}
+        <p className="hint">{s.enabled
+          ? t("The model can be wrong. Its answers are marked “Made on this computer”; check them against the messages before you act on them. Its summaries and lists are kept on this computer, encrypted, and deleted when you turn this off.")
+          : t("When this is on you choose a model to download and which features you want: summaries, replies, to-do lists, writing help, translation, plain-word search and filters, meetings and signatures. The model can be wrong, so its answers are marked.")}</p>
         {note}
       </section>
 
-      <FeatureSwitches enabled={s.enabled} />
+      {s.enabled && <><FeatureSwitches /><MeaningSettings /></>}
 
-      <MeaningSettings />
-
-      <section className="card">
+      {/* while off, only for the models still taking up room here, to delete them */}
+      {(s.enabled || going || s.models.some((m) => !m.embeds && (m.downloaded || m.partial > 0))) && <section className="card">
         <h3>{t("Model")}</h3>
         <p className="hint">
           {t("Open models from Qwen, under the Apache 2.0 licence, downloaded from Qwen's own page on Hugging Face and checked before use.")}
@@ -142,14 +137,14 @@ export function SmartSettings() {
         </div>
         {s.enabled && !modelReady(s) && <div className="note warning">{t("Smart features are on, but no model is ready yet: download one, or choose a file.")}</div>}
         <p className="hint sm">{t("Models are kept in {folder}. The model stays in memory for a few minutes after it is used, then is let go.", { folder: s.folder })}</p>
-      </section>
+      </section>}
     </>
   );
 }
 
 /** Each smart feature on or off: what runs only when you ask, and what runs by itself when you open a message. A
  *  feature turned off shows no button or line anywhere and never gives your mail to the model. */
-function FeatureSwitches({ enabled }: { enabled: boolean }) {
+function FeatureSwitches() {
   const group = (byItself: boolean) => SMART_FEATURES.filter((f) => !!f.byItself === byItself);
   // (the list never changes, so one hook for each is called in the same order every time)
   const states = SMART_FEATURES.map((f) => usePref(f.key)[0]); // eslint-disable-line react-hooks/rules-of-hooks
@@ -159,23 +154,22 @@ function FeatureSwitches({ enabled }: { enabled: boolean }) {
       <div className="row">
         <h3 style={{ margin: 0 }}>{t("What they do")}</h3>
         <span className="spacer" />
-        {!allOn && <button className="btn sm ghost" disabled={!enabled} onClick={() => SMART_FEATURES.forEach((f) => setPref(f.key, true))}>{t("Turn all on")}</button>}
+        {!allOn && <button className="btn sm ghost" onClick={() => SMART_FEATURES.forEach((f) => setPref(f.key, true))}>{t("Turn all on")}</button>}
       </div>
       <p className="hint">{t("Turn off what you don't use. A feature that is off shows nothing and never gives your mail to the model.")}</p>
       <h4 className="smart-features-group">{t("Only when you ask")}</h4>
-      {group(false).map((f) => <FeatureSwitch key={f.key} f={f} enabled={enabled} />)}
+      {group(false).map((f) => <FeatureSwitch key={f.key} f={f} />)}
       <h4 className="smart-features-group">{t("By itself, when you open a message")}</h4>
-      {group(true).map((f) => <FeatureSwitch key={f.key} f={f} enabled={enabled} />)}
-      {!enabled && <p className="hint">{t("Turn on smart features above to use these.")}</p>}
+      {group(true).map((f) => <FeatureSwitch key={f.key} f={f} />)}
     </section>
   );
 }
 
-function FeatureSwitch({ f, enabled }: { f: (typeof SMART_FEATURES)[number]; enabled: boolean }) {
+function FeatureSwitch({ f }: { f: (typeof SMART_FEATURES)[number] }) {
   const [on, set] = usePref(f.key);
   return (
     <label className="check-row smart-feature">
-      <input type="checkbox" checked={on !== false} disabled={!enabled} onChange={(e) => set(e.target.checked)} />
+      <input type="checkbox" checked={on !== false} onChange={(e) => set(e.target.checked)} />
       <Icon name={f.icon} size={16} />
       <span><b>{t(f.name)}</b><span className="field-hint">{t(f.about)}</span></span>
     </label>

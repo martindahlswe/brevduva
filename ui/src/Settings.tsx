@@ -26,7 +26,7 @@ import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { N_, systemLang, t, tn, tNode, useLang } from "./i18n.ts";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
 import { searchSettings, placeLabel, type SearchEntry } from "./settingsSearch.ts";
-import { PREFS, TABS, accountInitial, dateStyleExample, ncSubtitle, samePage, sectionOf, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
+import { PREFS, TABS, accountInitial, dateStyleExample, ncSubtitle, samePage, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
 import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
 import { SmartSettings } from "./SmartSettings.tsx";
@@ -83,7 +83,7 @@ function ReadReceipts() {
   return (
     <>
       <Field label={t("Read receipts")} hint={t("Some senders ask to be told when you have read their message. Brevduva never tells them without asking you first.")}>
-        <select className="w-narrow" value={readReceipts} onChange={(e) => run(() => setReadReceipts(e.target.value as "ask" | "never"), t("Saved"))}>
+        <select value={readReceipts} onChange={(e) => run(() => setReadReceipts(e.target.value as "ask" | "never"), t("Saved"))}>
           <option value="ask">{t("Ask each time")}</option>
           <option value="never">{t("Never send")}</option>
         </select>
@@ -149,7 +149,7 @@ function Reading() {
           <span><b>{t("Group messages into conversations")}</b><span className="field-hint">{t("Replies are shown together as one row. You can switch this from the list header too.")}</span></span>
         </label>
         <Field label={t("In an opened conversation")} hint={t("Where the newest message is when you open a conversation. You can switch this above a conversation too.")}>
-          <select className="w-narrow" value={order} onChange={(e) => setOrder(e.target.value as "oldest" | "newest")}>
+          <select value={order} onChange={(e) => setOrder(e.target.value as "oldest" | "newest")}>
             <option value="oldest">{t("Oldest first, newest at the bottom")}</option>
             <option value="newest">{t("Newest first, at the top")}</option>
           </select>
@@ -191,7 +191,7 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
       <section className="card">
         <h3>{t("Sending")}</h3>
         <Field label={t("Undo send")} hint={t("After you press Send the message waits this long, so you can still take it back. It is kept safely on the server, so quitting Brevduva does not lose it.")}>
-          <select className="w-narrow" value={undoSend} onChange={(e) => setUndoSend(Number(e.target.value))}>
+          <select value={undoSend} onChange={(e) => setUndoSend(Number(e.target.value))}>
             <option value={0}>{t("Off: send immediately")}</option>
             {[5, 10, 20, 30].map((s) => <option key={s} value={s}>{tn("{count} second", "{count} seconds", s)}</option>)}
           </select>
@@ -204,7 +204,7 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
       <section className="card">
         <h3>{t("Format")}</h3>
         <Field label={t("Write new messages as")} hint={t("Plain text has no fonts, colours or pictures in the text, and looks the same in every mail program. You can switch for each message under More in the composer.")}>
-          <select className="w-narrow" value={format} onChange={(e) => setFormat(e.target.value as "rich" | "plain")}>
+          <select value={format} onChange={(e) => setFormat(e.target.value as "rich" | "plain")}>
             <option value="rich">{t("Rich text")}</option>
             <option value="plain">{t("Plain text")}</option>
           </select>
@@ -233,7 +233,7 @@ function Privacy() {
   return (
     <div className="stack">
       <section className="card">
-        <h3>{t("Privacy")}</h3>
+        <h3 className="same">{t("Privacy")}</h3>
         <label className="check-row">
           <input type="checkbox" checked={remember} onChange={(e) => {
             if (!e.target.checked) { clearPersisted(); localStorage.removeItem("ncmail.last"); }
@@ -254,7 +254,7 @@ function LanguageField() {
   const [l, setL] = useSavedPref("lang");
   return (
     <Field label={t("Language")} hint={t("The app's menus, buttons and messages. Dates and times follow it too.")}>
-      <select className="w-auto" value={l} onChange={(e) => setL(e.target.value as typeof l)}>
+      <select value={l} onChange={(e) => setL(e.target.value as typeof l)}>
         <option value="auto">{t("Automatic ({language})", { language: systemLang() === "sv" ? "Svenska" : "English" })}</option>
         <option value="en">English</option>
         <option value="sv">Svenska</option>
@@ -299,7 +299,7 @@ function DateStyleField() {
   const example = (v: "auto" | "24h" | "12h") => dateStyleExample(v, sample);
   return (
     <Field label={t("Dates and times")} hint={t("Used everywhere: the message list, the reader, the calendar and contacts.")}>
-      <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
+      <select value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
         <option value="auto">{t("As your system shows them ({example})", { example: example("auto") })}</option>
         <option value="24h">{t("24-hour clock, day first ({example})", { example: example("24h") })}</option>
         <option value="12h">{t("12-hour clock, month first ({example})", { example: example("12h") })}</option>
@@ -418,10 +418,11 @@ function RemoveAccount({ account, onRemoved }: { account: AccountSummary; onRemo
     if (await run(() => api(`/accounts/${account.id}`, { method: "DELETE" }), t("Removed {name}", { name: account.name }))) onRemoved();
   };
   return (
-    <section className="card danger-zone">
-      <h3>{t("Remove account")}</h3>
-      <p className="hint">{t("Removes this account, its sender addresses and its local mail index from this app. Mail on the server is not touched.")}</p>
-      <div><button className="btn danger" disabled={busy} onClick={remove}>{busy ? t("Removing…") : t("Remove account…")}</button></div>
+    <section className="card">
+      <div className="set-row">
+        <div><h3>{t("Remove account")}</h3><span className="field-hint">{t("Removes it, its sender addresses and its mail index from Brevduva. Mail on the server is not touched.")}</span></div>
+        <button className="btn danger" disabled={busy} onClick={remove}>{busy ? t("Removing…") : t("Remove account…")}</button>
+      </div>
       {note}
     </section>
   );
@@ -478,7 +479,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
   } else if (page.kind === "account" && account) {
     const tab = tabOf(page.tab);
-    title = `${account.name} · ${t(tab.label)}`; blurb = t(tab.blurb);
+    title = t(tab.label); blurb = t(tab.blurb);
     panel = tab.id === "account" ? (
       <div className="stack">
         {/* one form for the name, the address and the servers: one bar to save or discard them */}
@@ -503,7 +504,6 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   ) : accountsLoad?.loading ? <p className="hint" role="status">{t("Loading accounts…")}</p> : null;
   if (page.kind === "account" && !account && accountsNote) { title = t("Accounts"); blurb = ""; panel = accountsNote; }
 
-  const section = sectionOf(page.kind);
   const ncSub = ncSubtitle(ncState);
   return (
     <div className="settings">
@@ -546,7 +546,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
       </nav>
       <Resizer cssVar="--settings-nav-w" storageKey="brevduva.w.settingsNav" min={200} max={440} label={t("Resize settings list")} />
       <section className="settings-panel" ref={panelRef}>
-        <header className="settings-head">{section && <div className="settings-crumb">{section}</div>}<h2>{title}</h2><p className="hint">{blurb}</p></header>
+        <header className="settings-head"><h2>{title}{page.kind === "account" && account && <> <span>{account.name}</span></>}</h2><p className="hint">{blurb}</p></header>
         {panel}
       </section>
     </div>
@@ -671,7 +671,7 @@ function TalkAppSetting() {
       </p>
       {(both || s.choice) && (
         <Field label={t("Open conversations in")}>
-          <select className="w-narrow" value={s.choice ?? "ask"} onChange={(e) => pick(e.target.value)}>
+          <select value={s.choice ?? "ask"} onChange={(e) => pick(e.target.value)}>
             {both && <option value="ask">{t("Ask each time")}</option>}
             {!both && <option value="ask">{t("Automatically")}</option>}
             {s.hubbub && <option value="hubbub">Hubbub</option>}

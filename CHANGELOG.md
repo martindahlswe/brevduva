@@ -37,6 +37,9 @@ All notable changes to Brevduva are documented here. The format follows
 - Tasks stand under Overdue, Today, This week, Later and No date. Completed ones are shown and hidden below the list.
 - Contacts: a tighter list, a shorter row of buttons (Export is under "…"), and a new contact starts without empty headings.
 - A few texts in the calendar that were always in English now follow your language.
+- Settings: what a setting does stands to the left and its control to the right, with fewer lines and shorter texts. Where
+  an account's invitations go is one choice, saved at once. Smart features show one switch until you turn them on.
+- Menus have no empty column when nothing in them is ticked, and the list's View menu shows whole without scrolling.
 - In dark mode the chosen tab (Mail, Calendar…) is lighter than the others instead of darker.
 
 ### Fixed
