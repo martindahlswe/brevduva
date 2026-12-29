@@ -36,8 +36,8 @@ export const THEMES: ThemeOption[] = [
 
 const known = new Set(THEMES.map((t) => t.id));
 
-/** Relative luminance (WCAG) of a colour the browser understands, or null if it can't be read. */
-function luminance(color: string): number | null {
+/** Relative luminance (WCAG) of a colour the browser understands (`share` of it in black), or null if it can't be read. */
+function luminance(color: string, share = 1): number | null {
   const probe = document.createElement("span");
   probe.style.color = color;
   if (!probe.style.color) return null;
@@ -45,18 +45,25 @@ function luminance(color: string): number | null {
   const rgb = getComputedStyle(probe).color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
   probe.remove();
   if (!rgb || rgb.length < 3) return null;
-  const [r, g, b] = rgb.map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  const [r, g, b] = rgb.map((v) => { const c = (v * share) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
 }
 /**
  * Text on the system's accent colour: white or near-black, whichever stands out more against it (a yellow, orange or
  * light green accent gets dark text, a blue or purple one white). Null if the colour can't be read.
+ * `share`: on that much of it mixed with black.
  */
-export function textOn(accent: string): string | null {
-  const l = luminance(accent);
+export function textOn(accent: string, share = 1): string | null {
+  const l = luminance(accent, share);
   if (l == null) return null;
   const white = 1.05 / (l + 0.05), dark = (l + 0.05) / (0.0137 + 0.05); // #1d1d1f
   return white >= dark ? "#ffffff" : "#1d1d1f";
+}
+/** How much of a light accent (yellow, orange, green) the text of a main button may have and still read on its own wash of
+ *  it on a white page; null: the usual share is fine. */
+export function buttonShare(accent: string): string | null {
+  const l = luminance(accent);
+  return l != null && l > 0.3 ? "50%" : null;
 }
 
 /** Puts the chosen theme on the page now and whenever it changes (also from another tab). */
@@ -84,8 +91,10 @@ export function installTheme() {
       if (!c) return;
       const style = document.documentElement.style;
       style.setProperty("--system-accent", c);
-      const text = textOn(c);
-      if (text) style.setProperty("--system-accent-text", text); else style.removeProperty("--system-accent-text");
+      const set = (name: string, v: string | null) => (v ? style.setProperty(name, v) : style.removeProperty(name));
+      set("--system-accent-text", textOn(c));
+      set("--system-accent-text-deep", textOn(c, 0.86)); // on --mac-fill (themes/macos.css)
+      set("--system-btn-share", buttonShare(c));
     };
     accent(native.accent);
     desktop?.onAccent?.(accent);

@@ -13,6 +13,9 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Changed
 
+- The macOS theme follows the calmer look: the main button and the selected message or contact are a soft wash of the Mac's
+  accent colour instead of solid blue or plain white, Send and its arrow are one button, and links and red buttons are
+  easier to read.
 - The folder list is calmer and easier to read. All icons stand in one column, the highlight covers the whole row, and
   more folders fit. A folder with unread mail has its name and its number in bold, without the blue icon and the grey
   shape. A closed folder with unread mail in its subfolders shows a quiet number: point at it to see which they are, or

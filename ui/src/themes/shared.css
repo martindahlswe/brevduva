@@ -34,12 +34,13 @@
 :root[data-ncmail-theme] .btn.icon { padding: 0; }
 :root[data-ncmail-theme] .btn.icon.sm { height: 28px; }
 :root[data-ncmail-theme] .split-btn > .menu > .btn.icon { height: auto; } /* Send's arrow is as tall as Send */
+:root[data-ncmail-theme] .split-btn > .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; } /* and joined to it */
 
 /* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
 .header, .nav, .settings-nav { color: var(--c-text); }
 
-/* macOS, KDE and GNOME keep the filled main button of their desktops, and so Send's arrow is filled like it */
-html:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn { background: var(--c-primary); color: var(--c-primary-text); border-color: transparent; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 35%, transparent); }
-html:root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn:is(:hover, :active) { background: color-mix(in srgb, var(--c-primary) 88%, black); }
-/* and rows without lines between them, as their lists have */
+/* KDE and GNOME keep the filled main button of their desktops, and so Send's arrow is filled like it */
+html:root:is([data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn { background: var(--c-primary); color: var(--c-primary-text); border-color: transparent; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 35%, transparent); }
+html:root:is([data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .split-btn:not(:has(> .btn.primary:disabled)) > .menu > .btn:is(:hover, :active) { background: color-mix(in srgb, var(--c-primary) 88%, black); }
+/* rows without lines in the three desktop looks between them, as their lists have */
 :root:is([data-ncmail-theme="macos"], [data-ncmail-theme="kde"], [data-ncmail-theme="gnome"]) .msg-row::after { display: none; }
