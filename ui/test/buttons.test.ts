@@ -93,16 +93,21 @@ test("macOS: the main button, links and the menus' highlight read with every acc
   }
 });
 
-test("macOS and KDE: links, today's date and tags have the main button's text colour", () => {
+test("macOS, KDE and GNOME: links, today's date and tags have the main button's text colour", () => {
   const css = readFileSync(new URL("themes/shared.css", src), "utf8");
-  assert.match(css, /:is\(\[data-ncmail-theme="macos"\], \[data-ncmail-theme="kde"\]\)\) a, [^{}]*\.btn\.link[^{}]*\.tg-day\.today[^{}]*\.chip\.on[^{}]*\{ color: var\(--btn-main-text\); \}/);
+  assert.match(css, /:is\(\[data-ncmail-theme="macos"\], \[data-ncmail-theme="kde"\], \[data-ncmail-theme="gnome"\]\)\) a, [^{}]*\.btn\.link[^{}]*\.tg-day\.today[^{}]*\.chip\.on[^{}]*\{ color: var\(--btn-main-text\); \}/);
 });
 
-test("KDE: the main button, its edge, links and red buttons read with every accent colour Plasma offers", () => {
-  const css = readFileSync(new URL("themes/kde.css", src), "utf8"), js = readFileSync(new URL("themes.ts", src), "utf8");
+/** The accent's share in the main button's text by the accent's lightness, where the accent is used as it is (buttonShare in themes.ts). */
+function plainShare() {
+  const js = readFileSync(new URL("themes.ts", src), "utf8");
   const steps = js.match(/if \(plain\) return l > ([\d.]+) \? "(\d+)%" : l > ([\d.]+) \? "(\d+)%" : l > ([\d.]+) \? "(\d+)%" : "(\d+)%"/)?.slice(1).map(Number);
   assert.ok(steps);
-  const part = (l: number) => (l > steps[0]! ? steps[1]! : l > steps[2]! ? steps[3]! : l > steps[4]! ? steps[5]! : steps[6]!) / 100;
+  return (l: number) => (l > steps[0]! ? steps[1]! : l > steps[2]! ? steps[3]! : l > steps[4]! ? steps[5]! : steps[6]!) / 100;
+}
+
+test("KDE: the main button, its edge, links and red buttons read with every accent colour Plasma offers", () => {
+  const css = readFileSync(new URL("themes/kde.css", src), "utf8"), part = plainShare();
   const night = Number(css.match(/--btn-share: (\d+)%/)?.[1]) / 100, edge = Number(css.match(/--btn-main-edge: color-mix\(in srgb, var\(--btn-main-text\) (\d+)%/)?.[1]) / 100;
   assert.equal(css.match(/--system-btn-share-plain, (\d+)%/)?.[1], String(part(light(rgb("#3daee9"))) * 100)); // Breeze blue when the system says nothing
   const wash = share("btn-main", "primary"), ink = rgb("#232629"), pale = rgb("#fcfcfc");
@@ -121,4 +126,40 @@ test("KDE: the main button, its edge, links and red buttons read with every acce
   }
   const red = share("btn-danger-text", "danger");
   assert.ok(contrast(mix(rgb("#ed5565"), pale, red), rgb("#292c30")) >= 4.5 && contrast(mix(rgb("#c4303f"), ink, red), rgb("#fcfcfc")) >= 4.5);
+});
+
+test("GNOME: the main button, its edge, links and red buttons read with every accent colour GNOME offers", () => {
+  const css = readFileSync(new URL("themes/gnome.css", src), "utf8"), part = plainShare();
+  const [, usual, less] = css.match(/--btn-share: calc\(var\(--system-btn-share-plain, (\d+)%\) - (\d+)%\)/)?.map(Number) ?? [];
+  const night = Number(css.match(/--btn-share: (\d+)%/)?.[1]) / 100, edge = Number(css.match(/--btn-main-edge: color-mix\(in srgb, var\(--btn-main-text\) (\d+)%/)?.[1]) / 100;
+  assert.ok(usual && less);
+  assert.equal(usual, Math.round(part(light(rgb("#3584e4"))) * 100)); // Adwaita blue when the system says nothing
+  const wash = share("btn-main", "primary"), ink = rgb("#313134"), white = rgb("#ffffff");
+  // blue, teal, green, yellow, orange, red, pink, purple, slate, then a light and a dark one from another desktop
+  for (const hex of ["#3584e4", "#2190a4", "#3a944a", "#c88800", "#ed5b00", "#e62d42", "#d56199", "#9141ac", "#6f8396", "#e8cb2d", "#1d5fa8"]) {
+    const a = rgb(hex);
+    for (const bg of ["#ffffff", "#ebebed"].map(rgb)) { // the page, the sidebar
+      const text = mix(a, ink, part(light(a)) - less / 100), c = contrast(text, mix(a, bg, wash));
+      assert.ok(c >= 4.5 && contrast(text, bg) >= 4.5, `${hex} in light mode: ${c.toFixed(2)}`);
+      assert.ok(contrast(mix(text, bg, edge), bg) >= 2, `the edge, ${hex}: ${contrast(mix(text, bg, edge), bg).toFixed(2)}`);
+    }
+    for (const bg of ["#1d1d20", "#2a2a2e", "#2e2e32"].map(rgb)) { // the page, a card in Settings, the sidebar
+      const c = contrast(mix(a, white, night), mix(a, bg, wash));
+      assert.ok(c >= 4.5, `${hex} in dark mode: ${c.toFixed(2)}`);
+    }
+  }
+  const red = share("btn-danger-text", "danger");
+  for (const [d, t, bg] of [["#c01c28", "#313134", "#ebebed"], ["#ff7b63", "#ffffff", "#2e2e32"]].map((x) => x.map(rgb))) assert.ok(contrast(mix(d!, t!, red), mix(d!, bg!, 0.12)) >= 4.5);
+});
+
+test("GNOME, dark: grey text reads at 4.5:1 on the lighter cards in Settings and on the fields in them", () => {
+  const css = readFileSync(new URL("themes/gnome.css", src), "utf8");
+  const [, card, muted, grey] = css.match(/\.settings \.card \{ background: (#[0-9a-f]{6}); --c-muted: (#[0-9a-f]{6}); --c-hover: (#[0-9a-f]{6}); \}/) ?? [];
+  assert.ok(card && muted && grey);
+  assert.notEqual(card, grey); // a greyed button or a tag does not vanish into the card
+  for (const bg of [rgb(card), rgb(grey), mix(rgb("#ffffff"), rgb(card), 0.1)]) assert.ok(contrast(rgb(muted), bg) >= 4.5, contrast(rgb(muted), bg).toFixed(2));
+});
+
+test("KDE and GNOME: tick boxes keep their full size", () => {
+  for (const theme of ["kde", "gnome"]) assert.match(readFileSync(new URL(`themes/${theme}.css`, src), "utf8"), /input:is\(\[type="checkbox"\], \[type="radio"\]\) \{ height: 16px;/);
 });

@@ -18,6 +18,10 @@ All notable changes to Brevduva are documented here. The format follows
   easier to read.
 - The KDE theme follows too: a soft main button instead of a bright one, one look for the selected row in mail, contacts
   and tasks, tick boxes in their full size, and links, today's date and red buttons that are easier to read.
+- The GNOME theme too: a soft main button, one look for the selected row, lighter text on the other buttons, lower folder
+  rows so that more folders fit, tick boxes in their full size, and links and red buttons that are easier to read. The bar
+  over ticked messages says how many they are again, the calendar's views stay on one line, and in dark mode menus, windows
+  and the cards in Settings stand out from what is behind them.
 - The folder list is calmer and easier to read. All icons stand in one column, the highlight covers the whole row, and
   more folders fit. A folder with unread mail has its name and its number in bold, without the blue icon and the grey
   shape. A closed folder with unread mail in its subfolders shows a quiet number: point at it to see which they are, or
