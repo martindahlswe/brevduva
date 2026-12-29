@@ -28,7 +28,7 @@ export const THEMES: ThemeOption[] = [
   { id: "kde", label: "KDE", dark: false, followsSystem: true, swatch: { header: "#eff0f1", nav: "#eff0f1", bg: "#ffffff", accent: "#3daee9" } },
   { id: "gnome", label: "GNOME", dark: false, followsSystem: true, swatch: { header: "#ebebed", nav: "#ebebed", bg: "#ffffff", accent: "#3584e4" } },
   { id: "denim", label: N_("Denim"), dark: false, swatch: { header: "#192a4d", nav: "#1e325c", bg: "#ffffff", accent: "#1c58d9" } },
-  { id: "sapphire", label: N_("Sapphire"), dark: false, swatch: { header: "#1542a2", nav: "#174ab5", bg: "#ffffff", accent: "#1c58d9" } },
+  { id: "sapphire", label: N_("Sapphire"), dark: false, swatch: { header: "#163887", nav: "#1a429c", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "quartz", label: N_("Quartz"), dark: false, swatch: { header: "#e8e9ed", nav: "#f4f4f6", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "indigo", label: N_("Indigo"), dark: true, swatch: { header: "#11192a", nav: "#151e32", bg: "#111827", accent: "#7a9ff0" } },
   { id: "onyx", label: N_("Onyx"), dark: true, swatch: { header: "#24272d", nav: "#202228", bg: "#191b1f", accent: "#3aa5ea" } },

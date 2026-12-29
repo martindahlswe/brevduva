@@ -5,7 +5,8 @@
    accent) is derived from them in styles.css. Most themes also give the folder sidebar and the header colours of their own:
    the derived tokens are declared on .nav and .header too, so overriding the base colours there recolours everything inside.
    Denim, Sapphire, Quartz, Indigo and Onyx follow Hubbub's themes (github.com/tobberydberg/hubbub), so
-   the two apps look alike side by side. Where a colour is used as text on a dark ground it is lightened to stay readable.
+   the two apps look alike side by side. Where a colour is used as text on a dark ground it is lightened to stay readable, and
+   Sapphire's blue is a little deeper than Hubbub's, so that white text has room on lighter boxes.
    ===================================================================================================== */
 
 /* ---- ncmail's own colours, without following the system ---- */
@@ -31,7 +32,7 @@
 }
 
 /* the pages' text a little darker than Hubbub's grey, so long messages are easier to read */
-:root[data-ncmail-theme="denim"] { --color-main-text: #2b2f3a; --color-text-maxcontrast: #5b606b; }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) { --color-main-text: #2b2f3a; --color-text-maxcontrast: #5b606b; }
 
 /* ---- dark themes ---- */
 :root[data-ncmail-theme="indigo"], :root[data-ncmail-theme="onyx"] {
@@ -53,17 +54,21 @@
   --color-main-background: #1e325c; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0;
   --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; --color-error: #ff9d96;
 }
-/* on the dark blue: a stronger New message, a folder that is plainly the open one, and label and calendar colours at least as light as they need to be, in their own hue */
-:root[data-ncmail-theme="denim"] .nav { --btn-main: color-mix(in srgb, var(--c-primary) 34%, var(--c-bg)); --btn-main-edge: var(--c-primary); --btn-main-text: var(--c-text); }
-:root[data-ncmail-theme="denim"] .nav .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 41%, var(--c-bg)); }
-:root[data-ncmail-theme="denim"] .nav .btn.primary:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 45%, var(--c-bg)); }
-:root[data-ncmail-theme="denim"] .nav-item.active { background: color-mix(in srgb, var(--c-primary) 24%, var(--c-bg)); }
-:root[data-ncmail-theme="denim"] .nav [style*="--own"] { --own-shown: oklch(from var(--own) max(l, .72) c h); }
 :root[data-ncmail-theme="sapphire"] :is(.nav, .settings-nav) {
   --lift: 17%;
-  --color-main-background: #174ab5; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1;
-  --color-primary-element: #ffffff; --color-primary-element-text: #133a91;
+  --color-main-background: #1a429c; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1;
+  --color-primary-element: #ffffff; --color-primary-element-text: #133a91; --color-error: #ffc9c4;
 }
+/* on the blue sidebars: a stronger New message, a folder that is plainly the open one, and label and calendar colours at
+   least as light as they need to be, in their own hue. How strong is each theme's own; Sapphire's button darkens under the
+   pointer, as white text would fade on a lighter one */
+:root[data-ncmail-theme="denim"] .nav { --main-wash: 34%; --main-over: 41%; --main-down: 45%; --open-wash: 24%; --own-least: .72; }
+:root[data-ncmail-theme="sapphire"] .nav { --main-wash: 26%; --main-over: 20%; --main-down: 15%; --open-wash: 20%; --own-least: .8; }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav { --btn-main: color-mix(in srgb, var(--c-primary) var(--main-wash), var(--c-bg)); --btn-main-edge: var(--c-primary); --btn-main-text: var(--c-text); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) var(--main-over), var(--c-bg)); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav .btn.primary:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) var(--main-down), var(--c-bg)); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav-item.active { background: color-mix(in srgb, var(--c-primary) var(--open-wash), var(--c-bg)); }
+:root:is([data-ncmail-theme="denim"], [data-ncmail-theme="sapphire"]) .nav [style*="--own"] { --own-shown: oklch(from var(--own) max(l, var(--own-least)) c h); }
 :root[data-ncmail-theme="quartz"] :is(.nav, .settings-nav) {
   --color-main-background: #f4f4f6; --color-main-text: #090a0b; --color-text-maxcontrast: #585c66;
 }
@@ -78,7 +83,7 @@
 
 /* ---- the header ---- */
 :root[data-ncmail-theme="denim"] .header { --lift: 17%; --color-main-background: #192a4d; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0; --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; }
-:root[data-ncmail-theme="sapphire"] .header { --lift: 17%; --color-main-background: #1542a2; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1; --color-primary-element: #ffffff; --color-primary-element-text: #133a91; }
+:root[data-ncmail-theme="sapphire"] .header { --lift: 17%; --color-main-background: #163887; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1; --color-primary-element: #ffffff; --color-primary-element-text: #133a91; }
 :root[data-ncmail-theme="quartz"] .header { --color-main-background: #e8e9ed; --color-main-text: #2d3039; --color-text-maxcontrast: #555963; }
 :root[data-ncmail-theme="indigo"] .header { --color-main-background: #11192a; --color-main-text: #dddfe4; --color-text-maxcontrast: #a9b0c0; }
 :root[data-ncmail-theme="onyx"] .header { --color-main-background: #24272d; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3; }
