@@ -24,7 +24,7 @@
 :root[data-ncmail-theme] :is(.task-add, .palette-field, .rcpt, .con-groups-input) input,
 :root[data-ncmail-theme] :is(.task-add, .palette-field, .rcpt, .con-groups-input) input:is(:hover, :focus) {
   border: 0; border-radius: 0; background: none; box-shadow: none; outline: none; }
-:root[data-ncmail-theme] .task-add input { height: auto; padding: 9px 0; }
+:root[data-ncmail-theme] .task-add input { height: 34px; padding: 0; }
 :root[data-ncmail-theme] .palette-field input { height: 52px; padding: 0; font-size: 16px; }
 :root[data-ncmail-theme] .rcpt input { height: 28px; padding: 0 4px; }
 :root[data-ncmail-theme] .con-groups-input input { height: auto; padding: 3px 4px; }

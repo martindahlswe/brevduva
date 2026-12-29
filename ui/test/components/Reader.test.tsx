@@ -228,7 +228,7 @@ test("a conversation opens its newest message; deleting it removes every message
   const a = message({ subject: "Plan", date: "2026-03-01T09:00:00Z" }), b = message({ subject: "Re: Plan", fromName: "Bo", fromAddr: "bo@example.com", date: "2026-03-02T09:00:00Z" });
   const removed: string[] = [], acts: [BulkAction, string[]][] = [];
   let emptied = 0;
-  mockApi({ "/threads/t1": [{ ...a, folderName: "Inbox" }, { ...b, folderName: "Inbox" }], [`/messages/${b.id}`]: b, "/prefs": {} });
+  const calls = mockApi({ "/threads/t1": [{ ...a, folderName: "Inbox" }, { ...b, folderName: "Inbox" }], [`/messages/${b.id}`]: b, "/prefs": {} });
   // as in the mail view, an emptied conversation closes the pane
   function Pane() {
     const [shown, setShown] = useState(true);
@@ -237,6 +237,7 @@ test("a conversation opens its newest message; deleting it removes every message
   }
   show(<Pane />);
   await screen.findByRole("heading", { name: "Plan" });
+  assert.match(calls.find((c) => c.path.startsWith("/threads/t1"))!.path, /preview=1/); // the closed rows' first words
   assert.equal(document.querySelector(".thread-names")!.textContent, "Anna Berg and Bo");
   assert.equal(document.querySelector(".thread-count")!.textContent, "2 messages");
   assert.equal(document.querySelector(".thread-people")!.textContent, "2 people");

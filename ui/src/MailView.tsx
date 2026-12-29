@@ -344,7 +344,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     clearTimeout(hoverTimer.current);
     hoverTimer.current = setTimeout(() => {
       prefetch(`/messages/${m.id}`);
-      if (threadMode && m.threadId) prefetch(`/threads/${m.threadId}?folderId=${folder.id}`);
+      if (threadMode && m.threadId) prefetch(`/threads/${m.threadId}?folderId=${folder.id}&preview=1`);
     }, 120);
   };
 
@@ -869,7 +869,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     for (const n of [items[index + 1], items[index - 1]]) {
       if (!n) continue;
       prefetch(`/messages/${n.id}`);
-      if (threadMode && n.threadId && (n.count ?? 1) > 1) prefetch(`/threads/${n.threadId}?folderId=${folder.id}`);
+      if (threadMode && n.threadId && (n.count ?? 1) > 1) prefetch(`/threads/${n.threadId}?folderId=${folder.id}&preview=1`);
     }
   };
   /** j / k / Enter from the list: the opened row takes the keyboard focus, so Tab goes on into the message (not back to the top). */

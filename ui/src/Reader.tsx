@@ -565,7 +565,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   };
   // A conversation seen or hovered before shows instantly from the cache, then updates if anything changed.
   const load = (initial: boolean) => {
-    const path = `/threads/${threadId}?folderId=${folder.id}`;
+    const path = `/threads/${threadId}?folderId=${folder.id}&preview=1`;
     const cached = initial ? peek<ThreadItem[]>(path) : undefined;
     if (cached) apply(cached, true);
     return cload<ThreadItem[]>(path).then((list) => apply(list, initial && !cached)).catch((e) => setErr(e.message));

@@ -548,9 +548,14 @@ impl Core {
         Ok(())
     }
 
-    /// One conversation, oldest first, across the account of `folder_id` (so your own replies in Sent are part of it). Each
-    /// message carries the start of its text, which its row shows while it is closed.
-    pub async fn thread(&self, thread_id: &str, folder_id: Option<&str>) -> Result<Vec<ThreadMessage>, Error> {
+    /// One conversation, oldest first, across the account of `folder_id` (so your own replies in Sent are part of it). With
+    /// `preview`, each message carries [`Item::preview`], which its row shows while it is closed.
+    pub async fn thread(
+        &self,
+        thread_id: &str,
+        folder_id: Option<&str>,
+        preview: bool,
+    ) -> Result<Vec<ThreadMessage>, Error> {
         let Ok(tid) = thread_id.parse::<i64>() else {
             return Err(Error::Refused(Refusal::BadInput, "Invalid conversation".into()));
         };
@@ -573,7 +578,7 @@ impl Core {
         })
         .await?
         .map_err(|e| Error::Store(store::StoreError::from(e)))?;
-        if !list.is_empty() {
+        if preview && !list.is_empty() {
             self.add_previews(list.iter_mut().map(|m| &mut m.item)).await?;
         }
         Ok(list)
@@ -689,10 +694,12 @@ mod tests {
             .unwrap();
         let rows: Vec<_> = page.items.iter().map(|i| (i.id.as_str(), i.preview.as_deref().unwrap())).collect();
         assert_eq!(rows, want);
-        let thread = core.thread("1", Some("13")).await.unwrap();
+        let thread = core.thread("1", Some("13"), true).await.unwrap();
         let cards: Vec<_> = thread.iter().map(|m| (m.item.id.as_str(), m.item.preview.as_deref().unwrap())).collect();
         assert_eq!(cards, want);
         // not asked for: left out
+        let thread = core.thread("1", Some("13"), false).await.unwrap();
+        assert!(thread.iter().all(|m| m.item.preview.is_none()));
         let page = core.messages("13", ListQuery::default()).await.unwrap();
         assert!(page.items.iter().all(|i| i.preview.is_none()));
     }
