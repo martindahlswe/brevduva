@@ -152,3 +152,21 @@ test("events crossing midnight are cut to the day; very short ones still get a l
     ["late", 23 * c.HOUR, c.HOUR, 0, 1],
   ]);
 });
+
+test("an event over several days is one bar where the days beside it show it at the same height", () => {
+  const day = (id: string, from: string, to: string) => ev(from, to, { id, allDay: true });
+  const fair = day("fair", "2027-01-04", "2027-01-07"), off = day("off", "2027-01-05", "2027-01-06"), call = ev(iso(2027, 1, 4, 9), iso(2027, 1, 4, 10), { id: "call" });
+  // what began first stays on top, then the longest; those with a time come after
+  assert.deepEqual([call, off, fair].sort(c.inDayOrder).map((e) => e.id), ["fair", "off", "call"]);
+  const days = [[fair, call], [fair, off], [fair]];
+  assert.deepEqual([0, 1, 2].map((d) => c.joins(days, d, 0)), [{ before: false, after: true }, { before: true, after: true }, { before: true, after: false }]);
+  assert.deepEqual(c.joins(days, 1, 1), { before: false, after: false });
+  // at another height the day after: each its own
+  assert.deepEqual(c.joins([[fair], [off, fair]], 0, 0), { before: false, after: false });
+  assert.deepEqual(c.joins([[call], [call]], 0, 0), { before: false, after: false });
+});
+
+test("a place that is only a link is shown short; other places stay as they are", () => {
+  assert.deepEqual(c.linkPlace(" https://www.meet.example/office/ "), { url: "https://www.meet.example/office/", shown: "meet.example/office" });
+  for (const p of ["", "Room 4", "Room 4, https://meet.example/x", "javascript:alert(1)", "https://"]) assert.equal(c.linkPlace(p), null, p);
+});

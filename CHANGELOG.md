@@ -29,6 +29,14 @@ All notable changes to Brevduva are documented here. The format follows
   text index: they come from the messages kept on this computer. Signed and encrypted mail shows none.
 - In a conversation, closed messages are one quiet line each, so the open one stands out.
 - An invitation shows its title, time, place, people and answer under each other, with the buttons last.
+- The window for writing is calmer: From, To, Subject and the text are lines under each other instead of boxes, and the
+  line you write in turns blue. A plain-text message says so on one line.
+- Save, Send and Save draft are grey until there is something to save or send, and then stand out.
+- The calendar shows weekends in a soft tint, an event over several days as one bar, and only the start of an event where
+  the end doesn't fit. A place that is a link is short, with a Join button.
+- Tasks stand under Overdue, Today, This week, Later and No date. Completed ones are shown and hidden below the list.
+- Contacts: a tighter list, a shorter row of buttons (Export is under "…"), and a new contact starts without empty headings.
+- A few texts in the calendar that were always in English now follow your language.
 - In dark mode the chosen tab (Mail, Calendar…) is lighter than the others instead of darker.
 
 ### Fixed

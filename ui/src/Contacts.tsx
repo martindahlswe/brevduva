@@ -6,7 +6,7 @@ import { isMac, withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api, avatarColor, initials, recipientOf } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { EmptyState, IconButton, Skeleton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
+import { EmptyState, IconButton, Menu, Skeleton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
 import { FloatWindow, inFloat } from "./FloatWindow.tsx";
@@ -654,12 +654,12 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
         </div>
       </header>
       <div className="con-actions">
-        {card.emails[0] && <button className="btn primary con-write" title={withHint(t("Write to them"), hint("conWrite"))} onClick={() => onCompose(recipientOf(card.name, card.emails[0]!.value))}><Icon name="mail" size={15} /> <span>{t("Write to {name}", { name: card.name || card.emails[0].value })}</span></button>}
+        {card.emails[0] && <button className="btn primary con-write" title={withHint(t("Write to {name}", { name: card.name || card.emails[0].value }), hint("conWrite"))} onClick={() => onCompose(recipientOf(card.name, card.emails[0]!.value))}><Icon name="mail" size={15} /> <span>{t("Write")}</span></button>}
         {talk && person && email && <button className="btn" title={t("Open your Talk conversation with them, or start one")} onClick={() => messageInTalk(email, null, toast)}><Icon name="chat" size={15} /> {t("Message in Talk")}</button>}
         <VipStar card={card} />
         {!card.readOnly && <button className="btn" title={withHint(t("Edit"), hint("conEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>}
-        <button className="btn" title={t("Download this contact as a .vcf file")} onClick={onExport}><Icon name="download" size={15} /> {t("Export")}</button>
         {!card.readOnly && <IconButton icon="trash" label={t("Delete…")} danger size={15} className="con-delete" onClick={onDelete} />}
+        <Menu icon="more" iconOnly label={t("More")} items={[{ label: t("Export as .vcf"), icon: "download", onClick: onExport }]} />
       </div>
       <dl className="con-fields">
         {card.emails.map((e, i) => <Field key={`e${i}`} icon="mail" label={typeText(e.type) || t("Email")}><a href={`mailto:${e.value}`} onClick={(x) => { x.preventDefault(); onCompose(recipientOf(card.name, e.value)); }}>{e.value}</a></Field>)}
@@ -723,6 +723,8 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
   useEffect(() => { first.current?.focus(); }, []);
   // Esc, the backdrop and Close ask first when something was changed, like the composer does
   const changed = JSON.stringify(f) !== start || photo !== undefined;
+  // Save wakes up when there is something to save
+  const canSave = card ? changed : changed || !!cardToSave(f, card);
   const asking = useRef(false);
   const close = async () => {
     if (!changed) { onClose(); return; }
@@ -735,6 +737,9 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
   };
   const closeLive = useRef(close); closeLive.current = close;
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); closeLive.current(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
+
+  // what the picture is made of while there is no photo: nothing yet for a new contact
+  const namedBy = [f.given, f.family].filter(Boolean).join(" ") || f.org || f.emails[0]?.value || "";
 
   const save = async () => {
     setErr("");
@@ -755,7 +760,7 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
 
   /** `label` "Emails"; `remove` and `add` the buttons ("Remove email {n}", "Add email"), all translated. */
   const list = <K extends "emails" | "phones" | "urls">(key: K, label: string, remove: string, add: string, types: string[], input: string, placeholder: string) => (
-    <fieldset className="con-list-field">
+    <fieldset className={`con-list-field${f[key].length ? "" : " empty"}`}>
       <legend className="field-label">{label}</legend>
       {f[key].map((x, i) => (
         <div key={i} className="con-typed">
@@ -777,7 +782,8 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
         <div className="modal-body con-form">
           <div className="con-photo-edit">
             {shownPhoto ? <img className="con-photo" src={shownPhoto} alt={t("The contact's photo")} />
-              : <span className="avatar con-photo" style={{ background: avatarColor(f.emails[0]?.value || `${f.given} ${f.family}`.trim() || "?") }} aria-hidden>{initials([f.given, f.family].filter(Boolean).join(" ") || f.org || "?")}</span>}
+              : !namedBy ? <span className="avatar con-photo blank" aria-hidden><Icon name="users" size={26} /></span>
+              : <span className="avatar con-photo" style={{ background: avatarColor(f.emails[0]?.value || `${f.given} ${f.family}`.trim() || namedBy) }} aria-hidden>{initials(namedBy)}</span>}
             <div className="con-photo-buttons">
               <button type="button" className="btn sm" onClick={() => pickPhoto.current?.click()}><Icon name="image" size={14} /> {shownPhoto ? t("Change photo…") : t("Add photo…")}</button>
               {shownPhoto && <button type="button" className="btn sm ghost" onClick={() => setPhoto(null)}>{t("Remove photo")}</button>}
@@ -793,7 +799,7 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
           </div>
           {list("emails", t("Emails"), t("Remove email {n}"), t("Add email"), EMAIL_TYPES, "email", t("name@example.com"))}
           {list("phones", t("Phones"), t("Remove phone {n}"), t("Add phone"), PHONE_TYPES, "tel", "+46 70 123 45 67")}
-          <fieldset className="con-list-field">
+          <fieldset className={`con-list-field${f.addresses.length ? "" : " empty"}`}>
             <legend className="field-label">{t("Addresses")}</legend>
             {f.addresses.map((a, i) => {
               const upd = (p: Partial<Address>) => set({ addresses: f.addresses.map((y, j) => (j === i ? { ...y, ...p } : y)) });
@@ -831,8 +837,8 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
           )}
           {err && <div className="note error">{err}</div>}
         </div>
-        <div className="modal-foot"><span className="hint">{card || !books.find((b) => b.id === bookId) ? t("Saved to the address book on the server.") : t("Saved to {book} on the server.", { book: books.find((b) => b.id === bookId)!.name })}</span>
-          <div className="row"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={busy}>{busy ? t("Saving…") : t("Save")}</button></div>
+        <div className="modal-foot"><span />
+          <div className="row"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={busy || !canSave}>{busy ? t("Saving…") : t("Save")}</button></div>
         </div>
     </FloatWindow>
   );

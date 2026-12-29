@@ -8,6 +8,9 @@
 .cal-toggle input { margin: 0; }
 .cal-toggle .icon { color: var(--c-muted); }
 .cal-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+/* a ticked calendar's box has its colour already: its swatch shows only beside an empty one (the menu's Colour… opens it) */
+.cal-toggle { position: relative; }
+.cal-toggle > input:checked + .cal-swatch:not(:focus-within) { position: absolute; left: 14px; opacity: 0; pointer-events: none; }
 .cal-swatch.lg { width: 14px; height: 14px; border-radius: 4px; margin-top: 5px; }
 
 /* the small month */
@@ -52,9 +55,13 @@
 .tg-event:hover { background: color-mix(in srgb, var(--ev) 26%, var(--c-bg)); }
 .tg-event.sel { box-shadow: 0 0 0 2px var(--ev); z-index: 2; }
 .tg-event b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* the time stays readable on the tinted chip in dark themes too, and is never cut off: it wraps instead */
+/* the time stays readable on the tinted chip in dark themes too, and is never cut off: a narrow column shows only the start */
 .tg-event span { color: color-mix(in srgb, var(--c-text) 88%, var(--c-bg)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tg-event .tg-when { white-space: normal; text-overflow: clip; font-variant-numeric: tabular-nums; }
+.tg-event { container-type: inline-size; }
+.tg-event .tg-when { text-overflow: clip; font-variant-numeric: tabular-nums; } .tg-event .tg-from { display: none; }
+@container (max-width: 74px) { .tg-event .tg-until { display: none; } .tg-event .tg-from { display: inline; } }
+@container (max-width: 34px) { .tg-event .tg-when { display: none; } }
+:is(.tg-day, .tg-allday-cell, .tg-col).weekend { background-color: var(--c-surface); }
 .tg-event b { display: flex; align-items: center; gap: 4px; }
 .tg-event .tg-title { flex: 1; min-width: 0; color: inherit; }
 .tg-event.maybe, .ev-chip.maybe { outline: 1.5px dashed var(--ev); outline-offset: -1.5px; border-left-color: transparent; background: color-mix(in srgb, var(--ev) 9%, var(--c-bg)); }
@@ -69,6 +76,11 @@
 .ev-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ev); flex: none; }
 .ev-chip.allday { background: color-mix(in srgb, var(--ev) 18%, var(--c-bg)); }
 .ev-chip.allday::before { display: none; }
+/* several days: one bar, over the line between the days, with its title on the first */
+.ev-chip.allday.goes-on { margin-right: -6px; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.ev-chip.allday.from-before { margin-left: -5px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.ev-chip.from-before .ev-title { visibility: hidden; }
+.tg-allday-cell .ev-chip.goes-on { margin-right: -3px; } .tg-allday-cell .ev-chip.from-before { margin-left: -2px; }
 .ev-chip:hover { background: color-mix(in srgb, var(--ev) 26%, var(--c-bg)); }
 .ev-chip.sel { box-shadow: 0 0 0 2px var(--ev); }
 .ev-time { color: color-mix(in srgb, var(--c-text) 80%, var(--c-bg)); font-variant-numeric: tabular-nums; flex: none; }
@@ -108,22 +120,25 @@ body.ev-dragging, body.ev-dragging * { cursor: grabbing !important; user-select:
 
 /* one event */
 .cal-panel { width: var(--cal-panel-w, 340px); max-width: 60vw; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--c-border); background: var(--c-bg); min-height: 0; }
-.cal-panel-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 10px 12px 18px; border-bottom: 1px solid var(--c-border); }
+.cal-panel-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 10px 2px 18px; }
 .cal-panel-head h2 { flex: 1; margin: 0; font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .cal-panel-body { flex: 1; overflow-y: auto; padding: 14px 18px; display: grid; gap: 12px; align-content: start; }
 .cal-fact { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; }
 .cal-fact .icon { color: var(--c-muted); margin-top: 2px; flex: none; }
+.cal-fact > span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .cal-fact a { color: var(--c-primary); text-decoration: none; } .cal-fact a:hover { text-decoration: underline; }
 .cal-desc { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; padding-top: 10px; border-top: 1px solid var(--c-border); }
 .cal-people { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--c-border); }
 .cal-person { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .cal-person > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-panel-foot .btn.danger:not(:hover) { color: var(--c-text); }
 .cal-panel-foot { display: flex; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--c-border); }
 
 /* the editor */
 .cal-editor { width: min(560px, 100%); }
 .cal-editor .modal-foot .row { flex: none; flex-wrap: nowrap; }
 .cal-form { gap: 12px; }
-.cal-when { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.cal-when { display: grid; gap: 8px; }
+.cal-when > .field { grid-template-columns: 64px 1fr; align-items: center; }
 .cal-dt { display: flex; gap: 6px; }
 .cal-dt input { min-width: 0; flex: 1; }
 /* the date and the time (TimePicker.tsx) wrap onto two lines where a 12-hour time does not fit beside the date */
@@ -163,7 +178,6 @@ body.ev-dragging, body.ev-dragging * { cursor: grabbing !important; user-select:
 
 @media (max-width: 900px) {
   .cal-panel { position: fixed; z-index: 70; right: 0; top: var(--header-h); bottom: 0; width: min(380px, 100%); box-shadow: var(--shadow-lg); }
-  .cal-when { grid-template-columns: 1fr; }
   .agenda-time { width: 92px; }
 }
 .cal-answer { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r); background: var(--c-surface); border: 1px solid var(--c-border); }

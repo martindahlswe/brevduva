@@ -1,7 +1,7 @@
 /* Contacts (Contacts.tsx): the address books in the sidebar, the list and the card side by side. Colours come from the same
    tokens as the rest of the app, so themes apply here too. */
 
-.con-book { gap: 2px; padding-left: 8px; }
+.con-book { gap: 2px; }
 .con-check { display: grid; place-items: center; width: 28px; height: 28px; flex: none; cursor: pointer; border-radius: var(--r); }
 .con-check:hover { background: var(--c-hover); }
 .con-check input { margin: 0; }
@@ -13,15 +13,14 @@
 .con-list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--c-border); }
 .con-note { margin: 8px 10px 0; font-size: 12.5px; }
 .con-rows { flex: 1; overflow-y: auto; padding: 4px 6px 12px; outline: none; }
-.con-letter { position: sticky; top: 0; z-index: 1; background: var(--c-bg); padding: 8px 10px 4px; font-size: 11.5px; font-weight: 600; color: var(--c-muted); letter-spacing: .04em; }
-.con-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--r); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.con-letter { position: sticky; top: 0; z-index: 1; background: var(--c-bg); padding: 4px 10px 2px; font-size: 11.5px; font-weight: 600; color: var(--c-muted); letter-spacing: .04em; }
+.con-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 4px 8px; border: 0; border-radius: var(--r); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .con-row:hover { background: var(--c-hover); }
 .con-row.active { background: var(--c-accent-soft); }
 .con-row:focus-visible { outline: 2px solid var(--c-primary); outline-offset: -2px; }
 .con-row-text { display: grid; min-width: 0; }
 .con-row-name, .con-row-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .con-row-name { font-weight: 500; font-size: 13.5px; }
-.con-row.active .con-row-name { color: var(--c-primary); }
 .con-row-sub { font-size: 12.5px; color: var(--c-muted); }
 .con-loading .skeleton { height: 40px; margin: 8px 10px; }
 .con-detail-loading { width: min(360px, 80%); }
@@ -43,7 +42,8 @@
 .con-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
 .con-actions .con-delete { align-self: center; }
 .con-fields { margin: 0; display: grid; gap: 2px; }
-.con-field { display: grid; grid-template-columns: 22px 110px minmax(0, 1fr); align-items: baseline; gap: 4px 8px; padding: 8px 0; border-top: 1px solid var(--c-border); }
+.con-field { display: grid; grid-template-columns: 22px 110px minmax(0, 1fr); align-items: baseline; gap: 4px 8px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--c-border) 60%, transparent); }
+.con-field a { color: var(--c-primary); text-decoration: none; } .con-field a:hover { text-decoration: underline; }
 .con-field .icon { color: var(--c-muted); align-self: start; margin-top: 2px; }
 .con-field dt { color: var(--c-muted); font-size: 13px; }
 .con-field dd { margin: 0; overflow-wrap: anywhere; }
@@ -53,6 +53,10 @@
 .con-form { gap: 12px; }
 .con-list-field { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
 .con-list-field legend { margin-bottom: 6px; padding: 0; }
+/* nothing added yet: its "Add …" button says what it is, so the heading is only for screen readers */
+.con-list-field.empty { justify-self: start; }
+.con-list-field.empty legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.con-photo.blank { background: var(--c-hover); color: var(--c-muted); }
 .con-typed { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 6px; align-items: start; }
 .con-address { display: grid; gap: 6px; }
 .con-address-grid { grid-template-columns: 1fr 2fr; margin-left: 116px; margin-right: 38px; gap: 6px; }
@@ -61,7 +65,7 @@
 .con-back { display: none; }
 
 /* groups: under their address book in the sidebar, a heading over the list when one is open, chips on the card and in the editor */
-.con-groups { display: grid; gap: 1px; margin: 1px 0 4px; padding-left: 30px; }
+.con-groups { display: grid; gap: 1px; margin: 1px 0 4px; padding-left: 22px; }
 .con-groups .con-group { height: 30px; gap: 8px; padding: 0 8px; font-size: 13px; font-weight: 450; }
 .con-groups .con-group.active { font-weight: 500; }
 .con-group-head { display: grid; gap: 2px 10px; grid-template-columns: minmax(0, 1fr); padding: 12px 12px 10px; border-bottom: 1px solid var(--c-border); }

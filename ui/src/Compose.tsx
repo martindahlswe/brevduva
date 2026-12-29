@@ -26,7 +26,7 @@ import { WritingPanel, writingMenu, type WriteAction } from "./WritingHelp.tsx";
 
 export type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { fmtTime } from "./format.ts";
-import { N_, serverText, t, useLang } from "./i18n.ts";
+import { N_, serverText, t, tNode, useLang } from "./i18n.ts";
 import { FloatWindow, useNarrow } from "./FloatWindow.tsx";
 import { openWindow } from "./popout.ts";
 import { signaturePlain } from "./htmlSignature.ts";
@@ -135,6 +135,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const [readReceipt, setReadReceipt] = useState(() => init.readReceipt ?? getPref("readReceipt"));
   const [followUp, setFollowUp] = useState<FollowUpChoice | null>(init.followUp ?? null);
   const [pickFollowUp, setPickFollowUp] = useState(false);
+  // Save draft is quiet until something here differs from what was last saved with it
+  const [changed, setChanged] = useState(init.carried?.edited ?? false);
 
   // ---- signing and encryption ----
   const memory = (id: string): SecurityChoice => { try { return JSON.parse(localStorage.getItem(`ncmail.sec.${id}`) ?? "null") ?? { sign: false, encrypt: false, protocol: "smime" }; } catch { return { sign: false, encrypt: false, protocol: "smime" }; } };
@@ -200,7 +202,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     });
     return chain.current;
   };
-  const touch = () => { dirty.current = true; edited.current = true; timer.run(saveDraft); };
+  const touch = () => { dirty.current = true; edited.current = true; setChanged(true); timer.run(saveDraft); };
   useEffect(() => { timer.open(); return () => timer.close(); }, [timer]);
 
   // Address fields: a chip can be moved between them from its menu, or dragged (Cc and Bcc show up while a chip is dragged).
@@ -247,7 +249,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     if (!hasContent()) { setStatus(t("Nothing to save yet")); return; }
     const l = latest.current;
     dirty.current = true; await saveDraft();
-    if (!dirty.current && draftUid.current && draftAccount.current) { kept.current = { uid: draftUid.current, account: draftAccount.current, l }; edited.current = false; }
+    if (!dirty.current && draftUid.current && draftAccount.current) { kept.current = { uid: draftUid.current, account: draftAccount.current, l }; edited.current = false; setChanged(false); }
   };
   // Back to the kept version: nothing to do if autosave has not replaced it yet, otherwise it is saved again over the autosaved copy.
   const restoreKept = async () => {
@@ -406,6 +408,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     setSec(next);
   };
 
+  // a reply or a forward nobody has written in yet is worth keeping too
+  const draftToSave = changed || (!kept.current && !!(to || cc || bcc || subject || atts.length));
   const invalid = recipients.filter((r) => !r.valid);
   const canSend = !busy && !!sender && parseRecipients(to).length > 0 && !uploading && !secProblem;
 
@@ -576,7 +580,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               <select aria-label={t("From")} value={identityId} onChange={(e) => changeSender(e.target.value)}>
                 {senders.map(({ account, identity }) => (
                   <option key={identity.id} value={identity.id}>
-                    {identity.name} &lt;{identity.email}&gt;{identity.isDefault ? ` ${t("(default)")}` : ""}{accounts.length > 1 ? ` · ${account.name}` : ""}
+                    {identity.name} &lt;{identity.email}&gt;{accounts.length > 1 ? ` · ${account.name}` : ""}
                   </option>
                 ))}
               </select>
@@ -585,8 +589,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           </div>
           <div className="rcpt-row">
             <span className="hint">{t("To")}</span>
-            <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
-              <div style={{ flex: 1, minWidth: 0 }}><RecipientInput {...fieldProps("To")} autoFocus={!init.to} /></div>
+            <div className="rcpt-to">
+              <div><RecipientInput {...fieldProps("To")} autoFocus={!init.to} /></div>
               {!showCc && !chipDragging && <button type="button" className="btn sm ghost" onClick={() => setShowCc(true)}>{t("Cc / Bcc")}</button>}
             </div>
           </div>
@@ -600,9 +604,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           {plain ? (
             <div className="editor plain">
               <div className="plain-bar">
-                <span className="hint">{t("Plain text: sent as you type it, without fonts, colours or pictures.")}</span>
-                <span className="tb-grow" />
-                <button type="button" className="btn sm ghost" onClick={() => switchFormat(false)}>{t("Use rich text")}</button>
+                <span className="hint">{tNode("{plain} · no fonts, colours or pictures", { plain: <b>{t("Plain text")}</b> })}</span>
+                <button type="button" className="btn sm" onClick={() => switchFormat(false)}>{t("Use rich text")}</button>
               </div>
               <textarea ref={plainRef} className="plain-body" aria-label={t("Message")} defaultValue={plainStart} spellCheck onInput={edit} />
             </div>
@@ -693,7 +696,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             ]} />
           </div>
           <div className="row">
-            <button type="button" className="btn ghost" title={withHint(t("Save draft"), hintFor("saveDraft"))} onClick={saveNow}>{t("Save draft")}</button>
+            <button type="button" className="btn ghost" disabled={!draftToSave} title={withHint(t("Save draft"), hintFor("saveDraft"))} onClick={saveNow}>{t("Save draft")}</button>
             <button type="button" className="btn ghost icon danger" onClick={discard} title={t("Delete draft…")} aria-label={t("Delete draft…")}><Icon name="trash" size={16} /></button>
           </div>
         </div>

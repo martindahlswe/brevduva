@@ -93,9 +93,9 @@ export const fmtStamp = (d: Date, now = new Date()) =>
 /** An event within one day: "Thursday 31 December, 13:00–14:00", with the year when it is another one than now. */
 export const fmtDayTimes = (a: Date, b: Date | null, now = new Date()) =>
   `${thisYear(a, now) ? dtf({ weekday: "long", day: "numeric", month: "long" }).format(a) : fmtLongDay(a)}, ${b && +b !== +a ? fmtTimeRange(a, b) : fmtTime(a)}`;
-/** "7–13 December 2026", "30 Nov – 6 Dec 2026" or the month-first forms. */
+/** "7–13 December 2026", "30 November – 6 December 2026", "28 Dec 2026 – 3 Jan 2027" (two years: short) or the month-first forms. */
 export const fmtDayRange = (a: Date, b: Date) => {
-  const f = dtf({ day: "numeric", month: "long", year: "numeric" });
+  const f = dtf({ day: "numeric", month: a.getFullYear() === b.getFullYear() ? "long" : "short", year: "numeric" });
   try { return f.formatRange(a, b); } catch { return `${f.format(a)} – ${f.format(b)}`; }
 };
 /** Any other shape, through the same convention. */

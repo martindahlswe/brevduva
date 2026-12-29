@@ -93,6 +93,23 @@ export function titleOf(view: View, anchor: Date): string {
   const [a, b] = rangeOf(view, anchor), last = addDays(b, -1);
   return fmtDayRange(a, last);
 }
+/** The order events are listed in within a day: all-day ones first, what began first above, the longest of those first. */
+export const inDayOrder = (a: CalEvent, b: CalEvent) =>
+  Number(b.allDay) - Number(a.allDay) || +startOf(a) - +startOf(b) || (a.allDay ? +endOf(b) - +endOf(a) : 0);
+/**
+ * Whether an all-day event goes on from the day before, and to the day after, as one bar: `days` lists what each day of a
+ * row shows, in order; it does when the neighbouring day shows it at the same height.
+ */
+export function joins(days: CalEvent[][], day: number, at: number): { before: boolean; after: boolean } {
+  const e = days[day]![at]!;
+  const same = (d: number) => e.allDay && days[d]?.[at]?.id === e.id;
+  return { before: same(day - 1), after: same(day + 1) };
+}
+/** A place that is only a link, as it is shown: "meet.example/office". Anything else: null. */
+export function linkPlace(place: string): { url: string; shown: string } | null {
+  const url = place.trim();
+  return /^https?:\/\/[^\s/]+\S*$/i.test(url) ? { url, shown: url.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "") } : null;
+}
 /** When an event is, in words: "Monday 7 December 2026, 14:00–15:00", "… · all day", or from one day to another. */
 export function whenText(e: CalEvent): string {
   const s = startOf(e), en = endOf(e);

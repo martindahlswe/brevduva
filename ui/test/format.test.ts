@@ -98,3 +98,10 @@ test("a year is written only when it is another one than now", () => {
   assert.equal(plain(f.fmtDayTimes(mon, mon, next)), "Monday, 7 December 2026, 14:05");
   setLangOverride(null);
 });
+
+test("days in two different years are written short", () => {
+  setLangOverride("en");
+  setPref("dateStyle", "24h");
+  assert.equal(f.fmtDayRange(new Date(2026, 11, 28), new Date(2027, 0, 3)).replace(/[\u2009\u202f\u00a0]/g, " "), "28 Dec 2026 – 3 Jan 2027");
+  setLangOverride(null);
+});
