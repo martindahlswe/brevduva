@@ -10,6 +10,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 - Deleting a message without a connection said it was deleted forever, although it was moved to Trash. The same could
   happen with a connection on some mail servers.
+- Mac: opening Brevduva when it already ran, by a mail link for example, could now and then take three seconds and start a
+  second copy, as macOS didn't tell the running copy that all had been sent.
 
 ## [1.8.2] - 2026-12-29
 
