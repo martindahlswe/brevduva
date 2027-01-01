@@ -12,6 +12,11 @@ All notable changes to Brevduva are documented here. The format follows
   updates, making Brevduva the default mail app, the icon in the system tray, reloading the window, the logs and data
   folders, Brevduva on GitHub, the open-source licences, and Quit.
 
+### Changed
+
+- The phone layout has no row of menus (File, Edit, View…) above it on Linux and Windows, which leaves more room for your
+  mail. In a wider window the menus are there as before.
+
 ## [1.9.0] - 2027-01-01
 
 ### Added
