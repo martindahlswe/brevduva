@@ -2185,6 +2185,7 @@ mod tests {
     /// left behind (Linux and Windows).
     #[test]
     fn the_phone_layout_has_no_menu_bar() {
+        use super::{has_menu_bar, PHONE_WIDTH};
         assert!(!has_menu_bar(360, 1.0));
         assert!(!has_menu_bar(560, 1.0));
         assert!(has_menu_bar(561, 1.0));
