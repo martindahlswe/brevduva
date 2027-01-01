@@ -489,6 +489,31 @@ fn toggle_menu(webview: tauri::WebviewWindow) {
     let _ = if webview.is_menu_visible().unwrap_or(true) { webview.hide_menu() } else { webview.show_menu() };
 }
 
+/// The widest window with the page's phone layout, in points (ui/src/phone.tsx PHONE).
+const PHONE_WIDTH: f64 = 560.0;
+
+/// Whether the main window has its menu bar (File, Edit, …), by its width in pixels: not in the phone layout, which has
+/// everything needed on the page and no height to spare. The menus' shortcuts work all the same.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn has_menu_bar(width: u32, scale: f64) -> bool {
+    f64::from(width) / scale > PHONE_WIDTH
+}
+
+/// Shows or hides the main window's menu bar for the width it has now (Windows, Linux; a Mac's isn't in the window).
+#[allow(unused_variables)]
+fn fit_menu_bar(app: &AppHandle) {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(w) = app.get_webview_window(MAIN) {
+        if let (Ok(size), Ok(scale), Ok(shown)) = (w.inner_size(), w.scale_factor(), w.is_menu_visible()) {
+            // (a minimized window on Windows has no width)
+            let wanted = size.width == 0 || has_menu_bar(size.width, scale);
+            if wanted != shown {
+                let _ = if wanted { w.show_menu() } else { w.hide_menu() };
+            }
+        }
+    }
+}
+
 /// What the menu bar icon shows: each Inbox's unread count and the meetings until the end of tomorrow (the main
 /// window's page only, not a message written in a window of its own).
 #[tauri::command]
@@ -1326,6 +1351,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     traffic_lights_for(&window.as_ref().window());
     let_page_open_windows(&window);
     trim_context_menu(&window);
+    fit_menu_bar(app);
     apply_look(app);
     Ok(())
 }
@@ -1687,6 +1713,8 @@ fn set_language(app: AppHandle, lang: String) {
             Ok(menu) => {
                 let _ = handle.set_menu(menu);
                 menu_roles(&handle);
+                // (a new menu comes showing)
+                fit_menu_bar(&handle);
             }
             Err(e) => eprintln!("[shell] could not remake the menu: {e}"),
         }
@@ -1954,7 +1982,12 @@ fn main() {
                 return;
             }
             match event {
-                WindowEvent::Moved(_) | WindowEvent::Resized(_) => note_bounds(window),
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if let WindowEvent::Resized(_) = event {
+                        fit_menu_bar(window.app_handle());
+                    }
+                    note_bounds(window);
+                }
                 // a certificate saved meanwhile counts at once, as under Electron
                 WindowEvent::Focused(true) => {
                     if let Some(tx) = &*window.app_handle().state::<Shared>().to_backend.lock().unwrap() {
@@ -2150,6 +2183,21 @@ mod tests {
 
     /// The right-click menu never starts or ends with a separator, nor shows two in a row, whatever the browser's items
     /// left behind (Linux and Windows).
+    #[test]
+    fn the_phone_layout_has_no_menu_bar() {
+        use super::{has_menu_bar, PHONE_WIDTH};
+        assert!(!has_menu_bar(360, 1.0));
+        assert!(!has_menu_bar(560, 1.0));
+        assert!(has_menu_bar(561, 1.0));
+        // in points, not pixels: a Poco F1's 1080 pixels at 300 % and at 250 %
+        assert!(!has_menu_bar(1080, 3.0));
+        assert!(!has_menu_bar(1080, 2.5));
+        assert!(has_menu_bar(1080, 1.0));
+        // the page turns to its phone layout at the same width
+        let page = include_str!("../../ui/src/phone.tsx");
+        assert!(page.contains(&format!("PHONE = \"(max-width: {PHONE_WIDTH}px)\"")));
+    }
+
     #[test]
     fn right_click_menus_lose_stray_separators() {
         use super::separators_to_drop as drop;
