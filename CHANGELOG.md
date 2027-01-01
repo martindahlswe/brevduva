@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Linux: two more ways for another program on the same computer to cut Brevduva's connection to the desktop, and so stop
+  its notifications, are closed (the package zbus is updated to 5.19.3).
+
 ## [1.8.3] - 2027-01-01
 
 ### Fixed
