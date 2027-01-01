@@ -98,5 +98,12 @@ export const fmtDayRange = (a: Date, b: Date) => {
   const f = dtf({ day: "numeric", month: a.getFullYear() === b.getFullYear() ? "long" : "short", year: "numeric" });
   try { return f.formatRange(a, b); } catch { return `${f.format(a)} – ${f.format(b)}`; }
 };
+/** Days without their year, for a narrow title: "29–31 December", "30 Dec – 1 Jan". */
+export const fmtDaysOnly = (a: Date, b: Date) => {
+  const f = dtf({ day: "numeric", month: a.getMonth() === b.getMonth() ? "long" : "short" });
+  // (a range over New Year would say both years)
+  if (a.getFullYear() !== b.getFullYear()) return `${f.format(a)} – ${f.format(b)}`;
+  try { return f.formatRange(a, b); } catch { return `${f.format(a)} – ${f.format(b)}`; }
+};
 /** Any other shape, through the same convention. */
 export const fmtWith = (d: Date, opts: Intl.DateTimeFormatOptions) => joinComma(dtf(opts), d);

@@ -17,7 +17,7 @@ import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
-import { HOUR, REMINDERS, type CalEvent, addDays, atWall, endOf, fmtSince, hm, inDayOrder, isZone, joins, layoutDay, linkPlace, myZone, parseDay, rangeOf, reminderText, repeatText, sameDay, sod, sow, startOf, titleOf, wallIn, whenText, ymd, zoneList, type View } from "./calendarDates.ts";
+import { HOUR, REMINDERS, type CalEvent, addDays, atWall, endOf, fmtSince, hm, inDayOrder, isZone, joins, layoutDay, linkPlace, myZone, parseDay, rangeOf, phoneView, reminderText, repeatText, sameDay, shortTitleOf, sod, sow, startOf, stepFrom, titleOf, wallIn, whenText, ymd, zoneList, type View } from "./calendarDates.ts";
 import { refreshSubscription, renameSubscription, subscribe, unsubscribe, unsubscribeQuestion } from "./Subscriptions.tsx";
 import { fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtTime, fmtTimeRange, fmtWeekday, fmtWith } from "./format.ts";
 import { FreeBusy } from "./FreeBusy.tsx";
@@ -28,6 +28,7 @@ import { daysBetween, mayDrag, moveBody, moveByDays, moveDates, moveTimed, other
 import { setLastUndo } from "./undoStack.ts";
 import { N_, serverText, t, tn, tNode, useLang } from "./i18n.ts";
 import { TimePicker } from "./TimePicker.tsx";
+import { PhoneBar, usePhone, usePhoneSearch } from "./phone.tsx";
 import { MeetingPrep } from "./MeetingPrep.tsx";
 
 /**
@@ -48,7 +49,7 @@ type Scope = "occurrence" | "following" | "series";
 // dates, time zones, the views' ranges and an event's time and repeat in words: calendarDates.ts
 const STATUS_TEXT: Record<string, string> = { ACCEPTED: N_("Going"), DECLINED: N_("Not going"), TENTATIVE: N_("Maybe"), "NEEDS-ACTION": N_("No answer"), DELEGATED: N_("Delegated") };
 
-const VIEW_NAMES: Record<View, string> = { day: N_("Day"), week: N_("Week"), month: N_("Month"), year: N_("Year"), agenda: N_("Agenda") };
+const VIEW_NAMES: Record<View, string> = { day: N_("Day"), three: N_("3 days"), week: N_("Week"), month: N_("Month"), year: N_("Year"), agenda: N_("Agenda") };
 const VIEW_KEY = "ncmail.cal.view";
 const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return v === "day" || v === "month" || v === "year" || v === "agenda" ? v : "week"; };
 
@@ -62,7 +63,9 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   const nc = useNc();
   const lang = useLang();
   const askConversation = useAskAboutConversation();
-  const [view, setViewState] = useState<View>(savedView);
+  const phone = usePhone();
+  const [chosen, setViewState] = useState<View>(savedView);
+  const view = phone ? phoneView(chosen) : chosen; // (what is chosen on a phone is kept as its week or month)
   const setView = (v: View) => { setViewState(v); localStorage.setItem(VIEW_KEY, v); };
   const [anchor, setAnchor] = useState(() => sod(new Date()));
   const [calendars, setCalendars] = useState<CalInfo[] | null>(null);
@@ -112,8 +115,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     setCalendars((l) => l?.map((x) => (x.id === c.id ? { ...x, enabled: !x.enabled } : x)) ?? l);
     await api(`/dav/collections/${c.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !c.enabled }) }).catch((e) => toast({ kind: "error", message: e.message }));
   };
-  const step = (dir: number) => setAnchor((a) => (view === "day" ? addDays(a, dir) : view === "week" ? addDays(a, 7 * dir) : view === "month" ? new Date(a.getFullYear(), a.getMonth() + dir, 1)
-    : view === "year" ? new Date(a.getFullYear() + dir, 0, 1) : addDays(a, 30 * dir)));
+  const step = (dir: number) => setAnchor((a) => stepFrom(view, a, dir));
   const writable = (calendars ?? []).filter((c) => c.enabled && !c.readOnly);
   const newAt = (start: Date, allDay = false) => {
     if (!writable.length) { toast({ kind: "error", message: calendars?.length ? t("None of the shown calendars can be written to.") : t("Connect a calendar first.") }); return; }
@@ -312,6 +314,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   // search: the events loaded for the range on screen, by title, place and notes; shown as a list while there is a query
   const [q, setQ] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
+  const openSearch = usePhoneSearch(() => setQ(""));
   const found = useMemo(() => {
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return null;
@@ -413,6 +416,12 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       </nav>
       <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize calendar list")} />
       <main className="cal-main" aria-label={t("Calendar")} onContextMenu={onMenu}>
+        <PhoneBar title={shortTitleOf(view, anchor)} menu={[{ label: t("Search events"), icon: "search", onClick: openSearch }, { label: t("Refresh"), icon: "refresh", disabled: loading, onClick: refresh }]}>
+          <IconButton icon="calendar" size={20} label={t("Today")} onClick={() => setAnchor(sod(new Date()))} />
+          <IconButton icon="left" size={20} label={t("Previous")} onClick={() => step(-1)} />
+          <IconButton icon="right" size={20} label={t("Next")} onClick={() => step(1)} />
+        </PhoneBar>
+        {phone && writable.length > 0 && <button className="fab" title={t("New event")} aria-label={t("New event")} onClick={newEvent}><Icon name="plus" size={22} /></button>}
         <div className="cal-toolbar">
           <button className="btn sm" onClick={() => setAnchor(sod(new Date()))}>{t("Today")}</button>
           <IconButton icon="left" label={t("Previous")} onClick={() => step(-1)} />
@@ -420,7 +429,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
           <h1 className="cal-title">{titleOf(view, anchor)}</h1>
           <span className="cal-spacer" />
           <div className="seg" role="group" aria-label={t("View")}>
-            {(["day", "week", "month", "year", "agenda"] as View[]).map((v) => <button key={v} className={view === v ? "on" : ""} aria-pressed={view === v} onClick={() => setView(v)}>{t(VIEW_NAMES[v])}</button>)}
+            {((phone ? ["day", "three", "month", "agenda"] : ["day", "week", "month", "year", "agenda"]) as View[]).map((v) => <button key={v} className={view === v ? "on" : ""} aria-pressed={view === v} onClick={() => setView(v === "three" ? "week" : v)}>{t(VIEW_NAMES[v])}</button>)}
           </div>
         </div>
         {errors.length > 0 && (
@@ -446,7 +455,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
         ) : view === "agenda" ? (
           <Agenda from={from} to={to} events={events} meet={meetIds} onOpen={setSelected} />
         ) : (
-          <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, i) => addDays(from, i))} events={events} meet={meetIds} selectedId={selected?.id} onOpen={setSelected} onNew={newAt} drag={drag.view} onDrag={drag.start} />
+          <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: view === "three" ? 3 : 7 }, (_, i) => addDays(from, i))} events={events} meet={meetIds} selectedId={selected?.id} onOpen={setSelected} onNew={newAt} drag={drag.view} onDrag={drag.start} />
         )}
       </main>
       {tools && createPortal(

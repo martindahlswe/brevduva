@@ -3,7 +3,7 @@
  * another time zone, the range and heading of each view, an event's time and repeat in words, and where timed events sit
  * in a day's column. No DOM here, so the tests run it as it is (ui/test/calendarDates.test.ts).
  */
-import { fmtDayRange, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange } from "./format.ts";
+import { fmtDayRange, fmtDaysOnly, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange, fmtWith } from "./format.ts";
 import { describeRule } from "./repeat.ts";
 import { N_, t, tn } from "./i18n.ts";
 
@@ -23,7 +23,10 @@ export interface CalEvent {
   /** you organize it (one of your addresses is its organizer) */
   isOrganizer?: boolean;
 }
-export type View = "day" | "week" | "month" | "year" | "agenda";
+/** "three": three days from the chosen one, a phone's week (phoneView). */
+export type View = "day" | "three" | "week" | "month" | "year" | "agenda";
+/** The view a phone shows for the chosen one: seven days and twelve months side by side have no room there. */
+export const phoneView = (v: View): View => (v === "week" ? "three" : v === "year" ? "month" : v);
 
 /** The reminders the event editor offers (minutes before the start; null: none). Labels are shown with t(). */
 export const REMINDERS: { value: number | null; label: string }[] = [
@@ -80,6 +83,7 @@ export const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear()
 /** The days a view shows around a day: [first, the day after the last). */
 export function rangeOf(view: View, anchor: Date): [Date, Date] {
   if (view === "day") return [sod(anchor), addDays(anchor, 1)];
+  if (view === "three") return [sod(anchor), addDays(anchor, 3)];
   if (view === "week") return [sow(anchor), addDays(sow(anchor), 7)];
   if (view === "month") { const first = sow(new Date(anchor.getFullYear(), anchor.getMonth(), 1)); return [first, addDays(first, 42)]; }
   if (view === "year") return [new Date(anchor.getFullYear(), 0, 1), new Date(anchor.getFullYear() + 1, 0, 1)];
@@ -93,6 +97,18 @@ export function titleOf(view: View, anchor: Date): string {
   const [a, b] = rangeOf(view, anchor), last = addDays(b, -1);
   return fmtDayRange(a, last);
 }
+/** The same for a phone's title bar, where there is room for a few words: no year but this view's month. */
+export function shortTitleOf(view: View, anchor: Date): string {
+  if (view === "day") return fmtWith(anchor, { weekday: "short", day: "numeric", month: "long" });
+  if (view === "month" || view === "year") return titleOf(view, anchor);
+  if (view === "agenda") return t("From {date}", { date: fmtWith(anchor, { day: "numeric", month: "long" }) });
+  const [a, b] = rangeOf(view, anchor);
+  return fmtDaysOnly(a, addDays(b, -1));
+}
+/** How far the arrows go: a day, three, a week, a month, a year, or the agenda's 30 days. */
+export const stepFrom = (view: View, a: Date, dir: number): Date =>
+  view === "month" ? new Date(a.getFullYear(), a.getMonth() + dir, 1) : view === "year" ? new Date(a.getFullYear() + dir, 0, 1)
+  : addDays(a, { day: 1, three: 3, week: 7, agenda: 30 }[view] * dir);
 /** The order events are listed in within a day: all-day ones first, what began first above, the longest of those first. */
 export const inDayOrder = (a: CalEvent, b: CalEvent) =>
   Number(b.allDay) - Number(a.allDay) || +startOf(a) - +startOf(b) || (a.allDay ? +endOf(b) - +endOf(a) : 0);

@@ -39,7 +39,8 @@ import { useActions, useHints } from "./commands.ts";
 import { withHint } from "./shortcuts.ts";
 import { mailActs, menuAt } from "./mailActs.ts";
 import { secondClick, type RowClick } from "./listInput.ts";
-import { openMessageWindow, ownWindows } from "./popout.ts";
+import { openMessageWindow, ownWindows as separateWindows } from "./popout.ts";
+import { PhoneBar, usePhone } from "./phone.tsx";
 import { listWaitsForSplit } from "./splitStore.ts";
 import { useVips, vipMenuItem, VIP_FOLDER } from "./vips.tsx";
 import { fmtNumber, serverText, t, tn, tNode, useLang } from "./i18n.ts";
@@ -267,7 +268,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [hintDone, setHintDone] = usePref("splitHintDone");
   const { labels: allLabels } = useLabels(folder.accountId);
   const [pickRows, setPickRows] = useState<MessageItem[] | null>(null);
-  const [layout, setLayout] = usePref("listLayout");
+  const phone = usePhone();
+  const ownWindows = separateWindows && !phone; // (a phone shows one window at a time)
+  const [layoutPref, setLayout] = usePref("listLayout");
+  const layout = phone && layoutPref === "table" ? "preview" : layoutPref; // a table's columns have no room on a phone
   const [picturesPref, setPictures] = usePref("listPictures");
   const [groupPref, setGroupPref] = usePref("listGroupDates");
   const [previewLines] = usePref("listPreviewLines");
@@ -822,10 +826,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   };
   // what the list shows (all, unread, starred, with attachments): one small menu in the heading's row, with
   // View and Sort (not in the Screener, which lists senders); just its icon while it shows everything
+  const filterItems: MenuItem[] = (Object.keys(FILTER_LABELS) as FilterKey[]).map((k) => ({ label: t(FILTER_LABELS[k]), checked: filter === k, onClick: () => setFilter(k) }));
   const filterMenu = category !== "screener" && (
     <div className={`list-filter${filter !== "all" ? " on" : ""}`}>
       <Menu icon="filter" label={t(FILTER_LABELS[filter])} iconOnly={filter === "all"} title={filter === "all" ? t("Filter") : `${t("Filter")}: ${t(FILTER_LABELS[filter])}`} align="right"
-        items={(Object.keys(FILTER_LABELS) as FilterKey[]).map((k) => ({ label: t(FILTER_LABELS[k]), checked: filter === k, onClick: () => setFilter(k) }))} />
+        items={filterItems} />
     </div>
   );
   const onRowContext = (e: React.MouseEvent, m: MessageItem, key: string) => {
@@ -990,11 +995,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   ];
   const openBulkMore = (e: React.MouseEvent<HTMLButtonElement>) => { const r = e.currentTarget.getBoundingClientRect(); ctxMenu({ clientX: r.left, clientY: r.bottom + 4, preventDefault() {} }, bulkMore); };
 
-  const reading = !!selection;
+  const reading = !!selection || (phone && !!catchIds && smartReady); // (on a phone Catch up covers the list, as a message does)
   const viewItems: MenuItem[] = [
-    ...LIST_LAYOUTS.map((l) => ({ label: t(l.label), checked: layout === l.id, onClick: () => { setLayout(l.id); if (l.id === "table" && pane === "right") setPane("below"); } })),
-    { label: "", divider: true },
-    ...(["right", "below", "off"] as const).map((p) => ({ label: p === "right" ? t("Reading pane on the right") : p === "below" ? t("Reading pane below") : t("No reading pane"), checked: pane === p, onClick: () => setPane(p) })),
+    ...LIST_LAYOUTS.filter((l) => !phone || l.id !== "table").map((l) => ({ label: t(l.label), checked: layout === l.id, onClick: () => { setLayout(l.id); if (l.id === "table" && pane === "right") setPane("below"); } })),
+    ...(phone ? [] : [{ label: "", divider: true }]),
+    ...(phone ? [] : ["right", "below", "off"] as const).map((p) => ({ label: p === "right" ? t("Reading pane on the right") : p === "below" ? t("Reading pane below") : t("No reading pane"), checked: pane === p, onClick: () => setPane(p) })),
     { label: "", divider: true },
     { label: t("Sender pictures"), checked: pictures, disabled: layout === "compact" || layout === "table", onClick: () => setPictures(!picturesPref) },
     { label: t("Group by date"), checked: groupPref, onClick: () => setGroupPref(!groupPref) },
@@ -1013,6 +1018,18 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     { label: "", divider: true },
     { label: t("More in Settings…"), onClick: () => window.dispatchEvent(new CustomEvent("brevduva:open-settings", { detail: { kind: "look" } })) },
   ];
+  /** On a phone: what the list's header has room for on a computer, under More in the title bar. */
+  const phoneMenu: MenuItem[] = [
+    { label: t("Refresh"), icon: "refresh", disabled: refreshing, onClick: refreshNow },
+    { label: t("Select all loaded"), icon: "check", disabled: !items.length, onClick: selectAllLoaded },
+    ...(search ? [] : [
+      { label: "", divider: true },
+      ...(category !== "screener" ? [{ label: t("Filter"), icon: "filter" as const, children: filterItems }] : []),
+      { label: t("Sort by"), icon: "sort" as const, children: sortItems },
+    ]),
+    { label: t("View"), icon: "rows", children: viewItems },
+    ...(search ? [] : [{ label: t("Group into conversations"), icon: "thread" as const, checked: threadPref && dated && !isUnified, disabled: !dated || isUnified, onClick: () => setThreadPref(!threadPref) }]),
+  ];
   /** A table column's heading: sorts by it (Date flips between newest and oldest first). */
   const sortHead = (label: string, by: SortKey | "date", className = "") => {
     const on = by === "date" ? dated : sort === by;
@@ -1029,6 +1046,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
 
   return (
     <div className={`mail pane-${pane}${reading ? " reading" : ""}`}>
+      <PhoneBar title={folderLabel(folder)} note={reach !== "ok" && !reading ? t("offline") : undefined} search={!reading} menu={reading ? undefined : phoneMenu}
+        onBack={reading ? () => { if (selection) closeReader(); else setCatchIds(null); } : undefined} />
       {/* phones: the folder sidebar with "New message" is a drawer, so writing gets its own round button */}
       <button className="fab" title={t("New message")} aria-label={t("New message")} onClick={() => onCompose({ accountId: accounts.some((a) => a.id === folder.accountId) ? folder.accountId : undefined })}><Icon name="compose" size={20} /></button>
       <section className={`list-pane layout-${layout}${pictures ? "" : " no-pics"}`} aria-label={t("Messages")} style={layout === "table" ? { "--tcols": tableTemplate(cols) } as React.CSSProperties : undefined}>
@@ -1037,7 +1056,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             <label className="sel-all" title={t("Select / clear all loaded")}>
               <TriCheck state={allLoaded || wholeFolder ? "all" : "some"} onChange={() => (allLoaded || wholeFolder ? clearSel() : selectAllLoaded())} />
             </label>
-            <b>{t("{count} selected", { count: fmtNumber(selectedCount) })}</b>
+            <b aria-label={phone ? t("{count} selected", { count: fmtNumber(selectedCount) }) : undefined}>{phone ? fmtNumber(selectedCount) : t("{count} selected", { count: fmtNumber(selectedCount) })}</b>
             {/* the same order as the reader's toolbar and the right-click menu: remove | mark | file */}
             {mayRemove && (isUnified || (archive && folder.id !== archive.id)) && <IconButton icon="archive" label={t("Archive")} hint={hint("archive")} disabled={bulkBusy} onClick={() => runBulk("move", undefined, selectedItems, { __archive: true })} />}
             {mayRemove && <IconButton icon="trash" label={inTrash ? t("Delete forever…") : t("Delete")} hint={hint("delete")} danger disabled={bulkBusy} onClick={askDelete} />}
@@ -1079,7 +1098,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           </>
         ) : (
           <>
-            <div className="list-head">
+            {phone && filter !== "all" && category !== "screener" && (
+              // the filter's own button is under More there: what hides messages is still said, with the way back
+              <div className="phone-filter"><Icon name="filter" size={16} /><span>{t(FILTER_LABELS[filter])}</span><button className="btn sm" onClick={() => setFilter("all")}>{t("Show all messages")}</button></div>
+            )}
+            <div className="list-head folder-head">
               <label className="sel-all" title={t("Select all loaded")}><TriCheck state="none" onChange={selectAllLoaded} /></label>
               <h2>{folderLabel(folder)}</h2>
               <span className="hint">{fmtNumber(folder.total)}{reach !== "ok" ? <span title={[reach === "offline" ? (asOf ? t("This computer is offline; last synced {when}.", { when: asOf }) : t("This computer is offline.")) : (asOf ? t("The mail server cannot be reached; last synced {when}.", { when: asOf }) : t("The mail server cannot be reached.")), t("Everything synced so far stays here and can be read; what you change is made on the server when the connection is back.")].join(" ")}> · {t("offline")}</span> : folder.queued ? ` · ${t("waiting for other imports…")}` : ""}

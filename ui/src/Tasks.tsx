@@ -5,6 +5,7 @@ import { isMac, withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
+import { PhoneBar, usePhoneSearch } from "./phone.tsx";
 import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
 import { TASK_GROUPS, clockOf, dueDay, dueFrom, dueLabel, dueUnder, stepTo, taskGroup, taskWords, tasksShown } from "./extras.ts";
@@ -40,6 +41,7 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
   const [listId, setListId] = useState<string | null>(() => localStorage.getItem("ncmail.tasks.list"));
   const [showDone, setShowDone] = useState(() => localStorage.getItem("ncmail.tasks.done") === "1");
   const [q, setQ] = useState("");
+  usePhoneSearch(() => setQ(""));
   const [openId, setOpenId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const addInput = useRef<HTMLInputElement>(null);
@@ -203,6 +205,9 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
       </nav>
       <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize task lists column")} />
       <main className="task-main-pane" aria-label={t("Tasks")}>
+        <PhoneBar title={list ? list.name : t("All tasks")} search={!openTask} onBack={openTask ? () => setOpenId(null) : undefined} menu={openTask ? undefined : [
+          { label: t("Refresh"), icon: "refresh", disabled: loading, onClick: () => { loadLists(); loadTasks(true); } },
+          { label: t("Show completed tasks"), checked: showDone, onClick: () => showDoneToo(!showDone) }]} />
         {lists && lists.length === 0 ? (
           <div className="task-empty-pane">
             <EmptyState icon="check" title={t("Connect a task list")} text={t("Your Nextcloud's task lists (Tasks), or any CalDAV server's, to see and change here. Connect the server under Calendars and contacts; if it is connected already, look again for its task lists.")}

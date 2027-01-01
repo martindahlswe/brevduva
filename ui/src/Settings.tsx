@@ -21,7 +21,8 @@ import { LIST_LAYOUTS, LayoutIcon } from "./listLayout.tsx";
 import { DEFAULT_COLS, SHOW_FIELDS, parseCols, parseShow, stringifyCols } from "./listColumns.ts";
 import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
-import { EmptyState, useDialog } from "./ui.tsx";
+import { EmptyState, IconButton, useDialog } from "./ui.tsx";
+import { usePhone } from "./phone.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { N_, systemLang, t, tn, tNode, useLang } from "./i18n.ts";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
@@ -428,7 +429,9 @@ function RemoveAccount({ account, onRemoved }: { account: AccountSummary; onRemo
   );
 }
 
-export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, onRemoved, accountsLoad }: {
+export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, onRemoved: removed, accountsLoad, startAtList = false, onClose }: {
+  /** On a phone: open on the list of pages (when no page in particular was asked for), and what the list's back button does. */
+  startAtList?: boolean; onClose?: () => void;
   accounts: AccountSummary[]; page: SettingsPage; onPage: (p: SettingsPage) => void;
   onChanged: () => void; onAdded: (a: AccountSummary) => void; onRemoved: () => void;
   /** While the accounts are still coming, or didn't come (the Settings window): the app's own pages work meanwhile. */
@@ -438,7 +441,26 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   const dialog = useDialog();
   useLang();
   // another page: unsaved edits on this one are asked about first
-  const onPage = async (p: SettingsPage) => { if (samePage(p, page)) return true; if (!(await confirmDiscard(dialog))) return false; setPage(p); return true; };
+  const onPage = async (p: SettingsPage) => {
+    if (!samePage(p, page)) { if (!(await confirmDiscard(dialog))) return false; setPage(p); }
+    setListAt(null);
+    return true;
+  };
+  // ---- a phone shows one thing at a time: the list of pages, an account's pages, or a page ----
+  // (the list is shown over the page it was opened from: another page asked for, from anywhere, is shown at once)
+  const phone = usePhone();
+  const pageKey = (p: SettingsPage) => JSON.stringify(p);
+  const [listAt, setListAt] = useState<string | null>(startAtList ? pageKey(page) : null);
+  const [listOf, setListOf] = useState<string | null>(null); // the account whose pages are listed
+  const [finding, setFinding] = useState(false);
+  const atList = phone && listAt === pageKey(page);
+  const back = async () => {
+    if (!atList) { if (!(await confirmDiscard(dialog))) return; setListOf(page.kind === "account" ? page.id : null); setListAt(pageKey(page)); }
+    else if (finding) { setFinding(false); setQuery(""); }
+    else if (listOf) setListOf(null);
+    else onClose?.();
+  };
+  const onRemoved = () => { setListOf(null); setListAt(pageKey({ kind: "reading" })); removed(); };
   // searching: the cards found stand in for the menu; choosing one opens its page and points at it
   const [query, setQuery] = useState("");
   const [mark, setMark] = useState<{ card: string; at: number } | null>(null);
@@ -476,7 +498,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   if (page.kind === "dav") { title = t("Calendars and contacts"); blurb = t("Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."); panel = <DavSettings accounts={accounts} />; }
   if (page.kind === "add") {
     title = t("Add an account"); blurb = t("Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.");
-    panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
+    panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => (phone ? back() : onPage({ kind: "reading" })) : undefined} />;
   } else if (page.kind === "account" && account) {
     const tab = tabOf(page.tab);
     title = t(tab.label); blurb = t(tab.blurb);
@@ -505,8 +527,16 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   if (page.kind === "account" && !account && accountsNote) { title = t("Accounts"); blurb = ""; panel = accountsNote; }
 
   const ncSub = ncSubtitle(ncState);
+  const listed = accounts.find((a) => a.id === listOf);
   return (
-    <div className="settings">
+    <div className={`settings${phone ? (atList ? " at-list" : " at-page") : ""}`}>
+      {phone && <header className="header phone-head">
+        <IconButton icon="chevronLeft" size={20} label={t("Back")} onClick={back} />
+        {atList && finding ? (
+          <input type="search" autoFocus value={query} placeholder={t("Search settings")} aria-label={t("Search settings")} spellCheck={false} onChange={(e) => setQuery(e.target.value)} />
+        ) : <h1 className="phone-title">{!atList ? title : listed ? listed.name : t("Settings")}</h1>}
+        {atList && !finding && <IconButton icon="search" size={20} label={t("Search settings")} onClick={() => setFinding(true)} />}
+      </header>}
       <nav className="settings-nav" aria-label={t("Settings")}>
         <h2>{t("Settings")}</h2>
         <div className="snav-search">
@@ -522,7 +552,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
               </div>
             )) : <p className="hint snav-none">{t("No settings match “{query}”.", { query: query.trim() })}</p>}
           </div>
-        ) : <>
+        ) : atList && listed ? group("users", listed.email, TABS.map((x) => <div key={x.id}>{nav(false, () => onPage({ kind: "account", id: listed.id, tab: x.id }), t(x.label))}</div>)) : <>
         {group("settings", t("Preferences"), PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), t(p.label))}</div>))}
         {group("cloud", t("Connections"), <>
           {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
@@ -534,9 +564,9 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
             const open = page.kind === "account" && page.id === a.id;
             return (
               <div key={a.id}>
-                {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }),
+                {nav(false, () => (phone ? setListOf(a.id) : onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" })),
                   <span className="snav-account"><span className="snav-initial" aria-hidden="true">{accountInitial(a)}</span>{a.name}</span>, a.name === a.email ? undefined : a.email, open)}
-                {open && <div className="snav-tabs">{TABS.map((x) => <div key={x.id}>{nav(page.kind === "account" && page.tab === x.id, () => onPage({ kind: "account", id: a.id, tab: x.id }), t(x.label))}</div>)}</div>}
+                {open && !phone && <div className="snav-tabs">{TABS.map((x) => <div key={x.id}>{nav(page.kind === "account" && page.tab === x.id, () => onPage({ kind: "account", id: a.id, tab: x.id }), t(x.label))}</div>)}</div>}
               </div>
             );
           })}

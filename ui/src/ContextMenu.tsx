@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
-import { itemRole, type MenuItem } from "./ui.tsx";
+import { itemRole, useMedia, type MenuItem } from "./ui.tsx";
 
 /**
  * Right-click menus. `useContextMenu()` returns a function: call it from onContextMenu with the event and the entries.
@@ -13,7 +13,7 @@ type Open = (e: { clientX: number; clientY: number; preventDefault: () => void; 
 const Ctx = createContext<Open>(() => {});
 export const useContextMenu = () => useContext(Ctx);
 
-interface State { x: number; y: number; items: MenuItem[]; onClose?: () => void; filter?: boolean }
+interface State { x: number; y: number; items: MenuItem[]; onClose?: () => void; filter?: boolean; /** counts the menus gone into on a phone: each is drawn anew */ depth?: number }
 
 export function ContextMenuProvider({ children }: { children: React.ReactNode }) {
   const [s, setS] = useState<State | null>(null);
@@ -22,6 +22,11 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
     e.preventDefault(); e.stopPropagation?.();
     setS((cur) => { cur?.onClose?.(); return items.length ? { x: e.clientX, y: e.clientY, items, onClose, filter: !!opts?.filterable && items.length > 7 } : null; });
   }, []);
+
+  // in a window as narrow as a phone there is no room for a submenu beside its menu (and a finger has no hover to open it
+  // with): its choices take the menu's place
+  const phone = useMedia("(max-width: 560px)");
+  const into = useCallback((it: MenuItem) => setS((cur) => cur && { ...cur, items: it.children!, filter: !!it.filterable && it.children!.length > 7, depth: (cur.depth ?? 0) + 1 }), []);
 
   // Shift+F10 opens the focused element's menu (Macs have no menu key, and not every browser does this itself)
   useEffect(() => {
@@ -56,12 +61,12 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   return (
     <Ctx.Provider value={open}>
       {children}
-      {s && <div className="ctx" role="presentation"><Panel items={s.items} x={s.x} y={s.y} root close={close} filter={s.filter} /></div>}
+      {s && <div className="ctx" role="presentation"><Panel key={s.depth ?? 0} items={s.items} x={s.x} y={s.y} root close={close} filter={s.filter} into={phone ? into : undefined} /></div>}
     </Ctx.Provider>
   );
 }
 
-function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }: { items: MenuItem[]; x?: number; y?: number; root?: boolean; close: () => void; onLeft?: () => void; filter?: boolean;
+function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor, into }: { /** on a phone: shows a choice's own choices in place of this menu */ into?: (it: MenuItem) => void; items: MenuItem[]; x?: number; y?: number; root?: boolean; close: () => void; onLeft?: () => void; filter?: boolean;
   /** a submenu: the row it opens from (it is placed on the screen beside that row, not inside the menu around it, which
    * scrolls and so would cut off a submenu of a submenu) */ anchor?: HTMLElement | null;
   /** a submenu opened from the keyboard: the focus goes into it */ focusFirst?: boolean }) {
@@ -73,13 +78,13 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
   const [col, setCol] = useState(0);
   const [child, setChild] = useState(-1);
   const [childFocus, setChildFocus] = useState(false);
-  const openChild = (i: number, keyboard: boolean) => { setChild(i); setChildFocus(keyboard); };
+  const openChild = (i: number, keyboard: boolean) => { if (into) return; setChild(i); setChildFocus(keyboard); };
   const [q, setQ] = useState("");
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const [flip, setFlip] = useState(false);
   const needle = q.trim().toLowerCase();
-  const shown = needle ? items.filter((i) => !i.divider && i.label.toLowerCase().includes(needle)) : items;
-  const live = shown.map((it, i) => ({ it, i })).filter((r) => !r.it.divider && !r.it.disabled);
+  const shown = needle ? items.filter((i) => !i.divider && !i.heading && i.label.toLowerCase().includes(needle)) : items;
+  const live = shown.map((it, i) => ({ it, i })).filter((r) => !r.it.divider && !r.it.disabled && !r.it.heading);
 
   // keep the panel on screen
   useLayoutEffect(() => {
@@ -102,7 +107,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
     if (root || !focusFirst || !placed) return;
     const box = ref.current?.querySelector<HTMLElement>(":scope > .menu-filter");
     if (box) { box.focus(); return; }
-    const first = shown.findIndex((it) => !it.divider && !it.disabled);
+    const first = shown.findIndex((it) => !it.divider && !it.disabled && !it.heading);
     if (first >= 0) { setHi(first); buttons.current[first]?.focus(); }
     else ref.current?.focus();
   }, [root, focusFirst, placed]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -122,7 +127,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
     return () => { if (before instanceof HTMLElement && before.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus(); };
   }, [root]);
 
-  const choose = (it: MenuItem) => { if (it.disabled || it.divider) return; if (it.children) { return; } close(); it.onClick?.(); };
+  const choose = (it: MenuItem) => { if (it.disabled || it.divider) return; if (it.children) { into?.(it); return; } close(); it.onClick?.(); };
   const move = (d: number | "first" | "last") => {
     if (!live.length) return;
     // from the focused entry if there is one (a key can come before the highlight has been drawn)
@@ -152,12 +157,12 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
         else if (e.key === "Enter" || (e.key === " " && !typing)) {
           handled(); const it = (hi >= 0 ? shown[hi] : needle ? live[0]?.it : undefined); if (!it) return;
           if (it.row) { const r = it.row.filter((x) => !x.disabled)[col]; if (r) choose(r); return; }
-          if (it.children) openChild(shown.indexOf(it), true); else choose(it);
+          if (it.children && !into) openChild(shown.indexOf(it), true); else choose(it);
         }
       }}>
       {filter && <input className="menu-filter" autoFocus={!root} placeholder={t("Type to filter…")} aria-label={t("Filter the list")} value={q} onChange={(e) => { setQ(e.target.value); setHi(-1); }} />}
       {needle && shown.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>{t("Nothing matches “{query}”", { query: q })}</div>}
-      {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.row ? (
+      {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.heading ? <div key={i} className="menu-heading" role="presentation">{it.label}</div> : it.row ? (
         <div key={i} className="ctx-iconrow" role="group" aria-label={it.label} onMouseEnter={() => { setHi(i); openChild(-1, false); }}>
           {it.row.filter((r) => !r.disabled).map((r, j) => (
             <button key={j} ref={(b) => { if (j === col) buttons.current[i] = b; }} role="menuitem" tabIndex={-1} aria-label={r.label}
@@ -172,7 +177,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }:
         <div key={i} ref={(d) => { rows.current[i] = d; }} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
           <button ref={(b) => { buttons.current[i] = b; }} {...itemRole(it)} tabIndex={-1} aria-haspopup={it.children ? "menu" : undefined} aria-expanded={it.children ? child === i : undefined} disabled={it.disabled}
             className={`menu-item${it.danger ? " danger" : ""}${hi === i || child === i ? " hi" : ""}`}
-            onClick={() => (it.children ? openChild(i, false) : choose(it))}>
+            onClick={() => (it.children && !into ? openChild(i, false) : choose(it))}>
             <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>
             {it.icon && <Icon name={it.icon} size={15} />}
             <span className="menu-label">{it.label}</span>

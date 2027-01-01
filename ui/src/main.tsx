@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import "./styles.css";
+import "./phone.css";
 import { forgetNextcloudTheme } from "./theme.ts";
 import { installTheme } from "./themes.ts";
 import { primeLastView } from "./cache.ts";

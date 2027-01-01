@@ -5,6 +5,7 @@ import { EditorContent, Extension, Mark, Node, useEditor, useEditorState, type C
 import StarterKit from "@tiptap/starter-kit";
 import type { EditorView } from "@tiptap/pm/view";
 import { Icon } from "./icons.tsx";
+import { usePhone } from "./phone.tsx";
 import { isInlinePicture, picturesIn, preparePicture, type PictureLimits } from "./pictures.ts";
 import { HtmlSignature, pastedSignatureHtml } from "./htmlSignature.ts";
 import { COLORS, FONTS, SIZES, fontKey, toHexColor } from "./plainText.ts";
@@ -291,37 +292,43 @@ export const RichEditor = forwardRef<EditorHandle, {
     setLinkOpen(false);
   };
 
+  const phone = usePhone();
   return (
     <div className={`editor${compact ? " compact" : ""}`}>
       <div className="toolbar-rt" role="toolbar" aria-label={t("Formatting")}>
         <Btn label={<b>B</b>} title={withHint(t("Bold"), hintFor("bold"))} active={s.bold} onClick={() => run().toggleBold().run()} />
         <Btn label={<i>I</i>} title={withHint(t("Italic"), hintFor("italic"))} active={s.italic} onClick={() => run().toggleItalic().run()} />
         <Btn label={<u>U</u>} title={withHint(t("Underline"), hintFor("underline"))} active={s.underline} onClick={() => run().toggleUnderline().run()} />
-        <Btn label={<s>S</s>} title={t("Strikethrough")} active={s.strike} onClick={() => run().toggleStrike().run()} />
-        <span className="tb-sep" />
-        <select className="tb-select" aria-label={t("Font")} title={t("Font")} value={fontKey(s.font)} onChange={(e) => setStyle({ fontFamily: e.target.value || null })}>
-          {FONTS.map((f) => <option key={f.label} value={f.value}>{t(f.label)}</option>)}
-        </select>
-        <select className="tb-select" aria-label={t("Text size")} title={t("Text size")} value={sizeShown} onChange={(e) => setStyle({ fontSize: e.target.value || null })}>
-          {SIZES.map((x) => <option key={x.label} value={x.value}>{t(x.label)}</option>)}
-        </select>
-        <Btn label={<span className="tb-color"><span>A</span><span className="tb-color-bar" style={{ background: s.color || "currentColor" }} /></span>}
-          title={t("Text colour")} active={colorOpen} onClick={() => setColorOpen(!colorOpen)} />
-        <span className="tb-sep" />
-        <Btn label={<Icon name="alignLeft" />} title={t("Align left")} active={s.align === "left"} onClick={() => setAlign("left")} />
-        <Btn label={<Icon name="alignCenter" />} title={t("Centre")} active={s.align === "center"} onClick={() => setAlign("center")} />
-        <Btn label={<Icon name="alignRight" />} title={t("Align right")} active={s.align === "right"} onClick={() => setAlign("right")} />
-        <span className="tb-sep" />
+        {/* a phone has room for one row: fonts, colours and alignment are left to wider windows */}
+        {!phone && <>
+          <Btn label={<s>S</s>} title={t("Strikethrough")} active={s.strike} onClick={() => run().toggleStrike().run()} />
+          <span className="tb-sep" />
+          <select className="tb-select" aria-label={t("Font")} title={t("Font")} value={fontKey(s.font)} onChange={(e) => setStyle({ fontFamily: e.target.value || null })}>
+            {FONTS.map((f) => <option key={f.label} value={f.value}>{t(f.label)}</option>)}
+          </select>
+          <select className="tb-select" aria-label={t("Text size")} title={t("Text size")} value={sizeShown} onChange={(e) => setStyle({ fontSize: e.target.value || null })}>
+            {SIZES.map((x) => <option key={x.label} value={x.value}>{t(x.label)}</option>)}
+          </select>
+          <Btn label={<span className="tb-color"><span>A</span><span className="tb-color-bar" style={{ background: s.color || "currentColor" }} /></span>}
+            title={t("Text colour")} active={colorOpen} onClick={() => setColorOpen(!colorOpen)} />
+          <span className="tb-sep" />
+          <Btn label={<Icon name="alignLeft" />} title={t("Align left")} active={s.align === "left"} onClick={() => setAlign("left")} />
+          <Btn label={<Icon name="alignCenter" />} title={t("Centre")} active={s.align === "center"} onClick={() => setAlign("center")} />
+          <Btn label={<Icon name="alignRight" />} title={t("Align right")} active={s.align === "right"} onClick={() => setAlign("right")} />
+          <span className="tb-sep" />
+        </>}
         <Btn label={<Icon name="list" />} title={t("Bulleted list")} active={s.bullet} onClick={() => run().toggleBulletList().run()} />
         <Btn label={<Icon name="listOrdered" />} title={t("Numbered list")} active={s.ordered} onClick={() => run().toggleOrderedList().run()} />
         <Btn label={<Icon name="quote" size={15} />} title={t("Quote")} active={s.quote} onClick={() => run().toggleBlockquote().run()} />
-        <span className="tb-sep" />
+        {!phone && <span className="tb-sep" />}
         <Btn label={<Icon name="link" />} title={t("Add or edit link")} active={s.link} onClick={openLink} />
         {pictures && <Btn label={<Icon name="image" />} title={t("Insert a picture (you can also paste or drop one into the text)")} onClick={() => pickRef.current?.click()} />}
-        <Btn label={<Icon name="eraser" />} title={t("Clear formatting")} onClick={() => run().unsetAllMarks().clearNodes().updateAttributes("paragraph", { textAlign: null }).updateAttributes("heading", { textAlign: null }).run()} />
-        <span className="tb-grow" />
-        <Btn label={<Icon name="undo" size={15} />} title={t("Undo")} disabled={!s.canUndo} onClick={() => run().undo().run()} />
-        <Btn label={<Icon name="redo" size={15} />} title={t("Redo")} disabled={!s.canRedo} onClick={() => run().redo().run()} />
+        {!phone && <>
+          <Btn label={<Icon name="eraser" />} title={t("Clear formatting")} onClick={() => run().unsetAllMarks().clearNodes().updateAttributes("paragraph", { textAlign: null }).updateAttributes("heading", { textAlign: null }).run()} />
+          <span className="tb-grow" />
+          <Btn label={<Icon name="undo" size={15} />} title={t("Undo")} disabled={!s.canUndo} onClick={() => run().undo().run()} />
+          <Btn label={<Icon name="redo" size={15} />} title={t("Redo")} disabled={!s.canRedo} onClick={() => run().redo().run()} />
+        </>}
       </div>
       {linkOpen && (
         <div className="link-row">
