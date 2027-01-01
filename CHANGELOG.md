@@ -17,6 +17,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Changed
 
+- The phone layout has no row of menus (File, Edit, View…) above it on Linux and Windows, which leaves more room for your
+  mail. In a wider window the menus are there as before.
 - Brevduva's window can be made smaller than before, down to the width of a phone.
 
 ### Security
