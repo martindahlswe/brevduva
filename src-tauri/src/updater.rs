@@ -11,10 +11,11 @@
 //! src-tauri/notice/view.ts as under Electron), a notification while the window isn't in front, and dialogs only when Check
 //! for Updates finds nothing or fails.
 //!
-//! Linux releases come as a .deb and an .rpm, each under its own key in latest.json (`linux-x86_64-deb`, `-rpm`; Nix
-//! builds from the .deb). The last AppImage (1.3.4) offers those as a download and installs nothing; older AppImages
-//! find no entry for themselves, so their check fails. latest.json must never have a bare `linux-x86_64` entry: an old
-//! AppImage falls back to it and would write the package it names over itself (release.yml checks it hasn't).
+//! Linux releases come as a .deb and an .rpm, each under its own key in latest.json (`linux-x86_64-deb`, `-rpm`, and
+//! `linux-aarch64-deb` for 64-bit ARM, which has no .rpm; Nix builds from the x86-64 .deb). The last AppImage (1.3.4)
+//! offers those as a download and installs nothing; older AppImages find no entry for themselves, so their check fails.
+//! latest.json must never have a bare `linux-<arch>` entry: an old AppImage falls back to it and would write the package
+//! it names over itself (release.yml checks it hasn't).
 //!
 //! Electron's Brevduva (0.11) updates to 0.12 with its own updater, from release files it understands (stage.mjs
 //! --release makes them); this one takes over from there.

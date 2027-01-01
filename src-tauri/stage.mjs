@@ -3,8 +3,8 @@
 // folder is moved by 1.2.x, and 1.3 points to it. tauri.bundle.conf.json lists the resources for the bundle.
 //   node src-tauri/stage.mjs            stage resources/ only
 //   node src-tauri/stage.mjs --bundle   and build the test app (macOS: target/release/bundle/macos/Brevduva Test.app;
-//                                       Windows: an NSIS installer; Linux: a .deb and an .rpm), named so it can sit
-//                                       beside the installed Brevduva
+//                                       Windows: an NSIS installer; Linux: a .deb and, on x86-64, an .rpm), named so it
+//                                       can sit beside the installed Brevduva
 //   node src-tauri/stage.mjs --release [--version 0.12.0]
 //       the real app (the Electron app's name and bundle ID, package.json's version unless given) and its release files
 //       in release/tauri/ (docs/releasing.md):
@@ -14,7 +14,8 @@
 //         Windows  Brevduva-<v>-<arch>-setup.exe(.sig)      both: 0.11 runs it silently, and so does the plugin; it takes
 //                                                           over the Electron install (windows/hooks.nsh)
 //         Linux    Brevduva-<v>-<arch>.deb(.sig)            0.11 links to it; the plugin installs it (with pkexec)
-//                  Brevduva-<v>-<arch>.rpm(.sig)            the plugin installs it (with pkexec)
+//                  Brevduva-<v>-<arch>.rpm(.sig)            the plugin installs it (with pkexec); not on ARM
+//                                                           (linux-packages.mjs)
 //                  (no AppImage after 1.3.4: the last one points to these, updater.rs)
 //         and latest-<target>.json: this system's entries for the release's latest.json (scripts/latest-json.mjs)
 //       Needs the release key: its public half in src-tauri/updater.pub (or BREVDUVA_UPDATER_PUBKEY), and the private
@@ -31,6 +32,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDir, cargoProfile } from "./checks/build-dir.mjs";
+import { linuxBundles, linuxReleaseFiles } from "./linux-packages.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -91,7 +93,7 @@ if (process.argv.includes("--bundle") || release) {
   writeFileSync(extra, JSON.stringify(overrides));
   const env = { ...process.env, BREVDUVA_UPDATER_PUBKEY: pubkey };
   if (!pubkey) delete env.BREVDUVA_UPDATER_PUBKEY;
-  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "deb,rpm");
+  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : linuxBundles(buildTarget, arg("--bundles"));
   // Tauri adds to what an earlier build left (the bundles' folders, and its copy of the resources next to the binary,
   // which it packs from): each build starts from nothing, and an old AppImage build's goes too
   for (const b of [...bundles.split(","), "appimage", "appimage_deb"]) rmSync(join(releaseDir, "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
@@ -155,20 +157,11 @@ function releaseFiles(bundleDir, productName) {
     copyFileSync(one(join(bundleDir, "nsis"), "-setup.exe"), exe);
     offer(exe, `windows-${arch}-nsis`, `windows-${arch}`);
   } else {
-    // .deb and .rpm only, each under its own key. Never a bare linux-<arch> entry: an AppImage of 1.3.4 or earlier falls
-    // back to it and would write the package over itself (updater.rs)
-    const asked = arg("--bundles") ?? "deb,rpm";
-    if (asked.includes("deb")) {
-      // electron-builder's name: amd64 for a .deb
-      const deb = join(out, `Brevduva-${version}-${arch === "x86_64" ? "amd64" : "arm64"}.deb`);
-      copyFileSync(one(join(bundleDir, "deb"), ".deb"), deb);
-      offer(deb, `linux-${arch}-deb`);
-    }
-    // Fedora and the other RPM systems; the updater installs the next one with rpm -U, as it does a .deb with dpkg
-    if (asked.includes("rpm")) {
-      const rpm = join(out, `Brevduva-${version}-${arch}.rpm`);
-      copyFileSync(one(join(bundleDir, "rpm"), ".rpm"), rpm);
-      offer(rpm, `linux-${arch}-rpm`);
+    // each package under its own key (linux-packages.mjs); the updater installs the next one with dpkg or rpm -U
+    for (const { bundle, name, key } of linuxReleaseFiles(version, arch, linuxBundles(buildTarget, arg("--bundles")))) {
+      const file = join(out, name);
+      copyFileSync(one(join(bundleDir, bundle), `.${bundle}`), file);
+      offer(file, key);
     }
   }
   const target = `${os === "win32" ? "windows" : os}-${arch}`;
