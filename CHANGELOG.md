@@ -6,12 +6,16 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.3] - 2027-01-01
+
 ### Fixed
 
 - Deleting a message without a connection said it was deleted forever, although it was moved to Trash. The same could
   happen with a connection on some mail servers.
 - Mac: opening Brevduva when it already ran, by a mail link for example, could now and then take three seconds and start a
   second copy, as macOS didn't tell the running copy that all had been sent.
+- Linux: Brevduva's windows have its icon when you switch windows with Alt+Tab under Wayland, in KDE for example, instead
+  of the desktop's standard one.
 
 ## [1.8.2] - 2026-12-29
 
@@ -1563,7 +1567,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.3...HEAD
+[1.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.3
 [1.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.2
 [1.8.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.1
 [1.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.0
