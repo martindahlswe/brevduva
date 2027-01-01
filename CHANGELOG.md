@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.3] - 2027-01-01
+
 ### Fixed
 
 - Deleting a message without a connection said it was deleted forever, although it was moved to Trash. The same could
@@ -1565,7 +1567,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.3...HEAD
+[1.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.3
 [1.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.2
 [1.8.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.1
 [1.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.0
