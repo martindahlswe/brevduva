@@ -34,9 +34,12 @@ export const TABS: { id: AccountTab; label: string; blurb: string }[] = [
 export const tabOf = (id: AccountTab) => TABS.find((x) => x.id === id) ?? TABS[0]!;
 /** Whether two pages are the same page (another one: unsaved edits are asked about first). */
 export const samePage = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** The app's own choices, which a computer has in its menus: a page on phones only (AppSettings.tsx). */
+export const APP_PAGE = { label: N_("App and updates"), blurb: N_("Updates, opening mail links, the files Brevduva keeps, and quitting.") };
+
 /** The section of the menu a page is in, shown above its title. */
 export const sectionOf = (kind: string) =>
-  PREFS.some((p) => p.id === kind) ? t("Preferences") : kind === "nextcloud" || kind === "dav" ? t("Connections") : t("Accounts");
+  kind === "app" || PREFS.some((p) => p.id === kind) ? t("Preferences") : kind === "nextcloud" || kind === "dav" ? t("Connections") : t("Accounts");
 /** The line under Nextcloud in the menu: not set up, not connected, needing reconnecting, or who it is connected as. */
 export const ncSubtitle = (nc: Pick<NcState, "available" | "connected" | "connections" | "user">) =>
   !nc.available ? t("Not set up") : !nc.connected ? t("Not connected") : nc.connections.some((c) => c.valid === false) ? t("Needs reconnecting")

@@ -672,6 +672,14 @@ fn refresh_menu(app: &AppHandle) {
         let _ = action.set_text(label);
         let _ = action.set_enabled(enabled);
     }
+    // the page's Settings has the same button (main.rs app_state)
+    crate::tell_app_state(app);
+}
+
+/// The update item as the page shows it: its label, whether it can be picked, and whether checking is automatic.
+pub fn for_page(app: &AppHandle) -> Value {
+    let (label, enabled) = action_label(app);
+    json!({ "version": current_version(app), "update": label, "canUpdate": enabled, "auto": auto(app) })
 }
 
 /// A click on one of the menu items.

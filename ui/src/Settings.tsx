@@ -27,14 +27,15 @@ import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { N_, systemLang, t, tn, tNode, useLang } from "./i18n.ts";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
 import { searchSettings, placeLabel, type SearchEntry } from "./settingsSearch.ts";
-import { PREFS, TABS, accountInitial, dateStyleExample, ncSubtitle, samePage, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
+import { APP_PAGE, PREFS, TABS, accountInitial, dateStyleExample, ncSubtitle, samePage, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
+import { AppSettings, hasAppSettings } from "./AppSettings.tsx";
 import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
 import { SmartSettings } from "./SmartSettings.tsx";
 import { useKeyMap } from "./commands.ts";
 
 export type { AccountTab };
-export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
+export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "app" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
 
 /** Templates: made from the composer ("Save this message as a template"), renamed or removed here. */
 function Templates() {
@@ -464,7 +465,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   // searching: the cards found stand in for the menu; choosing one opens its page and points at it
   const [query, setQuery] = useState("");
   const [mark, setMark] = useState<{ card: string; at: number } | null>(null);
-  const found = query.trim() ? searchSettings(query, { accounts: accounts.length > 0 }) : null;
+  const found = query.trim() ? searchSettings(query, { accounts: accounts.length > 0, app: phone && hasAppSettings() }) : null;
   const goTo = async (e: SearchEntry) => {
     const id = page.kind === "account" && accounts.some((a) => a.id === page.id) ? page.id : accounts[0]?.id;
     const to: SettingsPage = e.at.kind === "account" ? { kind: "account", id: id!, tab: e.at.tab } : { kind: e.at.kind };
@@ -496,6 +497,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   }
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = t("Your connection to Nextcloud, and what Brevduva uses it for."); panel = <NextcloudSettings accounts={accounts} onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
   if (page.kind === "dav") { title = t("Calendars and contacts"); blurb = t("Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."); panel = <DavSettings accounts={accounts} />; }
+  if (page.kind === "app") { title = t(APP_PAGE.label); blurb = t(APP_PAGE.blurb); panel = <AppSettings />; }
   if (page.kind === "add") {
     title = t("Add an account"); blurb = t("Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.");
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => (phone ? back() : onPage({ kind: "reading" })) : undefined} />;
@@ -553,7 +555,10 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
             )) : <p className="hint snav-none">{t("No settings match “{query}”.", { query: query.trim() })}</p>}
           </div>
         ) : atList && listed ? group("users", listed.email, TABS.map((x) => <div key={x.id}>{nav(false, () => onPage({ kind: "account", id: listed.id, tab: x.id }), t(x.label))}</div>)) : <>
-        {group("settings", t("Preferences"), PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), t(p.label))}</div>))}
+        {group("settings", t("Preferences"), <>
+          {PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), t(p.label))}</div>)}
+          {phone && hasAppSettings() && <div>{nav(page.kind === "app", () => onPage({ kind: "app" }), t(APP_PAGE.label))}</div>}
+        </>)}
         {group("cloud", t("Connections"), <>
           {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
           {nav(page.kind === "dav", () => onPage({ kind: "dav" }), t("Calendars and contacts"))}

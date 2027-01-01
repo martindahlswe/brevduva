@@ -830,6 +830,8 @@ pre.source.card { overflow: auto; }
 .settings-panel .card > :is(form, .row, .list, .note, .form-grid, div, dl) { margin-top: 8px; }
 .settings-panel .card > .set-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin: 0; }
 .settings-panel .card > .set-row h3 { margin: 0 0 3px; font-size: 13.5px; font-weight: 500; } .set-row > .btn { flex: none; }
+/* Settings → App and updates (phones) */
+.app-files { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-panel .check-row:has(> input[type="checkbox"]:first-child) { flex-direction: row-reverse; justify-content: space-between; gap: 24px; }
 .settings-panel .check-row:has(> input[type="checkbox"]) > span { flex: 1; min-width: 0; } .settings-panel .check-row b { font-weight: 500; font-size: 13.5px; }
 .settings-panel .card .field-label { font-size: 13.5px; }

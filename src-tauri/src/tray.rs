@@ -115,9 +115,16 @@ pub fn wanted(app: &AppHandle) -> bool {
     crate::read_config(app)["menuBar"] != Value::Bool(false)
 }
 
-/// "Show in Menu Bar" was picked: the check mark has already turned over, the setting follows it.
+/// "Show in Menu Bar" was picked, in the menu or in Settings on a phone: the setting turns over, and the check mark with it.
 pub fn toggle(app: &AppHandle) {
-    crate::write_config(app, "menuBar", Value::Bool(!wanted(app)));
+    let on = !wanted(app);
+    crate::write_config(app, "menuBar", Value::Bool(on));
+    // (picked in the page's Settings, the menu's check mark has not turned over by itself)
+    for sub in app.menu().and_then(|m| m.items().ok()).unwrap_or_default() {
+        if let Some(item) = sub.as_submenu().and_then(|s| s.get(TOGGLE)).and_then(|i| i.as_check_menuitem().cloned()) {
+            let _ = item.set_checked(on);
+        }
+    }
     draw(app);
 }
 

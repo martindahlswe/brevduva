@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On a phone, Settings has a page called App and updates, with what a computer has in Brevduva's menus: checking for
+  updates, making Brevduva the default mail app, the icon in the system tray, the logs and data folders, and Quit.
+
 ## [1.9.0] - 2027-01-01
 
 ### Added
