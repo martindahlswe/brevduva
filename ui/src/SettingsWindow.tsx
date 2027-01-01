@@ -41,7 +41,7 @@ export function SettingsWindow({ initial }: { initial: SettingsPage }) {
     <main className="modal settings-modal settings-solo" aria-label={t("Settings")}>
       <div className="settings-solo-drag" data-tauri-drag-region aria-hidden="true" />
       {/* the accounts come from the mail service: until they do (or if they don't), the app's own pages work anyway */}
-      <Settings accounts={accounts ?? []} page={page} onPage={setPage}
+      <Settings accounts={accounts ?? []} page={page} onPage={setPage} onClose={async () => { if (await confirmDiscard(dialog)) window.close(); }}
         accountsLoad={accounts ? undefined : { loading: !err, error: err, retry: load }}
         onChanged={() => { load(); tell({ type: "changed" }); }}
         onAdded={(a) => { load(); tell({ type: "added", id: a.id }); }}

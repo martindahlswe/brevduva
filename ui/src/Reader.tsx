@@ -11,6 +11,7 @@ import { peopleInWords, threadPeople, threadTitle } from "./threadHeader.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { useHints } from "./commands.ts";
 import { withHint } from "./shortcuts.ts";
+import { PhoneActions } from "./phone.tsx";
 import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
@@ -316,7 +317,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   };
   const snoozeItems = timeMenu((d) => snooze(d), () => setPickSnooze(true));
   /** Snooze from the phone's More menu: the same choices as the toolbar's, opened under the toolbar. */
-  const snoozeMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, snoozeItems); };
+  const snoozeMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? window.innerWidth) - 220, clientY: r?.bottom ?? window.innerHeight, preventDefault() {} }, snoozeItems); };
   const toggleSeen = () => patch({ seen: !seen });
   const readItem = seen ? { label: t("Mark as unread"), icon: "mail" as const, hint: hint("unread") } : { label: t("Mark as read"), icon: "mailOpen" as const, hint: hint("read") };
   const snooze = async (d: Date) => { try { await c.act("snooze", [m.id], undefined, { until: d.toISOString() }); c.onRemoved(m.id); } catch { /* toast already shown */ } };
@@ -331,7 +332,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     try { await remindMe(m.id, d); toast({ kind: "success", message: t("Reminder set for {when}. If nobody replies by then, the message comes back to your Inbox.", { when: whenLabel(d) }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
-  const remindMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, followUpMenu(remind, () => setPickRemind(true))); };
+  const remindMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? window.innerWidth) - 220, clientY: r?.bottom ?? window.innerHeight, preventDefault() {} }, followUpMenu(remind, () => setPickRemind(true))); };
   const unremind = async () => {
     if (!reminder) return;
     try { await cancelReminder(reminder.id); toast({ message: t("Reminder cancelled"), action: { label: t("Undo"), run: () => { remind(new Date(reminder.due)); } } }); }
@@ -367,11 +368,60 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
 
+  /** What More holds, in the toolbar and in the phone's row of actions. */
+  const more: MenuItem[] = [
+    // phones: what the toolbar has no room for, in the same order (spam | read, star, snooze)
+    ...(narrow ? [
+      ...(junk && mayRemove ? [{ label: inJunk ? t("Not spam") : t("Report spam"), icon: "spam" as const, hint: hint("spam"), onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
+      ...(maySeen ? [{ ...readItem, onClick: toggleSeen }] : []),
+      ...(mayFlag ? [{ label: m.flagged ? t("Remove star") : t("Star"), icon: "star" as const, hint: hint("star"), onClick: () => patch({ flagged: !m.flagged }) }] : []),
+      ...(mayRemove ? [{ label: t("Snooze"), icon: "clock" as const, hint: hint("snooze"), onClick: snoozeMenu }] : []),
+      { label: "", divider: true },
+    ] : []),
+    ...(!isDraft ? [
+      ...(m.listPost && narrow ? [{ label: t("Reply to list"), icon: "thread" as const, hint: hint("replyList"), onClick: replyList }] : []),
+      { label: t("Forward as attachment"), icon: "forward" as const, onClick: forwardAsAttachment },
+      { label: "", divider: true },
+    ] : []),
+    ...(!isDraft && c.onMute && c.mayMute && mayRemove ? [{ label: c.muted ? t("Unmute conversation") : t("Mute conversation"), icon: (c.muted ? "bell" : "bellOff") as IconName, hint: hint("mute"), onClick: () => { c.onMute!(!c.muted); } }] : []),
+    ...(folder.specialUse === "\\Sent" ? [reminder
+      ? { label: t("Cancel reminder"), icon: "bell" as const, detail: whenLabel(new Date(reminder.due)), onClick: unremind }
+      : { label: t("Remind me if no reply…"), icon: "bell" as const, onClick: remindMenu }] : []),
+    ...(!isDraft && ((c.onMute && c.mayMute && mayRemove) || folder.specialUse === "\\Sent") ? [{ label: "", divider: true }] : []),
+    ...(integrations?.tasks ? [{ label: t("Create a task…"), icon: "check" as const, onClick: () => setToNc("task") }] : []),
+    ...(integrations?.calendar ? [{ label: t("Create an event…"), icon: "calendar" as const, onClick: () => setToNc("event") }] : []),
+    ...(integrations?.talk ? [{ label: t("Share to Talk…"), icon: "send" as const, onClick: () => setToNc("talk") }] : []),
+    ...(integrations && (integrations.tasks || integrations.calendar || integrations.talk) ? [{ label: "", divider: true }] : []),
+    ...(canPopOut && !soloMessage && !phone ? [{ label: t("Open in new window"), icon: "popOut" as const, onClick: () => { if (!openMessageWindow(m.id)) toast({ kind: "error", message: t("A new window could not be opened.") }); } }] : []),
+    ...(canTranslate && m.text.trim() ? [{ label: t("Translate…"), icon: "thread" as const, onClick: () => setTranslating(true) }] : []),
+    { label: t("Print"), icon: "file", onClick: () => printMessage(m, showImages) },
+    ...(!isDraft ? [{ label: t("Make a filter from this message…"), icon: "filter" as const, onClick: () => setMakeFilter(true) }] : []),
+    { label: t("View source and headers"), icon: "info", onClick: () => setShowSource(true) },
+    { label: t("Download as .eml"), icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },
+  ];
+  const moveItems: MenuItem[] = sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }));
+  const copyItems: MenuItem[] = sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }));
+  const labelChoices: MenuItem[] = allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }];
+  // on a phone the actions are at the bottom of the screen; another open message of the conversation keeps its own toolbar
+  const atBottom = phone && primary;
+
   return (
     <article className={`thread-card${standalone ? " standalone" : ""}${inThread ? " in-thread" : ""}`}>
       {inThread && <div className="gutter">{ncConn ? <WithStatus email={m.fromAddr} conn={ncConn}><Avatar name={m.fromName} address={m.fromAddr} small /></WithStatus> : <Avatar name={m.fromName} address={m.fromAddr} small />}</div>}
       <div className="card-main">
-        <div className="reader-toolbar" role="toolbar" aria-label={t("Message actions")} ref={toolbar}>
+        {atBottom && <PhoneActions more={[
+            ...(!isDraft ? [{ label: t("Forward"), icon: "forward" as const, onClick: forward }] : []),
+            ...(mayRemove ? [{ label: t("Move to"), icon: "move" as const, filterable: true, children: moveItems }] : []),
+            { label: t("Copy to"), icon: "copy", filterable: true, children: copyItems },
+            ...(mayFlag ? [{ label: t("Labels"), icon: "tag" as const, children: labelChoices }] : []),
+            { label: "", divider: true }, ...more]}
+          actions={[
+            ...(isDraft ? [{ label: t("Edit draft"), icon: "edit" as const, onClick: editDraft }] : [
+              { label: t("Reply"), icon: "reply" as const, onClick: () => reply(false) }, { label: t("Reply all"), icon: "replyAll" as const, onClick: () => reply(true) }]),
+            mayRemove && archive && archive.id !== folder.id && { label: t("Archive"), icon: "archive", onClick: () => run("move", archive) },
+            mayRemove && { label: t("Delete"), icon: "trash", danger: true, onClick: del },
+          ]} />}
+        {!atBottom && <div className="reader-toolbar" role="toolbar" aria-label={t("Message actions")} ref={toolbar}>
           <IconButton icon="chevronLeft" label={t("Back to the list")} className="back" onClick={c.onBack} />
           {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> {t("Edit draft")}</button> : (
             <>
@@ -394,41 +444,12 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             {mayRemove && <Menu icon="clock" iconOnly label={t("Snooze")} title={withHint(t("Snooze"), hint("snooze"))} items={snoozeItems} />}
           </>}
           <span className="sep" />
-          {mayRemove && <Menu icon="move" label={t("Move to")} title={withHint(t("Move to"), hint("move"))} iconOnly={tight} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
-          {!narrow && <Menu icon="copy" iconOnly label={t("Copy to")} filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
-          {mayFlag && <Menu icon="tag" iconOnly label={t("Labels")} items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
+          {mayRemove && <Menu icon="move" label={t("Move to")} title={withHint(t("Move to"), hint("move"))} iconOnly={tight} filterable items={moveItems} />}
+          {!narrow && <Menu icon="copy" iconOnly label={t("Copy to")} filterable items={copyItems} />}
+          {mayFlag && <Menu icon="tag" iconOnly label={t("Labels")} items={labelChoices} />}
           <span style={{ flex: 1 }} />
-          <Menu icon="more" iconOnly label={t("More")} align="right" items={[
-            // phones: what the toolbar has no room for, in the same order (spam | read, star, snooze)
-            ...(narrow ? [
-              ...(junk && mayRemove ? [{ label: inJunk ? t("Not spam") : t("Report spam"), icon: "spam" as const, hint: hint("spam"), onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
-              ...(maySeen ? [{ ...readItem, onClick: toggleSeen }] : []),
-              ...(mayFlag ? [{ label: m.flagged ? t("Remove star") : t("Star"), icon: "star" as const, hint: hint("star"), onClick: () => patch({ flagged: !m.flagged }) }] : []),
-              ...(mayRemove ? [{ label: t("Snooze"), icon: "clock" as const, hint: hint("snooze"), onClick: snoozeMenu }] : []),
-              { label: "", divider: true },
-            ] : []),
-            ...(!isDraft ? [
-              ...(m.listPost && narrow ? [{ label: t("Reply to list"), icon: "thread" as const, hint: hint("replyList"), onClick: replyList }] : []),
-              { label: t("Forward as attachment"), icon: "forward" as const, onClick: forwardAsAttachment },
-              { label: "", divider: true },
-            ] : []),
-            ...(!isDraft && c.onMute && c.mayMute && mayRemove ? [{ label: c.muted ? t("Unmute conversation") : t("Mute conversation"), icon: (c.muted ? "bell" : "bellOff") as IconName, hint: hint("mute"), onClick: () => { c.onMute!(!c.muted); } }] : []),
-            ...(folder.specialUse === "\\Sent" ? [reminder
-              ? { label: t("Cancel reminder"), icon: "bell" as const, detail: whenLabel(new Date(reminder.due)), onClick: unremind }
-              : { label: t("Remind me if no reply…"), icon: "bell" as const, onClick: remindMenu }] : []),
-            ...(!isDraft && ((c.onMute && c.mayMute && mayRemove) || folder.specialUse === "\\Sent") ? [{ label: "", divider: true }] : []),
-            ...(integrations?.tasks ? [{ label: t("Create a task…"), icon: "check" as const, onClick: () => setToNc("task") }] : []),
-            ...(integrations?.calendar ? [{ label: t("Create an event…"), icon: "calendar" as const, onClick: () => setToNc("event") }] : []),
-            ...(integrations?.talk ? [{ label: t("Share to Talk…"), icon: "send" as const, onClick: () => setToNc("talk") }] : []),
-            ...(integrations && (integrations.tasks || integrations.calendar || integrations.talk) ? [{ label: "", divider: true }] : []),
-            ...(canPopOut && !soloMessage ? [{ label: t("Open in new window"), icon: "popOut" as const, onClick: () => { if (!openMessageWindow(m.id)) toast({ kind: "error", message: t("A new window could not be opened.") }); } }] : []),
-            ...(canTranslate && m.text.trim() ? [{ label: t("Translate…"), icon: "thread" as const, onClick: () => setTranslating(true) }] : []),
-            { label: t("Print"), icon: "file", onClick: () => printMessage(m, showImages) },
-            ...(!isDraft ? [{ label: t("Make a filter from this message…"), icon: "filter" as const, onClick: () => setMakeFilter(true) }] : []),
-            { label: t("View source and headers"), icon: "info", onClick: () => setShowSource(true) },
-            { label: t("Download as .eml"), icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },
-          ]} />
-        </div>
+          <Menu icon="more" iconOnly label={t("More")} align="right" items={more} />
+        </div>}
         <div className="reader-head">
           {standalone && <h2>{m.subject || t("(no subject)")}</h2>}
           <div className="sender">

@@ -9,7 +9,7 @@ import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.
 import { EncryptSuggestion, useSecurityCaps } from "./encryptionHints.tsx";
 import { unverifiedOf } from "./keyTrust.ts";
 import { Icon } from "./icons.tsx";
-import { IconButton, useDialog, useToast } from "./ui.tsx";
+import { IconButton, useDialog, useToast, type MenuItem } from "./ui.tsx";
 import { settingsPath } from "./wording.ts";
 import { hintFor } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
@@ -28,6 +28,7 @@ export type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { fmtTime } from "./format.ts";
 import { N_, serverText, t, tNode, useLang } from "./i18n.ts";
 import { FloatWindow, useNarrow } from "./FloatWindow.tsx";
+import { PhoneMenu, usePhone } from "./phone.tsx";
 import { openWindow } from "./popout.ts";
 import { signaturePlain } from "./htmlSignature.ts";
 import { findPlainSignature, hasFormatting, htmlToPlainText, plainToHtml, plainWrittenEnd, replacePlainSignature, writtenPlain } from "./plainText.ts";
@@ -497,6 +498,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
 
   // ---- "Open in a new window": the draft is saved, and the window goes on with it (popout.ts) ----
   const narrow = useNarrow();
+  const phone = usePhone();
   const popOutNow = async () => {
     if (busy || asking.current) return;
     if (atts.some((a) => !a.id)) { setErr(t("Wait until the attachments are uploaded, then open the message in a new window.")); return; }
@@ -561,17 +563,61 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     onDragLeave: (e: React.DragEvent<HTMLElement>) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); },
     onDrop: (e: React.DragEvent<HTMLElement>) => { if (e.dataTransfer.files.length && !e.defaultPrevented) { e.preventDefault(); attach(e.dataTransfer.files); } setDragging(false); },
   };
+  const templateItems: MenuItem[] = [
+    ...(templates ?? []).map((tpl) => ({ label: tpl.name, onClick: () => applyTemplate(tpl) })),
+    ...(templates && templates.length === 0 ? [{ label: t("No templates yet"), disabled: true }] : []),
+    { label: "", divider: true },
+    { label: t("Save this message as a template…"), icon: "plus" as const, onClick: saveTemplate, disabled: !canTemplate },
+  ];
+  const remindItems: MenuItem[] = [
+    { label: t("Off"), checked: !followUp, onClick: () => setFollowUp(null) },
+    ...Object.keys(FOLLOW_UP_LABELS).map((k) => ({ label: t(FOLLOW_UP_LABELS[k]!), checked: followUp === k, onClick: () => setFollowUp(k) })),
+    { label: "", divider: true },
+    { label: followUp && !FOLLOW_UP_LABELS[followUp] ? t("Pick a date… ({date})", { date: whenLabel(new Date(followUp)) }) : t("Pick a date…"), icon: "calendar" as const, checked: !!followUp && !FOLLOW_UP_LABELS[followUp], onClick: () => setPickFollowUp(true) },
+  ];
+  const formItems: MenuItem[] = [
+    { label: t("Plain text"), checked: plain, onClick: () => switchFormat(!plain) },
+    { label: t("Ask for a read receipt"), checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
+  ];
+  const pickFiles = () => fileInput.current?.click();
+  const sendButton = (
+    <div className="split-btn">
+      <button className="btn primary" disabled={!canSend} onClick={() => send()} title={withHint(t("Send"), hintFor("send"))}>
+        <Icon name="send" size={15} />{busy ? t("Sending…") : uploading ? t("Uploading…") : t("Send")}
+      </button>
+      <Menu icon="chevronDown" iconOnly variant="primary" label={t("Send later")} disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
+    </div>
+  );
+  // on a phone the keyboard takes the bottom of the screen: attaching and sending are in the title bar, the rest under More
+  const phoneMenu: MenuItem[] = [
+    ...(nc.connections.length > 0 ? [{ label: t("Attach from Nextcloud…"), icon: "cloud" as const, onClick: () => setPicker(true) }] : []),
+    { label: t("Templates"), icon: "file", filterable: true, children: templateItems },
+    ...(smartReady ? [{ label: t("Writing help"), icon: "edit" as const, children: writingMenu(!!init.replyToId, startWriting) }] : []),
+    { label: t("Sign or encrypt this message"), icon: "shield", checked: secOpen || wants, onClick: () => setSecOpen(!secOpen) },
+    { label: t("Remind me if no reply"), icon: "bell", children: remindItems },
+    { label: "", divider: true },
+    ...formItems,
+    { label: "", divider: true },
+    { label: t("Save draft"), icon: "check", disabled: !draftToSave, onClick: saveNow },
+    { label: t("Delete draft…"), icon: "trash", danger: true, onClick: discard },
+  ];
   const content = (
     <>
+        <input ref={fileInput} type="file" multiple hidden tabIndex={-1} onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
         {pickFollowUp && <PickTime title={t("Remind me if no reply by")} onPick={(d) => { setPickFollowUp(false); setFollowUp(d.toISOString()); }} onClose={() => setPickFollowUp(false)} />}
         {pickSend && <PickTime title={t("Send at")} onPick={(d) => { setPickSend(false); send(false, d); }} onClose={() => setPickSend(false)} />}
         {picker && <NcFilePicker mode="files" conn={ncConn} title={t("Attach from Nextcloud")} onPick={attachFromNc} onClose={() => setPicker(false)} />}
         {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />{t("Drop files to attach, or drop pictures on the text to put them in it")}</div>}
         <div className="modal-head" data-tauri-drag-region={solo ? "deep" : undefined}>
+          {phone && <IconButton icon="x" size={20} label={t("Close")} onClick={close} />}
           <b>{subject.trim() || t("New message")}</b>
           <span className="hint compose-status">{status}</span>
           {popOut && !solo && !narrow && <IconButton icon="popOut" label={t("Open in a new window")} onClick={popOutNow} disabled={busy} />}
-          <IconButton icon="x" label={t("Close")} hint={hintFor("composeClose")} onClick={close} />
+          {phone ? <>
+            <IconButton icon="paperclip" size={20} label={t("Attach files")} onClick={pickFiles} />
+            <PhoneMenu items={phoneMenu} />
+            {sendButton}
+          </> : <IconButton icon="x" label={t("Close")} hint={hintFor("composeClose")} onClick={close} />}
         </div>
         <div className="modal-body">
           <div className="from-row">
@@ -660,46 +706,27 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           {writing && <WritingPanel key={`${writing.action}:${writing.from}:${writing.to}`} action={writing.action} text={writing.text} replyToId={init.replyToId} onUse={putWritten} onClose={() => setWriting(null)} />}
           {err && <div className="note error">{err}</div>}
         </div>
-        <div className="modal-foot">
+        {!phone && <div className="modal-foot">
           <div className="row">
             {/* Send, with sending later on its arrow */}
-            <div className="split-btn">
-              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={withHint(t("Send"), hintFor("send"))}>
-                <Icon name="send" size={15} />{busy ? t("Sending…") : uploading ? t("Uploading…") : t("Send")}
-              </button>
-              <Menu icon="chevronDown" iconOnly variant="primary" label={t("Send later")} disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
-            </div>
+            {sendButton}
             <span className="foot-sep" />
             {/* attaching | how the message is written and protected: icons, each named in its tooltip */}
-            <button type="button" className="btn ghost icon" title={t("Attach files (or drop them here)")} aria-label={t("Attach files")} onClick={() => fileInput.current?.click()}><Icon name="paperclip" size={16} /></button>
-            <input ref={fileInput} type="file" multiple hidden tabIndex={-1} onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
+            <button type="button" className="btn ghost icon" title={t("Attach files (or drop them here)")} aria-label={t("Attach files")} onClick={pickFiles}><Icon name="paperclip" size={16} /></button>
             {nc.connections.length > 0 && <button type="button" className="btn ghost icon" title={t("Attach from Nextcloud…")} aria-label={t("Attach from Nextcloud…")} onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
-            <Menu icon="file" iconOnly label={t("Templates")} title={t("Templates: insert one, or save this message as one")} filterable items={[
-              ...(templates ?? []).map((tpl) => ({ label: tpl.name, onClick: () => applyTemplate(tpl) })),
-              ...(templates && templates.length === 0 ? [{ label: t("No templates yet"), disabled: true }] : []),
-              { label: "", divider: true },
-              { label: t("Save this message as a template…"), icon: "plus" as const, onClick: saveTemplate, disabled: !canTemplate },
-            ]} />
+            <Menu icon="file" iconOnly label={t("Templates")} title={t("Templates: insert one, or save this message as one")} filterable items={templateItems} />
             {smartReady && <Menu icon="edit" iconOnly label={t("Writing help")} title={t("Writing help, on this computer: draft a reply, rewrite or translate")} items={writingMenu(!!init.replyToId, startWriting)} />}
             <button type="button" className={`btn ghost${wants ? " on" : " icon"}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title={t("Sign or encrypt this message")} aria-label={wants ? undefined : t("Security")}>
               <Icon name={sec.encrypt ? "lock" : "shield"} size={16} />{wants && <> {[sec.sign && t("Signed"), sec.encrypt && t("Encrypted")].filter(Boolean).join(" + ")}</>}
             </button>
-            <Menu icon="bell" iconOnly label={t("Remind me if no reply")} items={[
-              { label: t("Off"), checked: !followUp, onClick: () => setFollowUp(null) },
-              ...Object.keys(FOLLOW_UP_LABELS).map((k) => ({ label: t(FOLLOW_UP_LABELS[k]!), checked: followUp === k, onClick: () => setFollowUp(k) })),
-              { label: "", divider: true },
-              { label: followUp && !FOLLOW_UP_LABELS[followUp] ? t("Pick a date… ({date})", { date: whenLabel(new Date(followUp)) }) : t("Pick a date…"), icon: "calendar" as const, checked: !!followUp && !FOLLOW_UP_LABELS[followUp], onClick: () => setPickFollowUp(true) },
-            ]} />
-            <Menu icon="more" iconOnly label={t("More")} align="right" items={[
-              { label: t("Plain text"), checked: plain, onClick: () => switchFormat(!plain) },
-              { label: t("Ask for a read receipt"), checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
-            ]} />
+            <Menu icon="bell" iconOnly label={t("Remind me if no reply")} items={remindItems} />
+            <Menu icon="more" iconOnly label={t("More")} align="right" items={formItems} />
           </div>
           <div className="row">
             <button type="button" className="btn ghost" disabled={!draftToSave} title={withHint(t("Save draft"), hintFor("saveDraft"))} onClick={saveNow}>{t("Save draft")}</button>
             <button type="button" className="btn ghost icon danger" onClick={discard} title={t("Delete draft…")} aria-label={t("Delete draft…")}><Icon name="trash" size={16} /></button>
           </div>
-        </div>
+        </div>}
     </>
   );
   return solo

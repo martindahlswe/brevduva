@@ -872,8 +872,8 @@ fn build_app_window(
     // as src/main.ts's appWindowOptions(): small minimum size, and on a Mac the traffic lights over the page's own header
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(APP_NAME)
-        .inner_size(width.max(480.0), height.max(360.0))
-        .min_inner_size(480.0, 360.0)
+        .inner_size(width.max(MIN_WIDTH), height.max(MIN_WINDOW_HEIGHT))
+        .min_inner_size(MIN_WIDTH, MIN_WINDOW_HEIGHT)
         // the page's own drag and drop (messages onto folders, files onto a message): Tauri's handler would take every
         // drag in the window and the page would never see the drop
         .disable_drag_drop_handler()
@@ -969,7 +969,7 @@ async fn print_document(app: AppHandle, html: String, title: String) -> Result<(
         let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
             .title(if title.trim().is_empty() { APP_NAME.to_string() } else { title })
             .inner_size(760.0, 900.0)
-            .min_inner_size(480.0, 360.0)
+            .min_inner_size(MIN_WIDTH, MIN_WINDOW_HEIGHT)
             // the message's page only: no link it has, no refresh it asks for, goes anywhere
             .on_navigation(|u| u.scheme() == "data")
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
@@ -1208,6 +1208,12 @@ fn saved_bounds(app: &AppHandle) -> Bounds {
     bounds_from(&read_config(app)["bounds"], &screens)
 }
 
+/// The smallest a window goes, in points: as narrow as a phone's screen, where the page has a layout of its own
+/// (ui/src/phone.tsx). The main window, and the other windows (the composer, Settings, a message).
+const MIN_WIDTH: f64 = 360.0;
+const MIN_HEIGHT: f64 = 480.0;
+const MIN_WINDOW_HEIGHT: f64 = 360.0;
+
 /// A place and size in points: (x, y, width, height).
 type Rect = (f64, f64, f64, f64);
 
@@ -1215,8 +1221,8 @@ type Rect = (f64, f64, f64, f64);
 /// place counts only while a good part of the title bar would be on one of them.
 fn bounds_from(b: &Value, screens: &[Rect]) -> Bounds {
     let num = |k: &str| b[k].as_f64();
-    let width = num("width").filter(|w| *w >= 720.0).unwrap_or(1280.0);
-    let height = num("height").filter(|h| *h >= 480.0).unwrap_or(820.0);
+    let width = num("width").filter(|w| *w >= MIN_WIDTH).unwrap_or(1280.0);
+    let height = num("height").filter(|h| *h >= MIN_HEIGHT).unwrap_or(820.0);
     let on_screen = |x: f64, y: f64| {
         screens.iter().any(|&(mx, my, mw, mh)| {
             // at least a good part of the title bar is on this screen
@@ -1281,7 +1287,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(APP_NAME)
         .inner_size(bounds.width, bounds.height)
-        .min_inner_size(720.0, 480.0)
+        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
         // the page's own drag and drop (messages onto folders, files onto a message): Tauri's handler would take every
         // drag in the window and the page would never see the drop
         .disable_drag_drop_handler()
@@ -2277,6 +2283,9 @@ mod tests {
         );
         // the title bar above the screen
         assert_eq!(bounds_from(&json!({ "x": 100, "y": -20 }), &screen).position, None);
+        // as narrow as a phone's screen is a size of its own
+        let phone = bounds_from(&json!({ "width": 432, "height": 824 }), &[(0.0, 0.0, 432.0, 898.0)]);
+        assert_eq!((phone.width, phone.height), (432.0, 824.0));
         // too small, or nothing saved: the default size, no place
         assert_eq!(
             bounds_from(&json!({ "width": 300, "height": 200 }), &screen),

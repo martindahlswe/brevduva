@@ -11,6 +11,8 @@ const sv: Catalogue = {
   "Tasks": "Uppgifter",
   "Settings": "Inställningar",
   "Menu": "Meny",
+  // ---- a window as narrow as a phone (phone.tsx)
+  "Close search": "Stäng sökningen",
   "Mail, calendar, contacts or tasks": "E-post, kalender, kontakter eller uppgifter",
   "Keyboard shortcuts": "Kortkommandon",
   // the open-source licences (Help.tsx)

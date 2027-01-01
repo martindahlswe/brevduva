@@ -6,6 +6,7 @@ import { isMac, withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api, avatarColor, initials, recipientOf } from "./api.ts";
 import { Icon } from "./icons.tsx";
+import { PhoneBar, usePhone, usePhoneSearch } from "./phone.tsx";
 import { EmptyState, IconButton, Menu, Skeleton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
@@ -63,6 +64,8 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<{ account: string; error: string }[]>([]);
   const [q, setQ] = useState("");
+  const phone = usePhone();
+  usePhoneSearch(() => setQ(""));
   const [bookFilter, setBookFilter] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [card, setCard] = useState<Card | null>(null);
@@ -438,6 +441,9 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const newLive = useRef(newContact); newLive.current = newContact;
   useEffect(() => { const h = (e: Event) => { if ((e as CustomEvent).detail === "contacts") newLive.current(); }; window.addEventListener("brevduva:new", h); return () => window.removeEventListener("brevduva:new", h); }, []);
 
+  // on a phone: the title bar says what is listed, and takes back from an open contact
+  const phoneBack = dupOpen ? () => setDupOpen(null) : mergeIds ? () => setMergeIds(null) : selected.size > 1 ? () => setSelected(new Set()) : selectedId ? () => openCard(null) : undefined;
+  const phoneTitle = dupView ? t("Duplicates") : current?.name ?? team?.name ?? (bookFilter ? bookName(bookFilter)?.name : undefined) ?? t("All contacts");
   return (
     <>
       <nav className="nav con-nav" aria-label={t("Address books")}>
@@ -502,6 +508,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
       </nav>
       <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize address book column")} />
       <main className="con-main" aria-label={t("Contacts")}>
+        <PhoneBar title={phoneTitle} search={!phoneBack} onBack={phoneBack} menu={phoneBack ? undefined : [{ label: t("Refresh"), icon: "refresh", disabled: loading, onClick: () => { void loadCards(true); } }]} />
         {books && books.length === 0 ? (
           <div className="cal-empty">
             <EmptyState icon="users" title={t("Connect an address book")} text={t("Your Nextcloud's contacts, or any CardDAV server's (Fastmail, iCloud, mailbox.org and others), to see and edit here.")}
@@ -510,6 +517,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
         ) : (
           <div className="con-split">
             <section className="con-list" aria-label={t("Contact list")}>
+              {phone && writable.length > 0 && !dupView && <button className="fab" title={t("New contact")} aria-label={t("New contact")} onClick={newContact}><Icon name="plus" size={22} /></button>}
               {errors.length > 0 && <div className="note warning con-note" title={errors.map((e) => `${e.account}: ${serverText(e.error)}`).join("\n")}>{errors.length === 1 ? t("{account} could not be reached: showing the contacts from the last time.", { account: errors[0]!.account }) : t("Some address books could not be reached: showing their contacts from the last time.")}</div>}
               {dupView && (
                 <div className="con-group-head">

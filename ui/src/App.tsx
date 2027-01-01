@@ -11,7 +11,8 @@ import { canPopOut, openSettingsWindow, openWindow, ownWindows, sentToast, useCo
 import { FolderTree } from "./FolderTree.tsx";
 import { reloadVips, useVips, vipFolder, VIP_FOLDER } from "./vips.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
-import { Icon, folderIcon } from "./icons.tsx";
+import { Icon, folderIcon, type IconName } from "./icons.tsx";
+import { PhoneShellProvider, usePhone, type PhoneShell } from "./phone.tsx";
 import type { PaletteFolder } from "./Palette.tsx";
 import { EmptyState, IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
 import { confirmDiscard } from "./settingsKit.tsx";
@@ -30,7 +31,7 @@ import { refreshLabels, useLabels, type Saved } from "./labels.ts";
 import { useMenuBar, useMenuBarActions } from "./menuBar.ts";
 import { joinable } from "./menuBarState.ts";
 import { openTalk } from "./talk.ts";
-import { fmtNumber, serverText, t, useLang } from "./i18n.ts";
+import { N_, fmtNumber, serverText, t, useLang } from "./i18n.ts";
 import { openMeeting } from "./meetingLink.ts";
 import { sentCopyNote, type SentCopyEvent } from "./sentCopy.ts";
 import type { CalEvent } from "./Calendar.tsx";
@@ -39,6 +40,11 @@ import { SmartFolders, acrossAccounts, useSmartCounts, useSmartFolder } from "./
 // The rich-text editor (ProseMirror) is most of the bundle but is not needed to show the inbox, so these load on demand: when
 // someone shows they are about to use them (a pointer on or focus in "New message", Reply, Forward or "Account & settings", or the
 // c/r/a/f/l keys), not for everyone a few seconds after start.
+/** The four views, as the header's switch and the phone's tabs list them. */
+const MODES: { id: Mode; icon: IconName; label: string }[] = [
+  { id: "mail", icon: "mail", label: N_("Mail") }, { id: "calendar", icon: "calendar", label: N_("Calendar") },
+  { id: "contacts", icon: "users", label: N_("Contacts") }, { id: "tasks", icon: "check", label: N_("Tasks") },
+];
 const loadCompose = () => import("./Compose.tsx");
 const loadSettings = () => import("./Settings.tsx");
 const Compose = lazy(() => loadCompose().then((m) => ({ default: m.Compose })));
@@ -155,6 +161,16 @@ function MailApp() {
   const [scope, setScope] = useState<"all" | "folder">("all");
   const [textMode, setTextMode] = useState(false);
   const runSearch = useCallback((v: string) => { searchBox.current?.set(v); setQ(v.trim()); }, []);
+  // ---- a window as narrow as a phone (phone.tsx): a title bar the view fills, tabs at the bottom, search behind a button ----
+  const phone = usePhone();
+  const [phoneBar, setPhoneBar] = useState<HTMLElement | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
+  // (a search from elsewhere, such as a label's or a saved one, shows its field too)
+  const searching = phone && (searchOpen || (shown === "mail" && !!q));
+  const shell = useMemo<PhoneShell>(() => ({ bar: phone ? phoneBar : null, searching, setSearching: setSearchOpen }), [phone, phoneBar, searching]);
+  useEffect(() => { setSearchOpen(false); }, [shown]);
+  useEffect(() => { if (searchOpen && phone) headerRef.current?.querySelector<HTMLInputElement>(".search input")?.focus(); }, [searchOpen, phone]);
   const toMail = useCallback(() => setView("mail"), []);
   useEffect(() => { runSearch(""); }, [accountId, runSearch]);
 
@@ -386,7 +402,7 @@ function MailApp() {
 
   // "Find messages from this sender" and similar ask the search box to run a query
   useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); setMode("mail"); }; window.addEventListener("brevduva:search", h); return () => window.removeEventListener("brevduva:search", h); }, [runSearch, setMode]);
-  const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
+  const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setSearchOpen(false); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
   // the list's View menu: "More in Settings…"
   useEffect(() => { const h = (e: Event) => { setSettingsPage((e as CustomEvent<SettingsPage>).detail); setView("settings"); }; window.addEventListener("brevduva:open-settings", h); return () => window.removeEventListener("brevduva:open-settings", h); }, []);
@@ -426,23 +442,28 @@ function MailApp() {
     (message, undo) => toast({ message, action: undo ? { label: t("Undo"), run: () => undoMove(undo).then(() => { loadFolders(); refreshSoon(); }).catch((e) => toast({ kind: "error", message: e.message })) } : undefined }));
 
   // ---- the desktop app: the composer and Settings open as windows of their own (popout.ts). Whatever opens them sets
-  // compose or view as before; here that becomes a window. Only if no window opens are they shown in this one. ----
+  // compose or view as before; here that becomes a window. Only if no window opens are they shown in this one, or on a
+  // phone, where they fill it (and stay here until closed, should the window grow meanwhile). ----
   const [composeHere, setComposeHere] = useState(false);
   const [settingsHere, setSettingsHere] = useState(false);
+  const [settingsList, setSettingsList] = useState(false); // on a phone: opened on its list of pages, not on a page
   useEffect(() => {
     if (!compose) { setComposeHere(false); return; }
     if (!ownWindows || composeHere) return;
+    if (phone) { setComposeHere(true); return; }
     const w = openWindow({ w: 760, h: 640 });
     if (w && w.show(compose)) setCompose(null);
     else { w?.cancel(); setComposeHere(true); }
-  }, [compose, composeHere]);
+  }, [compose, composeHere, phone]);
   useEffect(() => {
-    if (view !== "settings") { setSettingsHere(false); return; }
+    if (view !== "settings") { setSettingsHere(false); setSettingsList(false); return; }
     if (!ownWindows || settingsHere) return;
+    if (phone) { setSettingsHere(true); return; }
     if (openSettingsWindow(settingsPage)) setView("mail");
     else setSettingsHere(true);
-  }, [view, settingsPage, settingsHere]);
+  }, [view, settingsPage, settingsHere, phone]);
   useSettingsWindow(loadAccounts, (id) => { setAccountId(id); setView("mail"); loadAccounts(); });
+  const modeName = t(MODES.find((m) => m.id === shown)!.label);
   const settingsShown = view === "settings" && (!ownWindows || settingsHere);
   const composeShown = !!compose && (!ownWindows || composeHere);
 
@@ -476,7 +497,7 @@ function MailApp() {
     // "c" creates what the view holds: a message here, an event or a contact in those views (they handle it themselves)
     // (not without a mail account: "New message" is disabled then too)
     compose: { ok: shownRef.current === "mail" && accountsRef.current.length > 0, run: () => setCompose({ accountId: live.current.accountId ?? undefined }) },
-    search: { ok: shownRef.current === "mail" && accountsRef.current.length > 0, run: () => { setView("mail"); document.querySelector<HTMLInputElement>(".header .search input")?.focus(); } },
+    search: { ok: shownRef.current === "mail" && accountsRef.current.length > 0, run: () => { setView("mail"); setSearchOpen(phone); document.querySelector<HTMLInputElement>(".header .search input")?.focus(); } },
     // (not in Calendar, where g goes to a date: shortcuts.ts notIn)
     ...(shownRef.current === "calendar" ? {} : {
       goInbox: goSpecial("\\Inbox"), goSent: goSpecial("\\Sent"), goDrafts: goSpecial("\\Drafts"), goArchive: goSpecial("\\Archive"), goTrash: goSpecial("\\Trash"), goJunk: goSpecial("\\Junk"),
@@ -485,7 +506,7 @@ function MailApp() {
     goCalendar: { ok: views && shownRef.current !== "calendar", run: () => { setMode("calendar"); setView("mail"); } },
     goContacts: { ok: views && shownRef.current !== "contacts", run: () => { setMode("contacts"); setView("mail"); } },
     goTasks: { ok: views && shownRef.current !== "tasks", run: () => { setMode("tasks"); setView("mail"); } },
-    goSettings: { ok: true, run: () => setView("settings") },
+    goSettings: { ok: true, run: () => { setSettingsList(true); setView("settings"); } },
     readingPane: { ok: shownRef.current === "mail", label: getPref("readingPane") === "off" ? t("Show the reading pane") : t("Hide the reading pane"),
       run: () => setPref("readingPane", getPref("readingPane") === "off" ? "right" : "off") },
   }));
@@ -554,21 +575,24 @@ function MailApp() {
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
 
   return (
-    <div className="app">
+    <PhoneShellProvider value={shell}>
+    <div className={`app${phone && views ? " has-tabs" : ""}`}>
       {/* first in the tab order, shown when focused: past the search tips and the folders, straight to the list */}
       <button type="button" className="skip-link" onClick={() => {
         const list = document.querySelector<HTMLElement>(`[aria-label="${t("Messages")}"]`);
         (list?.querySelector<HTMLElement>("button.msg.active") ?? list?.querySelector<HTMLElement>("button.msg"))?.focus();
       }}>{t("Skip to messages")}</button>
       {/* the desktop app's own title bar on a Mac: the window is dragged by it (Electron reads the CSS, Tauri this attribute) */}
-      <header className="header" data-tauri-drag-region={desktop?.native?.chrome ? "deep" : undefined}>
+      <header ref={headerRef} className={`header${searching ? " searching" : ""}`} data-tauri-drag-region={desktop?.native?.chrome ? "deep" : undefined}>
         <IconButton icon="menu" label={t("Menu")} className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
-        <Brand name={shown === "calendar" ? t("Calendar") : shown === "contacts" ? t("Contacts") : shown === "tasks" ? t("Tasks") : t("Mail")} />
-        {views && <div className="seg mode-switch" role="group" aria-label={t("Mail, calendar, contacts or tasks")}>
-          <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> {t("Mail")}</button>
-          <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> {t("Calendar")}</button>
-          <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> {t("Contacts")}</button>
-          <button className={mode === "tasks" ? "on" : ""} aria-pressed={mode === "tasks"} onClick={() => setMode("tasks")}><Icon name="check" size={14} /> {t("Tasks")}</button>
+        {phone && <>
+          <IconButton icon="chevronLeft" size={20} label={t("Close search")} className="phone-search-close" onClick={() => { setSearchOpen(false); if (shown === "mail") runSearch(""); }} />
+          <div className="phone-bar" ref={setPhoneBar} />
+          <b className="phone-title">{modeName}</b>
+        </>}
+        <Brand name={modeName} />
+        {views && !phone && <div className="seg mode-switch" role="group" aria-label={t("Mail, calendar, contacts or tasks")}>
+          {MODES.map((m) => <button key={m.id} className={mode === m.id ? "on" : ""} aria-pressed={mode === m.id} onClick={() => setMode(m.id)}><Icon name={m.icon} size={14} /> {t(m.label)}</button>)}
         </div>}
         {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
         {/* Every view puts its Refresh here, after the search (Calendar and Contacts their search too) */}
@@ -629,7 +653,7 @@ function MailApp() {
           </div>
           <div className="nav-footer">
             <button className="nav-item" data-settings onClick={() => {
-              setView("settings"); setNavOpen(false);
+              setSettingsList(true); setView("settings"); setNavOpen(false);
               // open on the account being used, so "its settings" is one click away
               if (settingsPage.kind === "reading" && accountId) setSettingsPage({ kind: "account", id: accountId, tab: "account" });
             }}><Icon name="settings" size={16} /><span className="nav-name">{t("Account & settings")}</span></button>
@@ -650,12 +674,15 @@ function MailApp() {
         )}
       </div>
       )}
+      {phone && views && <nav className="phone-tabs" aria-label={t("Mail, calendar, contacts or tasks")}>
+        {MODES.map((m) => <button key={m.id} className={mode === m.id ? "on" : ""} aria-current={mode === m.id ? "page" : undefined} onClick={() => { setMode(m.id); setNavOpen(false); }}><Icon name={m.icon} size={20} /><span>{t(m.label)}</span></button>)}
+      </nav>}
       {settingsShown && (
         <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
           <div className="modal settings-modal" role="dialog" aria-label={t("Settings")}>
             <IconButton icon="x" label={t("Close settings")} hint="Esc" size={18} className="settings-close" onClick={closeSettings} />
             <Suspense fallback={<div className="settings"><p className="hint" style={{ padding: 24 }}>{t("Loading…")}</p></div>}>
-              <Settings accounts={accounts} page={settingsPage} onPage={setSettingsPage} onChanged={loadAccounts}
+              <Settings startAtList={settingsList} onClose={closeSettings} accounts={accounts} page={settingsPage} onPage={setSettingsPage} onChanged={loadAccounts}
                 onAdded={(a) => { setAccountId(a.id); setView("mail"); loadAccounts(); }}
                 onRemoved={() => { setSettingsPage({ kind: "reading" }); loadAccounts(); }} />
             </Suspense>
@@ -670,5 +697,6 @@ function MailApp() {
       {palette && <Palette onClose={closePalette} folders={paletteFolders} labels={labels} saved={saved} accountId={accountId}
         onFolder={paletteFolder} onSearch={paletteSearch} onWrite={paletteWrite} />}
     </div>
+    </PhoneShellProvider>
   );
 }
