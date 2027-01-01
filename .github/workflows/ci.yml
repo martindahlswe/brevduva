@@ -86,7 +86,7 @@ jobs:
       # every crate and package that ships has a license on scripts/notices.mjs's list, on each system released for
       # (the license audit, 2026-12-13); stage.mjs writes the notices themselves into each package
       - name: Licenses of what ships
-        run: for t in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do node scripts/notices.mjs --check --target "$t"; done
+        run: for t in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do node scripts/notices.mjs --check --target "$t"; done
       # (the dependency audits are audit.yml's: weekly and on lockfile changes, so a new advisory doesn't fail an
       # unrelated pull request)
       # the core rule needs only Cargo's dependency list, not a build: it fails here in a minute instead of after the
@@ -121,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # as the release: macOS arm64, Windows x64, Linux x64 on the oldest supported Ubuntu (ALL_SYSTEMS in
+        # as the release: macOS arm64, Windows x64, Linux x64 and arm64 on the oldest supported Ubuntu (ALL_SYSTEMS in
         # scripts/ci-changes.mjs)
         os: ${{ fromJSON(needs.changes.outputs.systems) }}
     steps:
@@ -215,26 +215,29 @@ jobs:
           retention-days: 7
 
   distros:
-    name: Installs on ${{ matrix.distro }}
+    name: Installs on ${{ matrix.distro }}${{ endsWith(matrix.runner, '-arm') && ' (arm64)' || '' }}
     # The Linux packages installed as people install them, on the systems Brevduva supports, and the app started from
     # the menu's command on a virtual display: it must still be running after 20 seconds, with its data folder made
     needs: package
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { distro: "debian:12", package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus x11-utils weston" }
-          - { distro: "ubuntu:24.04", package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus x11-utils" }
-          - { distro: "fedora:latest", package: rpm, install: "dnf install -y ./pkg/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon which xwininfo" }
+          - { distro: "debian:12", runner: ubuntu-22.04, package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus x11-utils weston" }
+          - { distro: "ubuntu:24.04", runner: ubuntu-22.04, package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus x11-utils" }
+          - { distro: "fedora:latest", runner: ubuntu-22.04, package: rpm, install: "dnf install -y ./pkg/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon which xwininfo" }
+          # 64-bit ARM: a phone with Plasma Mobile on Debian 13, so under Wayland too (weston, window-name.sh)
+          - { distro: "debian:13", runner: ubuntu-22.04-arm, package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus x11-utils weston" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: brevduva-ubuntu-22.04
+          # what the package job on the same system kept
+          name: brevduva-${{ matrix.runner }}
           path: bundle
       - name: Install and start
         run: |

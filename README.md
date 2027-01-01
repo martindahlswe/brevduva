@@ -45,6 +45,7 @@ Get the package for your system from the [latest release](https://github.com/mar
 | macOS (Apple silicon) | `.dmg`. Not notarized: open it with right-click > Open the first time |
 | Windows (x64) | `-setup.exe`. Not signed, so SmartScreen may warn |
 | Debian, Ubuntu | `sudo apt install ./Brevduva-<version>-amd64.deb` |
+| Debian on 64-bit ARM | From the next release: `sudo apt install ./Brevduva-<version>-arm64.deb` |
 | Fedora | `sudo dnf install ./Brevduva-<version>-x86_64.rpm` |
 | NixOS, Nix | `nix run github:martindahlswe/brevduva` |
 

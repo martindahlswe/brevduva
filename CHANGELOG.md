@@ -11,7 +11,9 @@ All notable changes to Brevduva are documented here. The format follows
 - A layout for phones, such as one with Plasma Mobile: in a window as narrow as a phone's screen, Mail, Calendar, Contacts
   and Tasks are tabs at the bottom and the folders slide in from the side. An open message has Reply, Archive and Delete
   within reach of your thumb, the calendar shows three days at a time, and Settings is a list you go into. You can try it
-  on a computer too: make the window narrow. There is no ready-made package for phones yet.
+  on a computer too: make the window narrow.
+- Linux: a package for 64-bit ARM computers and phones with Debian 13 (`arm64.deb`), for example a phone with Plasma
+  Mobile. It updates itself like the other packages.
 
 ### Changed
 

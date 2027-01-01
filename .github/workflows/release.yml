@@ -73,7 +73,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNNERS || '{}')[matrix.os] || matrix.os }}
     timeout-minutes: 75
     # the jobs given the release key wait here until the environment's required reviewer approves them (one approval
-    # for all three); without protection rules set up the environment lets them through
+    # for all four); without protection rules set up the environment lets them through
     environment: release
     permissions:
       contents: write
@@ -82,8 +82,9 @@ jobs:
       fail-fast: false
       matrix:
         # the systems 0.11 was released for (macOS arm64, Windows x64, Linux x64), which its updater looks for; Linux
-        # on the oldest supported Ubuntu, so the .deb and .rpm link against libraries every supported system has
-        os: [macos-latest, ubuntu-22.04, windows-latest]
+        # on the oldest supported Ubuntu, so the .deb and .rpm link against libraries every supported system has; and
+        # Linux arm64 (a .deb, for phones on Debian), on GitHub's ARM runner
+        os: [macos-latest, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
     # the release key is given only to the step that builds and signs (below), never to installs or other steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -174,12 +175,12 @@ jobs:
           mkdir parts
           gh release download "$GITHUB_REF_NAME" --pattern "latest-*.json" --dir parts --repo "$GITHUB_REPOSITORY"
           node scripts/latest-json.mjs parts > latest.json
-          for key in darwin-aarch64 windows-x86_64 linux-x86_64-deb linux-x86_64-rpm; do
+          for key in darwin-aarch64 windows-x86_64 linux-x86_64-deb linux-x86_64-rpm linux-aarch64-deb; do
             jq -e --arg k "$key" '.platforms[$k].signature' latest.json > /dev/null || { echo "::error::latest.json has no $key"; exit 1; }
           done
-          # no AppImage any more, and no bare linux-x86_64: an AppImage of 1.3.4 or earlier falls back to that key and
+          # no AppImage any more, and no bare linux-<arch>: an AppImage of 1.3.4 or earlier falls back to that key and
           # would write the .deb over itself (src-tauri/src/updater.rs)
-          for key in linux-x86_64 linux-x86_64-appimage; do
+          for key in linux-x86_64 linux-x86_64-appimage linux-aarch64 linux-aarch64-appimage; do
             if jq -e --arg k "$key" '.platforms[$k]' latest.json > /dev/null; then echo "::error::latest.json must not have $key"; exit 1; fi
           done
           cat latest.json
@@ -190,13 +191,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="${GITHUB_REF_NAME#v}"
-          # docs/releasing.md lists them: 11
+          # docs/releasing.md lists them: 13
           expected=(
             "Brevduva-${v}-arm64-mac.zip" "Brevduva-${v}-arm64-mac.dmg"
             "Brevduva-${v}-arm64-mac.app.tar.gz" "Brevduva-${v}-arm64-mac.app.tar.gz.sig"
             "Brevduva-${v}-x64-setup.exe" "Brevduva-${v}-x64-setup.exe.sig"
             "Brevduva-${v}-amd64.deb" "Brevduva-${v}-amd64.deb.sig"
             "Brevduva-${v}-x86_64.rpm" "Brevduva-${v}-x86_64.rpm.sig"
+            "Brevduva-${v}-arm64.deb" "Brevduva-${v}-arm64.deb.sig"
             latest.json
           )
           assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' --repo "$GITHUB_REPOSITORY")"
