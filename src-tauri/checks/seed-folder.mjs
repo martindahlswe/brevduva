@@ -46,7 +46,8 @@ if (step === "key") {
     .run(account, "Bench", "bench@example.org", "bench", seal("bench"), "bench", seal("bench"), now);
   db.prepare("insert into identities (id, account_id, name, email, is_default, created_at) values (?, ?, ?, ?, 1, ?)")
     .run(id(), account, "Bench", "bench@example.org", now);
-  const folders = [["INBOX", "Inbox", null], ["Sent", "Sent", "\\Sent"], ["Drafts", "Drafts", "\\Drafts"],
+  // (INBOX marked as a sync marks it: the app opens the folder that is, else the first, which is the empty Drafts)
+  const folders = [["INBOX", "Inbox", "\\Inbox"], ["Sent", "Sent", "\\Sent"], ["Drafts", "Drafts", "\\Drafts"],
     ["Archive", "Archive", "\\Archive"], ["Trash", "Trash", "\\Trash"], ["Junk", "Junk", "\\Junk"]];
   const add = db.prepare("insert into folders (account_id, path, name, delimiter, special_use) values (?, ?, ?, '/', ?)");
   for (const [path, name, special] of folders) add.run(account, path, name, special);
