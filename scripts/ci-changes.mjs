@@ -5,11 +5,13 @@
 //   nix     the Nix files or ci.yml itself: the Nix package is built
 //   full    the whole check: the package on every system, and the Rust service's jobs (real servers, coverage). A pull
 //           request that changes only the web UI (ui/src) and its tests (ui/test) can't change the Rust build, so
-//           it is packaged and started on Linux alone; a push to main always gets the whole check
+//           it is packaged and started on Linux alone (x86-64 and ARM); a push to main always gets the whole check
 //   systems the package job's systems, as JSON
 import { readFileSync } from "node:fs";
 
-export const ALL_SYSTEMS = ["macos-latest", "ubuntu-22.04", "windows-latest"];
+// (the ARM one is always GitHub's runner: vars.RUNNERS has no kept one for it)
+export const LINUX_SYSTEMS = ["ubuntu-22.04", "ubuntu-22.04-arm"];
+export const ALL_SYSTEMS = ["macos-latest", ...LINUX_SYSTEMS, "windows-latest"];
 
 const isDocs = (f) => f.startsWith("docs/") || f.endsWith(".md") || f === "nix/source.json";
 const isNix = (f) => f === "flake.nix" || f === "flake.lock" || f.startsWith("nix/") || f === ".github/workflows/ci.yml";
@@ -23,7 +25,7 @@ export function sortChanges(files, event) {
   const code = list.some((f) => !isDocs(f));
   const nix = list.some(isNix);
   const full = code && (event !== "pull_request" || list.some((f) => !isDocs(f) && !isUiOnly(f)));
-  return { code, nix, full, systems: full ? ALL_SYSTEMS : ["ubuntu-22.04"] };
+  return { code, nix, full, systems: full ? ALL_SYSTEMS : LINUX_SYSTEMS };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Linux: a package for 64-bit ARM computers and phones with Debian 13 (`arm64.deb`), for example a phone with Plasma
+  Mobile. It updates itself like the other packages.
+
 ### Security
 
 - Linux: two more ways for another program on the same computer to cut Brevduva's connection to the desktop, and so stop

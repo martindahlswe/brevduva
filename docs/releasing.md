@@ -22,11 +22,12 @@ How a release is made, and how installed copies update themselves from it. Which
 
 ## What a release contains
 
-The workflow fails unless the release has exactly these 11 files:
+The workflow fails unless the release has exactly these 13 files:
 
 - macOS: `Brevduva-<v>-arm64-mac.zip`, `-mac.dmg`, `-mac.app.tar.gz` and its `.sig` (4)
 - Windows: `Brevduva-<v>-x64-setup.exe` and its `.sig` (2)
 - Linux: `Brevduva-<v>-amd64.deb` and `Brevduva-<v>-x86_64.rpm`, each with its `.sig` (4)
+- Linux on 64-bit ARM: `Brevduva-<v>-arm64.deb` and its `.sig` (2)
 - `latest.json` (1)
 
 The names come from `src-tauri/stage.mjs`. Keep them: the `.zip` and the `-setup.exe` are the names Brevduva 0.11's
@@ -43,11 +44,11 @@ exactly that version (`requireSignedVersion`). The package is installed when the
 - macOS: `…-mac.app.tar.gz` and its `.sig`.
 - Windows: the `-setup.exe` and its `.sig`; the plugin runs it in passive mode. It is Tauri's NSIS installer, per user,
   into `%LOCALAPPDATA%\Brevduva` (hooks in `src-tauri/windows/hooks.nsh`).
-- Linux: the .deb and the .rpm, each with a `.sig`, under the keys `linux-x86_64-deb` and `linux-x86_64-rpm`. A .deb
-  install is updated with the .deb and an .rpm install with the .rpm, through `pkexec`.
+- Linux: the .deb and the .rpm, each with a `.sig`, under the keys `linux-x86_64-deb` and `linux-x86_64-rpm`, and for
+  64-bit ARM the .deb alone, `linux-aarch64-deb` (`src-tauri/linux-packages.mjs`). A .deb install is updated with the .deb and an .rpm install with the .rpm, through `pkexec`.
 - Nix: a copy installed with Nix (`flake.nix`, `nix/package.nix`) doesn't update itself; Nix updates it.
-- `latest.json` has one entry per system (`scripts/latest-json.mjs`). It must never have a bare `linux-x86_64` entry
-  or a `linux-x86_64-appimage` one: an AppImage of 1.3.4 or earlier falls back to it and would write whatever it names
+- `latest.json` has one entry per system (`scripts/latest-json.mjs`). It must never have a bare `linux-<arch>` entry
+  or a `linux-<arch>-appimage` one: an AppImage of 1.3.4 or earlier falls back to it and would write whatever it names
   (a .deb) over itself. The workflow fails if either is there. The last AppImage (1.3.4) only offers the .deb as a
   download; older ones find no entry for themselves, so their check fails quietly.
 
@@ -119,10 +120,10 @@ notices it puts in the package are that system's. Join all systems' entries with
 - Windows needs no more than Rust, Node and Tauri's command-line tool. Where `cargo install tauri-cli` can't build (no C
   compiler), the npm package does: `BREVDUVA_TAURI=<path to its tauri.cmd>`.
 - Linux needs Tauri's usual packages, and `rpm` for the .rpm. `src-tauri/linux/run.sh release <version>` builds the
-  .deb and .rpm in a container.
+  .deb and .rpm in a container (on an ARM machine, the arm64 .deb).
 - `--prebuilt` takes the web app in `resources/web` as it is (built once, on another machine).
 
-The Release workflow does the same for a tag on macOS arm64, Windows x64 and Linux x64 (Ubuntu 22.04, so the packages
+The Release workflow does the same for a tag on macOS arm64, Windows x64, Linux x64 and Linux arm64 (Ubuntu 22.04, so the packages
 link against libraries every supported system has).
 
 ## License notices in the packages

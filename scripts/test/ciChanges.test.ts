@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { ALL_SYSTEMS, sortChanges } from "../ci-changes.mjs";
 
-const LINUX = ["ubuntu-22.04"];
+const LINUX = ["ubuntu-22.04", "ubuntu-22.04-arm"];
 
 test("a pull request that changes only the web UI and its tests: Linux alone, no Rust service jobs", () => {
   assert.deepEqual(sortChanges(["ui/src/Settings.tsx", "ui/src/locales/sv/settings.ts", "ui/test/components/settings.test.tsx"], "pull_request"),
@@ -59,7 +59,7 @@ test("the command prints GitHub output lines", () => {
   const script = new URL("../ci-changes.mjs", import.meta.url).pathname;
   const r = spawnSync(process.execPath, [script, "pull_request"], { input: "ui/src/Settings.tsx\nui/test/i18n.test.ts\n", encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, `code=true\nnix=false\nfull=false\nsystems=["ubuntu-22.04"]\n`);
+  assert.equal(r.stdout, `code=true\nnix=false\nfull=false\nsystems=["ubuntu-22.04","ubuntu-22.04-arm"]\n`);
 });
 
 test("ci.yml uses it: the package's systems come from it, and the Rust service jobs follow full", () => {
