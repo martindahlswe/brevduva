@@ -79,3 +79,13 @@ test("each result says which page it is on", () => {
   assert.equal(s.placeLabel(s.searchSettings("caldav")[0]!.at), "Calendars and contacts");
   setLangOverride(null);
 });
+
+test("what only phones have in Settings is found only there", () => {
+  setLangOverride("en");
+  assert.deepEqual(cards("logs"), []);
+  assert.deepEqual(s.searchSettings("logs", { app: true }).map((e) => e.card), ["Troubleshooting"]);
+  assert.equal(s.searchSettings("quit", { app: true })[0]!.card, "Quit Brevduva");
+  assert.equal(s.searchSettings("licences", { app: true })[0]!.card, "About Brevduva");
+  assert.equal(s.placeLabel({ kind: "app" }), "App and updates");
+  setLangOverride(null);
+});

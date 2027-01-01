@@ -65,6 +65,20 @@ function Licences({ onBack }: { onBack: () => void }) {
   );
 }
 
+/** The licences on their own, for Settings on a phone, where the shortcuts' button isn't shown. */
+export function LicencesDialog({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    window.addEventListener("keydown", h, true);
+    return () => window.removeEventListener("keydown", h, true);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal lg" role="dialog" aria-label={t("Open-source licences")}><Licences onBack={onClose} /></div>
+    </div>
+  );
+}
+
 /** The keyboard shortcuts; Calendar and Contacts only where those views are (the desktop app). */
 export function Help({ onClose, views }: { onClose: () => void; views?: boolean }) {
   const map = useKeyMap();

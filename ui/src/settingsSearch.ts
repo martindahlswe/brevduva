@@ -5,13 +5,13 @@
  * checks that every card on the pages has an entry here.
  */
 import { N_, t } from "./i18n.ts";
-import { PREFS, TABS, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
+import { APP_PAGE, PREFS, TABS, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
 
-export type SearchPlace = { kind: PrefPage | "nextcloud" | "dav" } | { kind: "account"; tab: AccountTab };
+export type SearchPlace = { kind: PrefPage | "nextcloud" | "dav" | "app" } | { kind: "account"; tab: AccountTab };
 /** A card: where it is, its title as the page writes it (the text key), and the other words it is found by. */
 export interface SearchEntry { at: SearchPlace; card: string; words: string }
 
-const p = (kind: PrefPage | "nextcloud" | "dav") => ({ kind });
+const p = (kind: PrefPage | "nextcloud" | "dav" | "app") => ({ kind });
 const a = (tab: AccountTab) => ({ kind: "account" as const, tab });
 
 export const SEARCH: SearchEntry[] = [
@@ -33,6 +33,11 @@ export const SEARCH: SearchEntry[] = [
   { at: p("smart"), card: N_("Smart features"), words: N_("AI, language model, summaries, suggested replies, writing help, translate, meetings, add to calendar, catch up, turn off, features") },
   { at: p("smart"), card: N_("What they do"), words: N_("turn off, turn on, features, summaries, writing help, translate, search in plain words, catch up, calendar") },
   { at: p("smart"), card: N_("Model"), words: N_("Qwen, download, model file, GGUF, llama") },
+  { at: p("app"), card: N_("Updates"), words: N_("update, new version, check for updates, automatically") },
+  { at: p("app"), card: N_("In the system"), words: N_("default mail app, mail links, mailto, system tray, icon") },
+  { at: p("app"), card: N_("Troubleshooting"), words: N_("logs, log folder, data folder, reload, restart") },
+  { at: p("app"), card: N_("About Brevduva"), words: N_("GitHub, source code, licences, licenses, open source, version") },
+  { at: p("app"), card: N_("Quit Brevduva"), words: N_("exit, close, stop") },
   { at: p("nextcloud"), card: N_("Your Nextcloud"), words: N_("Nextcloud, connect, disconnect, app password, address, sign in") },
   { at: p("nextcloud"), card: N_("Used for"), words: N_("Files, attachments, Talk, meetings, Hubbub, status") },
   { at: p("dav"), card: N_("Connect a CalDAV or CardDAV server"), words: N_("CalDAV, CardDAV, calendars, address books, contacts, server") },
@@ -59,7 +64,7 @@ export const SEARCH: SearchEntry[] = [
 
 /** The page a place is, as the menu names it ("Privacy", or "Sync and search" for an account's tab). */
 export const placeLabel = (at: SearchPlace) =>
-  at.kind === "account" ? t(tabOf(at.tab).label) : at.kind === "nextcloud" ? "Nextcloud" : at.kind === "dav" ? t("Calendars and contacts")
+  at.kind === "account" ? t(tabOf(at.tab).label) : at.kind === "nextcloud" ? "Nextcloud" : at.kind === "dav" ? t("Calendars and contacts") : at.kind === "app" ? t(APP_PAGE.label)
   : t(PREFS.find((x) => x.id === at.kind)!.label);
 
 /** Lower case, without accents, so "sakerhet" finds "säkerhet" and "e-post" finds "epost". */
@@ -67,15 +72,15 @@ const fold = (s: string) => s.toLocaleLowerCase().normalize("NFD").replace(/[̀-
 const wordsOf = (s: string) => fold(s).split(/[^\p{L}\p{N}/]+/u).filter(Boolean);
 
 /**
- * The cards a search finds, best first: every word typed must begin a word of the card (its title, page, or the words
+ * The cards a search finds (`app`: those of the page only phones have, too), best first: every word typed must begin a word of the card (its title, page, or the words
  * it is found by, in the language shown or in English). A match in the title counts most.
  */
-export function searchSettings(query: string, { accounts = true } = {}): SearchEntry[] {
+export function searchSettings(query: string, { accounts = true, app = false } = {}): SearchEntry[] {
   const q = wordsOf(query);
   if (!q.length) return [];
   const found: { e: SearchEntry; score: number; i: number }[] = [];
   SEARCH.forEach((e, i) => {
-    if (e.at.kind === "account" && !accounts) return;
+    if ((e.at.kind === "account" && !accounts) || (e.at.kind === "app" && !app)) return;
     const title = [...wordsOf(t(e.card)), ...wordsOf(e.card.split("|")[0]!)];
     const rest = [...wordsOf(placeLabel(e.at)), ...wordsOf(t(e.words)), ...wordsOf(e.words)];
     let score = 0;
@@ -90,4 +95,4 @@ export function searchSettings(query: string, { accounts = true } = {}): SearchE
 }
 
 /** Every page there is to search, so a test can tell that none was forgotten. */
-export const SEARCH_PAGES = [...PREFS.map((x) => x.id), "nextcloud", "dav", ...TABS.map((x) => `account:${x.id}`)];
+export const SEARCH_PAGES = [...PREFS.map((x) => x.id), "nextcloud", "dav", "app", ...TABS.map((x) => `account:${x.id}`)];

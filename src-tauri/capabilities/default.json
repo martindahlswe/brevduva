@@ -17,6 +17,8 @@
     "allow-close-window",
     "allow-print-document",
     "allow-toggle-menu",
+    "allow-app-state",
+    "allow-app-choice",
     "allow-update-notice",
     "allow-update-notice-action",
     "allow-open-talk",

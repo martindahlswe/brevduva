@@ -17,6 +17,8 @@ const COMMANDS: &[&str] = &[
     "set_native_look",
     "set_menubar",
     "toggle_menu",
+    "app_state",
+    "app_choice",
     "spike_log",
     "spike_menu",
     "spike_notify",

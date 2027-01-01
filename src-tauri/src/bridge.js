@@ -151,6 +151,11 @@
       quickCompose: (pause) => invoke("quick_compose", { pause: !!pause }),
       // the page's language (Settings → Language): the app's menus, tray and notifications follow it (lang.rs)
       setLanguage: (lang) => { invoke("set_language", { lang: String(lang) }); },
+      // what the menus have and a phone has no menus for (Settings → App and updates): how things are, a choice, and
+      // how they are after it or when an update comes along
+      appState: () => invoke("app_state"),
+      appChoice: (id) => invoke("app_choice", { id: String(id) }),
+      onAppState: (fn) => listen("brevduva:app-state", fn),
       // the view the window shows (Mail, Calendar, Contacts, Tasks): File → New follows it (New Message, New Event…)
       setView: (view) => { invoke("set_view", { view: String(view) }); },
     }),

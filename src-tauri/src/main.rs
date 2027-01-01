@@ -489,6 +489,47 @@ fn toggle_menu(webview: tauri::WebviewWindow) {
     let _ = if webview.is_menu_visible().unwrap_or(true) { webview.hide_menu() } else { webview.show_menu() };
 }
 
+/// The choices a phone finds in Settings (ui/src/AppSettings.tsx), as a phone has no room for menus: the page's name for
+/// one → the menu item that does it. Nothing else can be picked from the page.
+fn page_choice(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "update" => updater::ACTION,
+        "auto" => updater::AUTO,
+        "tray" => tray::TOGGLE,
+        "default" => "make-default",
+        "logs" => "open-logs",
+        "data" => "show-data",
+        "reload" => "reload",
+        "github" => "github",
+        "quit" => tray::QUIT,
+        _ => return None,
+    })
+}
+
+/// How those choices are now: this version, the update item's label, what is switched on.
+#[tauri::command]
+fn app_state(app: AppHandle) -> Value {
+    let mut state = updater::for_page(&app);
+    state["tray"] = json!(tray::wanted(&app));
+    state
+}
+
+/// The page shows them as they are now.
+fn tell_app_state(app: &AppHandle) {
+    let _ = app.emit("brevduva:app-state", app_state(app.clone()));
+}
+
+/// One of them was picked: the same as its menu item (on the main thread, where the menus' own clicks arrive).
+#[tauri::command]
+fn app_choice(app: AppHandle, id: String) {
+    let Some(item) = page_choice(&id) else { return };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        on_menu(&handle, item);
+        tell_app_state(&handle);
+    });
+}
+
 /// The widest window with the page's phone layout, in points (ui/src/phone.tsx PHONE).
 const PHONE_WIDTH: f64 = 560.0;
 
@@ -1923,6 +1964,8 @@ fn main() {
             set_native_look,
             set_menubar,
             toggle_menu,
+            app_state,
+            app_choice,
             spike_log,
             spike_menu,
             spike_notify,
@@ -2258,6 +2301,26 @@ mod tests {
         // the tray's lines are picked before this; anything unknown does nothing
         assert_eq!(menu_act("mb:0"), MenuAct::Nothing);
         assert_eq!(menu_act(""), MenuAct::Nothing);
+    }
+
+    /// What a phone picks in Settings does what its menu item does, and the page can pick nothing else.
+    #[test]
+    fn settings_on_a_phone_picks_menu_items() {
+        use super::{menu_act, page_choice, MenuAct};
+        let act = |id: &str| page_choice(id).map(menu_act);
+        assert_eq!(act("update"), Some(MenuAct::Update));
+        assert_eq!(act("auto"), Some(MenuAct::Update));
+        assert_ne!(page_choice("update"), page_choice("auto"));
+        assert_eq!(act("tray"), Some(MenuAct::ToggleTray));
+        assert_eq!(act("default"), Some(MenuAct::MakeDefault));
+        assert_eq!(act("logs"), Some(MenuAct::OpenLogs));
+        assert_eq!(act("data"), Some(MenuAct::ShowData));
+        assert_eq!(act("reload"), Some(MenuAct::Reload));
+        assert_eq!(act("github"), Some(MenuAct::GitHub));
+        assert_eq!(act("quit"), Some(MenuAct::Quit));
+        for other in ["", "devtools", "shortcuts", "make-default", "mb:0"] {
+            assert_eq!(page_choice(other), None, "{other}");
+        }
     }
 
     /// File → New follows the view the page shows (⌘N makes one of those).

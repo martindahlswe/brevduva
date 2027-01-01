@@ -25,6 +25,7 @@ test("one topic a page, and the old pages' ids still there (links to them open t
 test("a page's section, and whether two pages are the same", () => {
   assert.equal(s.sectionOf("reading"), "Preferences");
   assert.equal(s.sectionOf("smart"), "Preferences");
+  assert.equal(s.sectionOf("app"), "Preferences");
   assert.equal(s.sectionOf("nextcloud"), "Connections");
   assert.equal(s.sectionOf("dav"), "Connections");
   assert.equal(s.sectionOf("account"), "Accounts");

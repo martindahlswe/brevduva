@@ -6,6 +6,12 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On a phone, Settings has a page called App and updates, with what a computer has in Brevduva's menus: checking for
+  updates, making Brevduva the default mail app, the icon in the system tray, reloading the window, the logs and data
+  folders, Brevduva on GitHub, the open-source licences, and Quit.
+
 ### Changed
 
 - The phone layout has no row of menus (File, Edit, View…) above it on Linux and Windows, which leaves more room for your

@@ -22,6 +22,9 @@ export type MenuBarAction =
   | { kind: "inbox"; accountId: string } // that account's Inbox, in Mail
   | { kind: "compose" } // New message
   | { kind: "new-event" }; // New event, in Calendar
+/** What the app's menus say about the app itself: its version, the update item (its words in the app's language, and
+ *  whether it can be picked now), and what is switched on. */
+export type AppState = { version: string; update: string; canUpdate: boolean; auto: boolean; tray: boolean };
 type DesktopBridge = {
   onNavigate: (fn: (open: unknown) => void) => void; ready: () => void;
   /** opens a Talk conversation link in Hubbub, Nextcloud Talk or the browser (`pick`: what the person chose when asked); `ask`: both apps are there, so ask and call again */
@@ -50,6 +53,10 @@ type DesktopBridge = {
   quickCompose?: (pause?: boolean) => Promise<{ error: string | null; wayland: boolean }>;
   /** The language the page speaks (Settings → Language, Automatic resolved): the app's menus, tray and notifications follow it. */
   setLanguage?: (lang: "en" | "sv") => void;
+  /** The app's own choices, for a phone, which has no menus (AppSettings.tsx): how they are, picking one (it does what its menu item does), and how they are after that or when an update comes along. */
+  appState?: () => Promise<AppState>;
+  appChoice?: (id: "update" | "auto" | "tray" | "default" | "logs" | "data" | "reload" | "github" | "quit") => Promise<void>;
+  onAppState?: (fn: (s: AppState) => void) => void;
   /** The view the window shows: the menu's File → New (⌘N / Ctrl+N) follows it (New Message, New Event…). */
   setView?: (view: "mail" | "calendar" | "contacts" | "tasks") => void;
 };
