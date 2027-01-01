@@ -225,10 +225,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { distro: "debian:12", package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus" }
-          - { distro: "ubuntu:24.04", package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus" }
-          - { distro: "fedora:latest", package: rpm, install: "dnf install -y ./pkg/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon which" }
+          - { distro: "debian:12", package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus x11-utils weston" }
+          - { distro: "ubuntu:24.04", package: deb, install: "apt-get update && apt-get install -y ./pkg/*.deb xvfb xauth dbus x11-utils" }
+          - { distro: "fedora:latest", package: rpm, install: "dnf install -y ./pkg/*.rpm xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon which xwininfo" }
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: brevduva-ubuntu-22.04
@@ -237,7 +240,7 @@ jobs:
         run: |
           mkdir pkg && find bundle -name "*.${{ matrix.package }}" -exec cp {} pkg/ \;
           ls -la pkg
-          docker run --rm -v "$PWD/pkg:/pkg:ro" ${{ matrix.distro }} bash -euc '
+          docker run --rm -v "$PWD/pkg:/pkg:ro" -v "$PWD/src-tauri/checks/window-name.sh:/window-name.sh:ro" ${{ matrix.distro }} bash -euc '
             cd / && ${{ matrix.install }} >/tmp/install.log 2>&1 || { tail -40 /tmp/install.log; exit 1; }
             exe=$(command -v brevduva); echo "installed: $exe"
             missing=$(ldd "$exe" | grep "not found" || true)
@@ -251,7 +254,8 @@ jobs:
             tail -20 /tmp/app.log
             test $code = 124 || { echo "the app ended early ($code)"; exit 1; }
             find $HOME -name "brevduva.sqlite" | grep -q . || { echo "no data folder"; exit 1; }
-            echo "started, and made its data folder"'
+            echo "started, and made its data folder"
+            bash /window-name.sh'
 
   nix:
     name: Nix package

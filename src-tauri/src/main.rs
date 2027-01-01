@@ -1847,6 +1847,14 @@ fn main() {
     // HTTPS (the tray's reads, the updater) uses rustls with ring, as the core does: no OpenSSL to link to
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let context: tauri::Context = tauri::generate_context!();
+    // Linux: the windows carry the name of the app's menu entry (<product name>.desktop, as Tauri's packages call it),
+    // in the same case. By that name the desktop finds their icon for Alt+Tab and the taskbar; under Wayland KDE looks
+    // for a file with exactly that name. GTK would take the program's name, "brevduva". Before GTK starts.
+    #[cfg(target_os = "linux")]
+    if let Some(name) = context.config().product_name.as_deref() {
+        webkit2gtk::glib::set_prgname(Some(name));
+    }
     let mut builder = tauri::Builder::default();
     // One copy at a time, as under Electron: a second start shows the first copy's window, and a mailto: link it was
     // started with (Windows, Linux) goes to that copy. Checks with a data folder of their own may run beside it (unless
@@ -1975,7 +1983,7 @@ fn main() {
             tauri::async_runtime::spawn(start(app.handle().clone()));
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("the Tauri app");
     // before the app runs: a Spotlight result that started the app comes in as soon as it has launched
     spotlight::install();

@@ -12,6 +12,8 @@ All notable changes to Brevduva are documented here. The format follows
   happen with a connection on some mail servers.
 - Mac: opening Brevduva when it already ran, by a mail link for example, could now and then take three seconds and start a
   second copy, as macOS didn't tell the running copy that all had been sent.
+- Linux: Brevduva's windows have its icon when you switch windows with Alt+Tab under Wayland, in KDE for example, instead
+  of the desktop's standard one.
 
 ## [1.8.2] - 2026-12-29
 
