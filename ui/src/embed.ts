@@ -55,7 +55,7 @@ type DesktopBridge = {
   setLanguage?: (lang: "en" | "sv") => void;
   /** The app's own choices, for a phone, which has no menus (AppSettings.tsx): how they are, picking one (it does what its menu item does), and how they are after that or when an update comes along. */
   appState?: () => Promise<AppState>;
-  appChoice?: (id: "update" | "auto" | "tray" | "default" | "logs" | "data" | "quit") => Promise<void>;
+  appChoice?: (id: "update" | "auto" | "tray" | "default" | "logs" | "data" | "reload" | "github" | "quit") => Promise<void>;
   onAppState?: (fn: (s: AppState) => void) => void;
   /** The view the window shows: the menu's File → New (⌘N / Ctrl+N) follows it (New Message, New Event…). */
   setView?: (view: "mail" | "calendar" | "contacts" | "tasks") => void;

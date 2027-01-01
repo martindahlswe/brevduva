@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { desktop, type AppState } from "./embed.ts";
+import { LicencesDialog } from "./Help.tsx";
 import { useRun } from "./settingsKit.tsx";
 import { t, useLang } from "./i18n.ts";
 
 /**
  * Settings → App and updates, on phones only: what a computer has in the app's menus and nowhere else (updates, the
- * default mail app, the system tray, the logs and data folders, Quit). Each does what its menu item does (main.rs
+ * default mail app, the system tray, the logs and data folders, reloading, the licences, Quit). Each does what its menu item does (main.rs
  * app_choice), so the two can't come to differ.
  */
 export const hasAppSettings = () => !!desktop?.appState && !!desktop.appChoice;
@@ -17,6 +18,8 @@ desktop?.onAppState?.((s) => watching.forEach((fn) => fn(s)));
 export function AppSettings() {
   const lang = useLang();
   const [s, setS] = useState<AppState | null>(null);
+  const [licences, setLicences] = useState(false);
+  const closeLicences = useCallback(() => setLicences(false), []);
   const { run, note, setErr } = useRun();
   useEffect(() => {
     watching.add(setS);
@@ -51,11 +54,19 @@ export function AppSettings() {
         </label>
       </section>
       <section className="card">
-        <h3>{t("Files")}</h3>
-        <p className="hint">{t("For when something needs looking into.")}</p>
-        <div className="app-files">
+        <h3>{t("Troubleshooting")}</h3>
+        <p className="hint">{t("For when something looks wrong.")}</p>
+        <div className="app-buttons">
+          <button className="btn" onClick={() => pick("reload")}>{t("Reload window")}</button>
           <button className="btn" onClick={() => pick("logs")}>{t("Open logs folder")}</button>
           <button className="btn" onClick={() => pick("data")}>{t("Show data folder")}</button>
+        </div>
+      </section>
+      <section className="card">
+        <h3>{t("About Brevduva")}</h3>
+        <div className="app-buttons">
+          <button className="btn" onClick={() => pick("github")}>{t("Brevduva on GitHub")}</button>
+          <button className="btn" onClick={() => setLicences(true)}>{t("Open-source licences")}</button>
         </div>
       </section>
       <section className="card">
@@ -65,6 +76,7 @@ export function AppSettings() {
         </div>
       </section>
       {note}
+      {licences && <LicencesDialog onClose={closeLicences} />}
     </div>
   );
 }

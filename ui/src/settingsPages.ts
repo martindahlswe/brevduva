@@ -35,7 +35,7 @@ export const tabOf = (id: AccountTab) => TABS.find((x) => x.id === id) ?? TABS[0
 /** Whether two pages are the same page (another one: unsaved edits are asked about first). */
 export const samePage = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** The app's own choices, which a computer has in its menus: a page on phones only (AppSettings.tsx). */
-export const APP_PAGE = { label: N_("App and updates"), blurb: N_("Updates, opening mail links, the files Brevduva keeps, and quitting.") };
+export const APP_PAGE = { label: N_("App and updates"), blurb: N_("Updates, opening mail links, help when something looks wrong, and quitting.") };
 
 /** The section of the menu a page is in, shown above its title. */
 export const sectionOf = (kind: string) =>

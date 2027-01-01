@@ -499,6 +499,8 @@ fn page_choice(id: &str) -> Option<&'static str> {
         "default" => "make-default",
         "logs" => "open-logs",
         "data" => "show-data",
+        "reload" => "reload",
+        "github" => "github",
         "quit" => tray::QUIT,
         _ => return None,
     })
@@ -2265,8 +2267,10 @@ mod tests {
         assert_eq!(act("default"), Some(MenuAct::MakeDefault));
         assert_eq!(act("logs"), Some(MenuAct::OpenLogs));
         assert_eq!(act("data"), Some(MenuAct::ShowData));
+        assert_eq!(act("reload"), Some(MenuAct::Reload));
+        assert_eq!(act("github"), Some(MenuAct::GitHub));
         assert_eq!(act("quit"), Some(MenuAct::Quit));
-        for other in ["", "devtools", "reload", "make-default", "mb:0"] {
+        for other in ["", "devtools", "shortcuts", "make-default", "mb:0"] {
             assert_eq!(page_choice(other), None, "{other}");
         }
     }

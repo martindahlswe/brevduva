@@ -3,7 +3,7 @@
 // the app to do what is picked.
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { absent, mockApi, show } from "./helpers.tsx";
 
@@ -56,8 +56,8 @@ test("each choice asks the app for its menu item", async () => {
   mockApi({ "/prefs": {} });
   show(<ShowSettings start={{ kind: "app" }} atList={false} />);
   await screen.findByText("You have version 1.9.0.");
-  for (const name of ["Check for Updates…", "Make default", "Open logs folder", "Show data folder", "Quit"]) fireEvent.click(button(name));
-  await waitFor(() => assert.deepEqual(picked, ["update", "default", "logs", "data", "quit"]));
+  for (const name of ["Check for Updates…", "Make default", "Reload window", "Open logs folder", "Show data folder", "Brevduva on GitHub", "Quit"]) fireEvent.click(button(name));
+  await waitFor(() => assert.deepEqual(picked, ["update", "default", "reload", "logs", "data", "github", "quit"]));
 });
 
 test("the switches show what the app has saved", async () => {
@@ -78,6 +78,20 @@ test("the update button follows the app: checking, then the version to install",
   assert.ok(button("Checking for Updates…").disabled);
   act(() => tell({ ...state, update: "Restart to Install Brevduva 1.10.0", canUpdate: true }));
   assert.ok(!button("Restart to Install Brevduva 1.10.0").disabled);
+});
+
+test("the open-source licences open from here, and Back and Escape close them", async () => {
+  mockApi({ "/prefs": {} });
+  show(<ShowSettings start={{ kind: "app" }} atList={false} />);
+  await screen.findByText("You have version 1.9.0.");
+  const dialog = () => screen.queryByRole("dialog", { name: "Open-source licences" });
+  fireEvent.click(button("Open-source licences"));
+  fireEvent.click(within(dialog()!).getByRole("button", { name: "Back" }));
+  absent(dialog());
+  fireEvent.click(button("Open-source licences"));
+  assert.ok(dialog());
+  fireEvent.keyDown(window, { key: "Escape" });
+  absent(dialog());
 });
 
 test("a choice that fails says so", async () => {
