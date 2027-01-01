@@ -43,10 +43,14 @@ function stop(child) {
 async function run(data, { script = "started.js", prelude = "", env = {}, until = /^done/, limit = 240_000, quits = false } = {}) {
   const file = join(dir, `${script.replace(/\W/g, "-")}-${Date.now()}.js`);
   writeFileSync(file, `${prelude}\n${readFileSync(join(here, script), "utf8")}`);
+  // Linux keeps the webview's storage (the last view and folder, what it cached) under XDG_DATA_HOME, not in the data
+  // folder: one of its own per folder, so a check starts as on a new computer, whatever the one before it left showing
+  const web = join(dirname(data), "webview");
+  const own = process.platform === "linux" ? { XDG_DATA_HOME: join(web, "data"), XDG_CACHE_HOME: join(web, "cache") } : {};
   const child = spawn(exe, [], {
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, NO_AT_BRIDGE: "1", BREVDUVA_SPIKE_DATA: data, BREVDUVA_SPIKE_SCRIPT: file, BREVDUVA_BENCH_SEED: String(seed), ...env },
+    env: { ...process.env, ...own, NO_AT_BRIDGE: "1", BREVDUVA_SPIKE_DATA: data, BREVDUVA_SPIKE_SCRIPT: file, BREVDUVA_BENCH_SEED: String(seed), ...env },
   });
   let out = "";
   const lines = [];
