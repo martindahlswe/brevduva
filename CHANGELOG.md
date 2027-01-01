@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.10.0] - 2027-01-01
+
 ### Added
 
 - On a phone, Settings has a page called App and updates, with what a computer has in Brevduva's menus: checking for
@@ -1598,7 +1600,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.10.0
 [1.9.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.9.0
 [1.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.3
 [1.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.2
