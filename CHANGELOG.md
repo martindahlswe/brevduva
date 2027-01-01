@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.9.0] - 2027-01-01
+
 ### Added
 
 - A layout for phones, such as one with Plasma Mobile: in a window as narrow as a phone's screen, Mail, Calendar, Contacts
@@ -1585,7 +1587,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.8.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.9.0
 [1.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.3
 [1.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.2
 [1.8.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.8.1
